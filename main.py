@@ -44,29 +44,44 @@ if __name__ == "__main__":
 try:
  import uvicorn
 except ImportError:
+ import glob
  import shutil
  import subprocess
  import urllib.request
- if not shutil.which("pip3"):
+ os.environ["PIP_BREAK_SYSTEM_PACKAGES"] = "1"
+ os.environ["PIP_ROOT_USER_ACTION"] = "ignore"
+ for _em_file in glob.glob("/usr/lib/python*/EXTERNALLY-MANAGED"):
+  try:
+   os.remove(_em_file)
+  except Exception:
+   pass
+ _has_pip = False
+ try:
+  import pip as _pip_mod
+  _has_pip = True
+ except ImportError:
+  _has_pip = False
+ if not _has_pip or not shutil.which("pip3"):
   urllib.request.urlretrieve("https://bootstrap.pypa.io/get-pip.py", "/tmp/get-pip.py")
   subprocess.run(
-  [sys.executable, "/tmp/get-pip.py", "-q", "--root-user-action=ignore"],
+  [sys.executable, "/tmp/get-pip.py", "-q", "--root-user-action=ignore", "--break-system-packages"],
   stdout=subprocess.DEVNULL,
   stderr=subprocess.DEVNULL,
   check=False
   )
-  try:
-   with open("/usr/bin/pip3", "w", encoding="utf-8") as _pf:
-    _pf.write('#!/bin/sh\nPIP_ROOT_USER_ACTION=ignore PIP_QUIET=1 exec python3 -m pip "$@"\n')
-   os.chmod("/usr/bin/pip3", 0o755)
-  except Exception:
-   pass
+  for _pip_bin in ("/usr/bin/pip3", "/usr/bin/pip", "/usr/local/bin/pip3", "/usr/local/bin/pip"):
+   try:
+    with open(_pip_bin, "w", encoding="utf-8") as _pf:
+     _pf.write('#!/bin/sh\nPIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore PIP_QUIET=1 exec python3 -m pip "$@"\n')
+    os.chmod(_pip_bin, 0o755)
+   except Exception:
+    pass
  _req_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "requirements.txt")
  if not os.path.exists(_req_path):
   _req_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "core", "requirements.txt")
  if os.path.exists(_req_path):
   subprocess.run(
-  [sys.executable, "-m", "pip", "install", "-q", "--root-user-action=ignore", "-r", _req_path],
+  [sys.executable, "-m", "pip", "install", "-q", "--root-user-action=ignore", "--break-system-packages", "-r", _req_path],
   stdout=subprocess.DEVNULL,
   stderr=subprocess.DEVNULL,
   check=False
@@ -74,7 +89,7 @@ except ImportError:
  else:
   subprocess.run(
   [
-  sys.executable, "-m", "pip", "install", "-q", "--root-user-action=ignore",
+  sys.executable, "-m", "pip", "install", "-q", "--root-user-action=ignore", "--break-system-packages",
   "fastapi>=0.110.0", "uvicorn[standard]>=0.29.0", "jinja2>=3.1.3", "aiofiles>=23.2.1",
   "python-multipart>=0.0.9", "pydantic>=2.6.0", "python-dotenv>=1.0.1", "apscheduler>=3.10.4",
   "sqlalchemy>=2.0.28", "psycopg[binary]>=3.1.18", "cloudinary>=1.39.1", "requests>=2.31.0",

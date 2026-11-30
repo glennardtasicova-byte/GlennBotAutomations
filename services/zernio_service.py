@@ -474,56 +474,59 @@ def refresh_connected_accounts_cache(force: bool = False) -> List[Dict[str, Any]
   stale_row_ids = []
   items = []
   raw_toks = {}
-  with db_engine.connect() as conn:
-   rows = conn.execute(text("""
-                SELECT id, platform, account_id, account_name, username, avatar_url, access_token, connected_by, created_at
-                FROM glennbot_connected_accounts
-                ORDER BY created_at ASC
-            """)).mappings().all()
-   for r in rows:
-    d = dict(r)
-    row_id = str(d.get("id") or "")
-    acc_id = str(d.get("account_id") or "").strip()
-    raw_tok = (d.get("access_token") or "").strip()
-    bound_key = ""
-    for prefix in ("EXTERNAL_API_MANAGED:", "ZERNIO_MANAGED:"):
-     if raw_tok.startswith(prefix):
-      bound_key = raw_tok.split(prefix, 1)[1].strip()
-      break
-    is_textbee_sms_row = (
-    str(d.get("platform") or "").strip().lower() == "sms"
-    or acc_id == TEXTBEE_ACCOUNT_ID
-    or raw_tok.startswith("TEXTBEE_API_MANAGED")
-    )
-    if is_textbee_sms_row:
-     if TEXTBEE_API_KEY:
-      items.append(d)
+  try:
+   with db_engine.connect() as conn:
+    rows = conn.execute(text("""
+                 SELECT id, platform, account_id, account_name, username, avatar_url, access_token, connected_by, created_at
+                 FROM glennbot_connected_accounts
+                 ORDER BY created_at ASC
+             """)).mappings().all()
+    for r in rows:
+     d = dict(r)
+     row_id = str(d.get("id") or "")
+     acc_id = str(d.get("account_id") or "").strip()
+     raw_tok = (d.get("access_token") or "").strip()
+     bound_key = ""
+     for prefix in ("EXTERNAL_API_MANAGED:", "ZERNIO_MANAGED:"):
+      if raw_tok.startswith(prefix):
+       bound_key = raw_tok.split(prefix, 1)[1].strip()
+       break
+     is_textbee_sms_row = (
+     str(d.get("platform") or "").strip().lower() == "sms"
+     or acc_id == TEXTBEE_ACCOUNT_ID
+     or raw_tok.startswith("TEXTBEE_API_MANAGED")
+     )
+     if is_textbee_sms_row:
+      if TEXTBEE_API_KEY:
+       items.append(d)
+       raw_toks[acc_id] = raw_tok
+      elif row_id:
+       stale_row_ids.append(row_id)
+      continue
+     is_old_meta_row = not (raw_tok.startswith("EXTERNAL_API_MANAGED") or raw_tok.startswith("ZERNIO_MANAGED"))
+     is_deleted_key = bool(active_valid_keys and bound_key and bound_key not in active_valid_keys)
+     is_not_in_live_pool = bool(not had_fetch_error and valid_live_acc_ids and acc_id not in valid_live_acc_ids)
+     if active_valid_keys and (is_old_meta_row or is_deleted_key or is_not_in_live_pool):
+      if row_id:
+       stale_row_ids.append(row_id)
+      continue
+     items.append(d)
+     if acc_id:
       raw_toks[acc_id] = raw_tok
-     elif row_id:
-      stale_row_ids.append(row_id)
-     continue
-    is_old_meta_row = not (raw_tok.startswith("EXTERNAL_API_MANAGED") or raw_tok.startswith("ZERNIO_MANAGED"))
-    is_deleted_key = bool(bound_key and bound_key not in active_valid_keys)
-    is_not_in_live_pool = bool(not had_fetch_error and valid_live_acc_ids and acc_id not in valid_live_acc_ids)
-    if not active_valid_keys or is_old_meta_row or is_deleted_key or is_not_in_live_pool:
-     if row_id:
-      stale_row_ids.append(row_id)
-     continue
-    items.append(d)
-    if acc_id:
-     raw_toks[acc_id] = raw_tok
-     resolved_k = bound_key or live_key_map.get(acc_id, "")
-     if resolved_k:
-      CONNECTED_ACCOUNTS_CACHE["zernio_key_by_account"][acc_id] = resolved_k
-  # Auto-enroll any live WhatsApp or Telegram accounts linked on active Zernio API keys
-  # so they are immediately available in Messages and Contacts without extra manual steps
+      resolved_k = bound_key or live_key_map.get(acc_id, "")
+      if resolved_k:
+       CONNECTED_ACCOUNTS_CACHE["zernio_key_by_account"][acc_id] = resolved_k
+  except Exception as db_read_err:
+   print(f"[⚠️ CONNECTED ACCOUNTS DB READ WARNING]: {db_read_err}")
+  # Auto-enroll all live social accounts (Facebook, Instagram, TikTok, YouTube, WhatsApp, Telegram)
+  # linked on active External API keys so they immediately appear in Create Post, Messages, and Contacts
   existing_acc_ids = {str(it.get("account_id") or "").strip() for it in items}
   new_auto_enrolled = []
   for za in live_zernio_accs:
    if not isinstance(za, dict) or za.get("enabled", True) is False:
     continue
    z_plat = (za.get("platform") or "").strip().lower()
-   if z_plat not in ("whatsapp", "telegram"):
+   if z_plat not in ("facebook", "instagram", "tiktok", "youtube", "whatsapp", "telegram"):
     continue
    z_aid = str(za.get("_id") or za.get("id") or "").strip()
    if not z_aid or z_aid in existing_acc_ids:
@@ -594,15 +597,18 @@ def refresh_connected_accounts_cache(force: bool = False) -> List[Dict[str, Any]
       }
       )
    except Exception as e:
-    print(f"[⚠️ AUTO-ENROLL WHATSAPP/TELEGRAM WARNING]: {e}")
+    print(f"[⚠️ AUTO-ENROLL SOCIAL ACCOUNTS WARNING]: {e}")
   if stale_row_ids:
-   with db_engine.begin() as conn:
-    for s_id in stale_row_ids:
-     conn.execute(
-     text("DELETE FROM glennbot_connected_accounts WHERE id = :id"),
-     {"id": s_id}
-     )
-   print(f"[🧹 STRICT AUTO-CLEANUP] Automatically removed {len(stale_row_ids)} stale/disconnected account(s) from Supabase.")
+   try:
+    with db_engine.begin() as conn:
+     for s_id in stale_row_ids:
+      conn.execute(
+      text("DELETE FROM glennbot_connected_accounts WHERE id = :id"),
+      {"id": s_id}
+      )
+    print(f"[🧹 STRICT AUTO-CLEANUP] Automatically removed {len(stale_row_ids)} stale/disconnected account(s) from database.")
+   except Exception as db_del_err:
+    print(f"[⚠️ AUTO-CLEANUP DB WARNING]: {db_del_err}")
   CONNECTED_ACCOUNTS_CACHE["items"] = items
   CONNECTED_ACCOUNTS_CACHE["raw_tokens"] = raw_toks
   CONNECTED_ACCOUNTS_CACHE["last_fetched"] = now_ts

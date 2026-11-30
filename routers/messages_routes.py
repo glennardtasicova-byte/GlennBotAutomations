@@ -1505,7 +1505,7 @@ page_limits: str = ""
     BG_SYNC_EXECUTOR.submit(sync_all_messages_to_cloudinary, False)
    except Exception:
     threading.Thread(target=sync_all_messages_to_cloudinary, kwargs={"force_refresh": False}, daemon=True).start()
-  connected_items = refresh_connected_accounts_cache(force=False)
+  connected_items = list(refresh_connected_accounts_cache(force=False))
   if deduplicate_and_merge_conversations_store(connected_items):
    save_messages_store_async()
   connected_by_acc_id = {str(a.get("account_id") or ""): a for a in connected_items}

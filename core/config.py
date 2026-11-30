@@ -152,9 +152,15 @@ _sqlite3.register_adapter(
 datetime,
 lambda dt: (dt if dt.tzinfo is not None else MANILA_TZ.localize(dt)).isoformat()
 )
+_default_sqlite_path = os.path.join(BASE_DIR, "glennbot_persistent.db")
+try:
+ with open(_default_sqlite_path, "a"):
+  pass
+except Exception:
+ _default_sqlite_path = "/tmp/glennbot_fallback.db"
 _raw_database_url = (os.getenv("DATABASE_URL") or "").strip()
 if not _raw_database_url:
- _raw_database_url = "sqlite:////tmp/glennbot_fallback.db"
+ _raw_database_url = f"sqlite:///{_default_sqlite_path}"
 if _raw_database_url.startswith("postgres://"):
  _raw_database_url = "postgresql://" + _raw_database_url[len("postgres://"):]
 if _raw_database_url.startswith("postgresql://"):
@@ -163,6 +169,17 @@ if _raw_database_url.startswith("postgresql://"):
   _raw_database_url = "postgresql+psycopg://" + _raw_database_url[len("postgresql://"):]
  except ImportError:
   pass
+if not _raw_database_url.startswith("sqlite"):
+ try:
+  from sqlalchemy import create_engine as _test_create_engine, text as _test_text
+  _test_args = {"prepare_threshold": None, "connect_timeout": 5} if "+psycopg" in _raw_database_url else {"connect_timeout": 5}
+  _test_eng = _test_create_engine(_raw_database_url, connect_args=_test_args, pool_pre_ping=True)
+  with _test_eng.connect() as _test_conn:
+   _test_conn.execute(_test_text("SELECT 1"))
+  _test_eng.dispose()
+ except Exception as _db_probe_err:
+  print(f"[⚠️ DATABASE AUTO-FALLBACK] Remote DATABASE_URL unreachable ({_db_probe_err}). Switching to persistent local SQLite: {_default_sqlite_path}")
+  _raw_database_url = f"sqlite:///{_default_sqlite_path}"
 DATABASE_URL = _raw_database_url
 if DATABASE_URL.startswith("sqlite"):
  _DB_CONNECT_ARGS = {
