@@ -2078,3 +2078,184 @@ def post_to_tiktok(record_id, account_id, caption, media_items):
 def post_to_youtube(record_id, account_id, post_type, caption, media_items, title=""):
  print(f"\n[🚀 YOUTUBE POST VIA EXTERNAL API] Publishing to YouTube Channel: {account_id}")
  post_via_zernio(record_id, "youtube", account_id, post_type, caption, media_items, title=title)
+ZERNIO_DEFAULT_WEBHOOK_EVENTS = [
+ "comment.received",
+ "mention.received",
+ "reaction.received",
+ "message.received",
+ "message.sent",
+ "message.edited",
+ "message.deleted",
+ "message.delivered",
+ "message.read",
+ "message.failed",
+ "conversation.started",
+ "post.scheduled",
+ "post.published",
+ "post.failed",
+ "post.partial",
+ "post.cancelled",
+ "account.connected",
+ "account.disconnected",
+]
+def auto_sync_zernio_webhooks_to_active_base_url(
+ target_base_url: str = "",
+ replay_recent: bool = False,
+ allow_run_app: bool = False
+) -> Dict[str, Any]:
+ """
+ Automatically inspects and updates `/v1/webhooks/settings` across all configured
+ External API keys in the pool so every Zernio account delivers real-time comment,
+ message, and post status webhooks directly to `<active_base_url>/api/webhooks/zernio`.
+ """
+ from core.config import get_dynamic_base_url, _is_localhost_origin
+ base_url = (target_base_url or os.getenv("PUBLIC_APP_URL") or get_dynamic_base_url(prefer_public=True) or "").strip().rstrip("/")
+ if not base_url or _is_localhost_origin(base_url):
+  return {"status": "skipped", "reason": "localhost_or_empty_base_url", "base_url": base_url}
+ if ".run.app" in base_url.lower() and not allow_run_app and not target_base_url:
+  return {"status": "skipped", "reason": "ephemeral_preview_container", "base_url": base_url}
+ target_webhook_url = f"{base_url}/api/webhooks/zernio"
+ all_keys = get_all_zernio_keys()
+ if not all_keys:
+  return {"status": "skipped", "reason": "no_external_api_keys", "target_webhook_url": target_webhook_url}
+ key_reports = []
+ updated_count = 0
+ created_count = 0
+ already_matched_count = 0
+ replayed_events_count = 0
+ for idx, api_key in enumerate(all_keys, start=1):
+  masked = _mask_api_key(api_key)
+  headers = get_zernio_headers(api_key)
+  report_item: Dict[str, Any] = {
+  "key_index": idx,
+  "masked_key": masked,
+  "action": "none",
+  "webhook_id": "",
+  "previous_url": "",
+  "target_url": target_webhook_url,
+  "replayed": 0
+  }
+  try:
+   get_resp = HTTP_SESSION.get(f"{ZERNIO_BASE_URL}/webhooks/settings", headers=headers, timeout=15)
+   get_data = get_resp.json() if get_resp.text else {}
+   wh_list = (
+   get_data.get("webhooks")
+   or (get_data.get("data", {}).get("webhooks") if isinstance(get_data.get("data"), dict) else None)
+   or extract_list_from_api_payload(get_data)
+   or []
+   )
+   wh_list = [w for w in wh_list if isinstance(w, dict)]
+   target_wh = None
+   for w in wh_list:
+    w_url = str(w.get("url") or "").strip().rstrip("/")
+    if w_url == target_webhook_url:
+     target_wh = w
+     break
+   if not target_wh and wh_list:
+    for w in wh_list:
+     w_url = str(w.get("url") or "").strip().lower()
+     w_name = str(w.get("name") or "").strip().lower()
+     if any(tok in w_url for tok in ("/api/webhooks/zernio", "/webhooks", "onrender.com", "sslip.io", "glennbot")) or "glennbot" in w_name:
+      target_wh = w
+      break
+    if not target_wh:
+     target_wh = wh_list[0]
+   if target_wh:
+    wh_id = str(target_wh.get("_id") or target_wh.get("id") or target_wh.get("webhookId") or "").strip()
+    prev_url = str(target_wh.get("url") or "").strip()
+    existing_events = target_wh.get("events") if isinstance(target_wh.get("events"), list) else []
+    merged_events = list(dict.fromkeys(list(existing_events) + ZERNIO_DEFAULT_WEBHOOK_EVENTS))
+    is_active = bool(target_wh.get("isActive", True))
+    report_item["webhook_id"] = wh_id
+    report_item["previous_url"] = prev_url
+    if prev_url.rstrip("/") == target_webhook_url and is_active and set(ZERNIO_DEFAULT_WEBHOOK_EVENTS).issubset(set(existing_events)):
+     report_item["action"] = "already_synced"
+     already_matched_count += 1
+    else:
+     put_payload = {
+     "_id": wh_id,
+     "webhookId": wh_id,
+     "name": target_wh.get("name") or "GlennBot Automations Webhook",
+     "url": target_webhook_url,
+     "events": merged_events,
+     "isActive": True,
+     "disabledResourceGroups": []
+     }
+     put_resp = HTTP_SESSION.put(f"{ZERNIO_BASE_URL}/webhooks/settings", headers=headers, json=put_payload, timeout=15)
+     if put_resp.status_code in (200, 201):
+      report_item["action"] = "updated"
+      updated_count += 1
+      print(f"[🔗 ZERNIO WEBHOOK AUTO-SYNC] Key #{idx} ({masked}): Updated webhook {wh_id} ({prev_url} -> {target_webhook_url})")
+     else:
+      report_item["action"] = f"update_failed_{put_resp.status_code}"
+      report_item["error"] = put_resp.text[:250]
+   else:
+    post_payload = {
+    "name": "GlennBot Automations Webhook",
+    "url": target_webhook_url,
+    "events": ZERNIO_DEFAULT_WEBHOOK_EVENTS,
+    "isActive": True
+    }
+    post_resp = HTTP_SESSION.post(f"{ZERNIO_BASE_URL}/webhooks/settings", headers=headers, json=post_payload, timeout=15)
+    if post_resp.status_code in (200, 201):
+     p_data = post_resp.json() if post_resp.text else {}
+     w_obj = p_data.get("webhook") or p_data.get("data") or p_data
+     wh_id = str((w_obj.get("_id") or w_obj.get("id") or "") if isinstance(w_obj, dict) else "").strip()
+     report_item["webhook_id"] = wh_id
+     report_item["action"] = "created"
+     created_count += 1
+     print(f"[🔗 ZERNIO WEBHOOK AUTO-SYNC] Key #{idx} ({masked}): Created new webhook {wh_id} -> {target_webhook_url}")
+    else:
+     report_item["action"] = f"create_failed_{post_resp.status_code}"
+     report_item["error"] = post_resp.text[:250]
+   if replay_recent and report_item.get("webhook_id"):
+    try:
+     logs_resp = HTTP_SESSION.get(
+     f"{ZERNIO_BASE_URL}/webhooks/logs",
+     params={"limit": 5, "webhookId": report_item["webhook_id"]},
+     headers=headers,
+     timeout=12
+     )
+     logs_data = logs_resp.json() if logs_resp.text else {}
+     log_rows = (
+     logs_data.get("logs")
+     or (logs_data.get("data", {}).get("logs") if isinstance(logs_data.get("data"), dict) else None)
+     or extract_list_from_api_payload(logs_data)
+     or []
+     )
+     seen_ev_ids = set()
+     for lr in log_rows[:5]:
+      if not isinstance(lr, dict):
+       continue
+      ev_id = str(lr.get("eventId") or lr.get("_id") or lr.get("id") or "").strip()
+      w_id = str(lr.get("webhookId") or report_item["webhook_id"]).strip()
+      ev_type = str(lr.get("event") or "").strip().lower()
+      if not ev_id or ev_id in seen_ev_ids or ev_type == "webhook.test":
+       continue
+      seen_ev_ids.add(ev_id)
+      red_resp = HTTP_SESSION.post(
+      f"{ZERNIO_BASE_URL}/webhooks/logs/redeliver",
+      headers=headers,
+      json={"webhookId": w_id, "eventId": ev_id},
+      timeout=12
+      )
+      if red_resp.status_code in (200, 201):
+       report_item["replayed"] += 1
+       replayed_events_count += 1
+    except Exception:
+     pass
+  except Exception as e:
+   report_item["action"] = "error"
+   report_item["error"] = str(e)
+  key_reports.append(report_item)
+ return {
+ "status": "success",
+ "target_webhook_url": target_webhook_url,
+ "total_keys": len(all_keys),
+ "updated_count": updated_count,
+ "created_count": created_count,
+ "already_matched_count": already_matched_count,
+ "replayed_events_count": replayed_events_count,
+ "keys": key_reports
+ }
+

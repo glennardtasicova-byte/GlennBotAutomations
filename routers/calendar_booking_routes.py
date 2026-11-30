@@ -1978,6 +1978,11 @@ def _startup_recover_recent_activity():
    except Exception:
     pass
   connected_items = refresh_connected_accounts_cache(force=False)
+  try:
+   from services.zernio_service import auto_sync_zernio_webhooks_to_active_base_url
+   auto_sync_zernio_webhooks_to_active_base_url(replay_recent=False)
+  except Exception as _zwh_err:
+   print(f"[⚠️ ZERNIO WEBHOOK STARTUP SYNC WARNING]: {_zwh_err}")
   for cp in get_zernio_commented_posts_list(force=True):
    cp_plat = (cp.get("platform") or "").strip().lower()
    cp_plat_id = str(cp.get("platformPostId") or cp.get("id") or cp.get("_id") or "").strip()

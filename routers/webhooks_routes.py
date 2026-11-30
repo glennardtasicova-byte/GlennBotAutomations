@@ -135,6 +135,15 @@ def verify_webhook_endpoint(request: Request):
  "textbee_signing_secret_configured": bool(TEXTBEE_WEBHOOK_SECRET),
  "verify_token": WEBHOOK_VERIFY_TOKEN
  }
+@router.get("/api/webhooks/zernio/sync")
+@router.post("/api/webhooks/zernio/sync")
+def sync_zernio_webhooks_endpoint(request: Request, target_base_url: str = "", replay_recent: bool = True):
+ resolved_base = (target_base_url or get_dynamic_base_url(request=request, prefer_public=True)).strip().rstrip("/")
+ return auto_sync_zernio_webhooks_to_active_base_url(
+ target_base_url=resolved_base,
+ replay_recent=replay_recent,
+ allow_run_app=bool(target_base_url)
+ )
 @router.post("/")
 @router.post("/webhooks")
 @router.post("/webhook")
