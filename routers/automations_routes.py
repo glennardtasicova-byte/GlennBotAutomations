@@ -1344,10 +1344,22 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   "the", "is", "are", "was", "were", "be", "to", "of", "and", "a", "in", "that", "have", "it",
   "for", "on", "with", "as", "do", "at", "this", "but", "by", "from", "or", "an", "so", "if",
   "can", "you", "your", "me", "my", "we", "our", "what", "how", "when", "where", "who", "why",
+  "does", "did", "will", "would", "could", "should", "may", "might", "must", "shall",
+  "know", "knew", "think", "thought", "ask", "asking", "question", "questions", "first", "second",
+  "excuse", "sorry", "pardon", "hello", "hi", "hey", "yo", "sup", "yes", "yeah", "yep", "no", "nope",
+  "okay", "ok", "sure", "please", "pls", "thanks", "thank", "welcome", "there", "here", "now", "then",
+  "just", "only", "really", "very", "much", "many", "some", "any", "all", "both", "each", "other",
+  "into", "onto", "upon", "out", "up", "down", "off", "over", "under", "again", "further", "once",
+  "same", "than", "too", "also", "still", "even", "ever", "never", "always", "mean", "means", "meant",
+  "say", "said", "tell", "told", "talk", "talking", "chat", "chatting", "speak", "speaking",
+  "need", "want", "like", "love", "good", "great", "nice", "fine", "well", "right", "left",
   "glennbot", "glennard", "tasico", "automations",
   "ang", "ng", "mga", "sa", "na", "pa", "po", "opo", "ba", "kasi", "naman", "lang", "din", "rin",
   "ito", "iyan", "iyon", "ung", "yung", "yong", "ko", "mo", "niya", "natin", "namin", "nyo",
-  "at", "ay", "may", "para", "kung", "kapag", "pag", "nga", "daw", "raw", "pala", "muna"
+  "at", "ay", "may", "para", "kung", "kapag", "pag", "nga", "daw", "raw", "pala", "muna",
+  "ako", "ikaw", "siya", "kami", "tayo", "kayo", "sila", "akin", "iyo", "kanya",
+  "ano", "anong", "sino", "saan", "kelan", "kailan", "bakit", "kamusta", "kumusta",
+  "oo", "hindi", "wag", "huwag", "pwede", "puwede", "gusto", "kailangan", "alam", "tanong"
   }
   tagalog_to_english_kw = {
   "magkano": ["pricing", "rates", "cost", "quote"],
@@ -1364,9 +1376,13 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   "araw": ["timeline", "days"],
   }
   def _tokenize_py(txt: str) -> List[str]:
-   words = re.sub(r"[^a-z0-9\u00c0-\u024f]+", " ", str(txt or "").lower()).strip().split()
+   raw_low = str(txt or "").lower()
+   words = re.sub(r"[^a-z0-9\u00c0-\u024f]+", " ", raw_low).strip().split()
    tokens: List[str] = []
    for w in words:
+    # Avoid matching "where I live" / "do you live" against "live portfolio / live demo"
+    if w in ("live", "lives", "living") and re.search(r"\b(where\s+(?:i|you|we|they|he|she)|(?:i|you|we|they)\s+live)\b", raw_low):
+     continue
     if w in tagalog_to_english_kw:
      for eq_w in tagalog_to_english_kw[w]:
       if eq_w not in tokens:
@@ -1430,11 +1446,15 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
      continue
     if rn_s == 1 and (any(h in ca_s.lower() for h in header_tokens_a) or any(h in cb_s.lower() for h in header_tokens_b)):
      continue
+    # Auto-upgrade any old Render portfolio URL in Script.xlsx Column B to the live Hetzner custom domain
+    cb_s = cb_s.replace("https://glennard-tasico-rdqz.onrender.com", "https://glennard-tasico.2.29.196.54.sslip.io")
     valid_entries.append({"rowNumber": rn_s, "keywordsRaw": ca_s, "answerGuide": cb_s})
    q_clean = re.sub(r"[^a-z0-9\u00c0-\u024f\s]+", " ", str(query_text or "").lower())
    q_clean = re.sub(r"\s+", " ", q_clean).strip()
    q_tokens = _tokenize_py(query_text)
    ctx_tokens = _tokenize_py(thread_text)
+   if not q_tokens:
+    return valid_entries[:8], []
    scored_list: List[Dict[str, Any]] = []
    for ent in valid_entries:
     kw_raw = ent["keywordsRaw"]
@@ -1447,26 +1467,36 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
     phrases = [p for p in phrases if p]
     kw_tokens = _tokenize_py(kw_raw)
     sc = 0
-    if kw_clean and q_clean and (kw_clean in q_clean or (len(q_clean) >= 4 and q_clean in kw_clean)):
+    if kw_clean and q_clean and (kw_clean in q_clean or (len(q_tokens) >= 2 and len(q_clean) >= 12 and q_clean in kw_clean)):
      sc += 45
     for ph in phrases:
-     if len(ph) >= 3 and ph in q_clean:
-      sc += 30 + min(len(ph.split()) * 5, 20)
+     ph_tokens = _tokenize_py(ph)
+     if not ph_tokens:
+      continue
+     if len(ph) >= 4 and re.search(r"\b" + re.escape(ph) + r"\b", q_clean):
+      sc += 30 + min(len(ph_tokens) * 5, 20)
     t_hits = 0.0
     for kt in kw_tokens:
      best_s = max((_word_sim_py(mt, kt) for mt in q_tokens), default=0.0)
-     if best_s >= 0.72:
+     if best_s >= 0.75:
       t_hits += best_s
       sc += round(14 * best_s)
     if t_hits > 0:
      for kt in kw_tokens:
-      if any(_word_sim_py(ct, kt) >= 0.8 for ct in ctx_tokens):
+      if any(_word_sim_py(ct, kt) >= 0.82 for ct in ctx_tokens):
        sc += 2
      if kw_tokens:
       sc += round((t_hits / len(kw_tokens)) * 18)
     scored_list.append({**ent, "score": sc})
    scored_list.sort(key=lambda x: x["score"], reverse=True)
-   return valid_entries, [s for s in scored_list if s["score"] >= 8][:3]
+   compact_entries: List[Dict[str, Any]] = []
+   seen_rnums: Set[int] = set()
+   for s_item in (scored_list[:6] + valid_entries[:6]):
+    rn_i = int(s_item.get("rowNumber") or 0)
+    if rn_i not in seen_rnums and len(compact_entries) < 10:
+     seen_rnums.add(rn_i)
+     compact_entries.append(s_item)
+   return compact_entries, [s for s in scored_list if s["score"] >= 18][:3]
   if is_email_workflow:
    sb_em_q = node_outputs.get("Supabase FIFO Email Queue (Enqueue & Acquire Turn)") or {}
    msg_nested_em = wb.get("message") if isinstance(wb.get("message"), dict) else {}
@@ -1552,7 +1582,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    query_for_script = f"{subject_em} {latest_email_body}".strip()
    valid_scripts_em, top_matches_em = _score_script_rows_py(query_for_script, pipe_conv_em)
    best_match_em = top_matches_em[0] if top_matches_em else None
-   has_match_em = bool(best_match_em and best_match_em.get("score", 0) >= 8)
+   has_match_em = bool(best_match_em and best_match_em.get("score", 0) >= 18)
    faq_block_em = "\n".join(
    f"Row {s['rowNumber']} | Column A (Keywords / Questions): \"{s['keywordsRaw']}\" -> Column B (Reference Script / Core Answer): \"{s['answerGuide']}\""
    for s in valid_scripts_em
@@ -1560,14 +1590,14 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    closest_block_em = "\n\n".join(
    f"#{idx_m + 1} Closest Match (Row {m['rowNumber']}, Score {m['score']}):\n  - Column A (Matched Keywords/Question): \"{m['keywordsRaw']}\"\n  - Column B (Base Script Answer to Rephrase): \"{m['answerGuide']}\""
    for idx_m, m in enumerate(top_matches_em)
-   ) if has_match_em else "NONE — No row in Column A of Script.xlsx matched. If genuinely unrelated to Script.xlsx, follow the UNMATCHED / OUT-OF-SCOPE PIVOT RULE below."
+   ) if has_match_em else "NONE — No row in Column A of Script.xlsx directly matched. Respond naturally like a real human (Glennard) first, clarify what they mean or what they need, and gently connect it to how you can help."
    ai_prompt_em = (
    f"You are replying to an incoming client Email sent to glennard.tasico.va@gmail.com as Glennard R. Tasico (speaking in FIRST-PERSON 'I'/'me'/'my' or 'ako'/'ko'/'akin').\n\n"
-   f"SCRIPT-BASED EMAIL REPLY & CONVERSATION MEMORY INSTRUCTIONS (FROM \"Conversations.xlsx\" Sheet3 & \"Script.xlsx\" Sheet1 IN FILES MODAL / GOOGLE DRIVE):\n"
-   f"1. Read the Full Email Thread History in Sheet3 (separated by '|') carefully so you remember the ongoing topic and context.\n"
-   f"2. SEARCH \"Script.xlsx\" (Sheet1) COLUMN A FIRST: Match {clean_sender_name}'s Latest Email Subject (\"{subject_em}\") and Message (\"{latest_email_body}\") against Column A (Keywords / Possible Questions) of Script.xlsx (Sheet1), including similar phrasing or typos (e.g. 'wehbooks' -> 'webhooks').\n"
-   f"3. WHEN A MATCH IS FOUND IN COLUMN A: Use its corresponding Column B (Reference Script / Core Answer) to construct your own natural, custom email reply in the sender's language (do NOT copy-paste Column B verbatim).\n"
-   f"4. UNMATCHED / OUT-OF-SCOPE PIVOT RULE (WHEN NO ROW IN \"Script.xlsx\" COLUMN A MATCHES): If the email is NOT related to any information in \"Script.xlsx\", warmly acknowledge their email and PROACTIVELY STEER/PIVOT the conversation toward asking how you can help them when it comes to their Automation or Web App Projects.\n"
+   f"HUMAN-FIRST CONVERSATION & SCRIPT-BASED EMAIL REPLY INSTRUCTIONS (FROM \"Conversations.xlsx\" Sheet3 & \"Script.xlsx\" Sheet1):\n"
+   f"1. Read the Full Email Thread History in Sheet3 (separated by '|') carefully so you understand the exact flow, tone, and context of the conversation.\n"
+   f"2. SOUND LIKE A REAL HUMAN FIRST (NEVER SOUND LIKE A CANNED FAQ BOT): If {clean_sender_name}'s email is short, vague, confused, meta, or off-topic (e.g., asking if they can ask a question first, asking a personal/random question, or reacting to an earlier message), answer their actual question or remark directly and naturally first, and politely clarify where they want the conversation to go before pitching any services.\n"
+   f"3. WHEN A GENUINE MATCH IS FOUND IN \"Script.xlsx\" COLUMN A: Only when {clean_sender_name} is genuinely asking about a topic in Column A (Keywords / Possible Questions) of Script.xlsx (Sheet1), use its corresponding Column B (Reference Script / Core Answer) to write a natural, conversational email reply in the sender's language (NEVER copy-paste Column B verbatim).\n"
+   f"4. UNMATCHED / OFF-TOPIC CLARIFICATION & GENTLE PIVOT: When no row in \"Script.xlsx\" matches, directly address what {clean_sender_name} just said in a warm, human way, clarify their intent or question first, and lightly ask if there is something specific they wanted to ask or if it relates to an Automation or Web App Project.\n"
    f"5. MANDATORY EMAIL FORMAT: Format your response as a complete email starting with:\n"
    f"Dear {clean_sender_name},\n\n"
    f"[Your custom helpful response in the sender's language]\n\n"
@@ -1704,7 +1734,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    pipe_conv = " | ".join(segments_list)
    valid_scripts, top_matches = _score_script_rows_py(clean_msg, pipe_conv)
    best_match = top_matches[0] if top_matches else None
-   has_match = bool(best_match and best_match.get("score", 0) >= 8)
+   has_match = bool(best_match and best_match.get("score", 0) >= 18)
    faq_block = "\n".join(
    f"Row {s['rowNumber']} | Column A (Keywords / Questions): \"{s['keywordsRaw']}\" -> Column B (Reference Script / Core Answer): \"{s['answerGuide']}\""
    for s in valid_scripts
@@ -1712,24 +1742,27 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    closest_block = "\n\n".join(
    f"#{idx_m + 1} Closest Match (Row {m['rowNumber']}, Score {m['score']}):\n  - Column A (Matched Keywords/Question): \"{m['keywordsRaw']}\"\n  - Column B (Base Script Answer to Rephrase): \"{m['answerGuide']}\""
    for idx_m, m in enumerate(top_matches)
-   ) if has_match else "NONE — No row in Column A of Script.xlsx matched. If genuinely unrelated to Script.xlsx, follow the UNMATCHED / OUT-OF-SCOPE PIVOT RULE below."
+   ) if has_match else "NONE — No row in Column A of Script.xlsx directly matched. Respond naturally like a real human (Glennard) first, clarify what they mean or where the conversation is going, and do NOT dump a robotic sales pitch."
    plat_label = (
    "WhatsApp Direct Message (Glennard Tasico • +63 917 549 7760)" if is_wa
    else ("Instagram Direct Message (@glennard.tasico.va — GlennBot Automations)" if is_ig else "Facebook Page (GlennBot Automations)")
    )
    ai_prompt = (
    f"You are replying directly in a Private Direct Message via {plat_label} as Glennard R. Tasico (speaking in FIRST-PERSON 'I'/'me'/'my' or 'ako'/'ko'/'akin') through \"{acc_name}\".\n\n"
-   f"SCRIPT-BASED REPLY & CONVERSATION MEMORY INSTRUCTIONS (FROM \"Conversations.xlsx\" Sheet2 & \"Script.xlsx\" Sheet1 IN FILES MODAL / GOOGLE DRIVE):\n"
-   f"1. Read the Full DM Conversation History in Sheet2 (separated by '|') carefully so you remember the ongoing topic and context.\n"
-   f"2. SEARCH \"Script.xlsx\" (Sheet1) COLUMN A FIRST: Match the client's Latest Direct Message (\"{clean_msg}\") against Column A (Keywords / Possible Questions) of Script.xlsx (Sheet1), including similar phrasing or typos (e.g. 'wehbooks' -> 'webhooks').\n"
-   f"3. WHEN A MATCH IS FOUND IN COLUMN A: Use its corresponding Column B (Reference Script / Core Answer) to construct your own natural, custom reply in the sender's language (do NOT copy-paste Column B verbatim).\n"
-   f"4. UNMATCHED / OUT-OF-SCOPE PIVOT RULE (WHEN NO ROW IN \"Script.xlsx\" COLUMN A MATCHES): If the message is NOT related to any information in \"Script.xlsx\" (e.g. \"I need you!!\" or unrelated remarks), warmly acknowledge their message and PROACTIVELY STEER/PIVOT the conversation toward asking how you can help them when it comes to their Automation or Web App Projects.\n\n"
+   f"HUMAN-FIRST CONVERSATION & SCRIPT-BASED DM REPLY INSTRUCTIONS (FROM \"Conversations.xlsx\" Sheet2 & \"Script.xlsx\" Sheet1):\n"
+   f"1. Read the Full DM Conversation History in Sheet2 (separated by '|') carefully so you understand what you and {participant_name} just said to each other.\n"
+   f"2. SOUND LIKE A REAL HUMAN FIRST (NEVER SOUND LIKE A CANNED FAQ ROBOT):\n"
+   f"   - If {participant_name} sends a short, confused, or conversational reaction (like \"what?\", \"ha?\", \"ano?\", \"why did you say hello?\"), explain naturally based on the previous message in the chat history and ask what's on their mind.\n"
+   f"   - If {participant_name} asks permission or a meta-question (like \"excuse me? Can I ask question first?\" or \"pwede magtanong?\"), say \"Of course! Go ahead—what would you like to ask?\" naturally without immediately forcing a business sales pitch.\n"
+   f"   - If {participant_name} asks a random, personal, or off-topic question (like \"Do you know where I live?\"), answer it honestly and playfully like a real person (e.g., \"Haha no, I don't know where you live unless you tell me! Why do you ask, or what's on your mind?\") and clarify where the conversation is heading first before bringing up your work.\n"
+   f"3. WHEN A GENUINE MATCH IS FOUND IN \"Script.xlsx\" COLUMN A: Only when {participant_name} is genuinely asking about a topic in Column A (Keywords / Possible Questions) of Script.xlsx (Sheet1) (such as your services, pricing, portfolio, tech stack, or how to book a call), use its corresponding Column B (Reference Script / Core Answer) to write a natural, conversational reply in {participant_name}'s language (NEVER copy-paste Column B word-for-word).\n"
+   f"4. CLARIFY BEFORE PITCHING ON UNMATCHED MESSAGES: If no row in \"Script.xlsx\" matches, do NOT immediately dump a long list of services. First acknowledge and clarify what {participant_name} is talking about or asking, and only when appropriate, gently ask how you can help them (whether they have a question or an Automation / Web App project in mind). Keep DMs concise (1 to 3 natural sentences).\n\n"
    f"CLOSEST PRE-SCORED MATCH(ES) FROM Script.xlsx (Sheet1):\n{closest_block}\n\n"
    f"COMPLETE Script.xlsx (Sheet1) KNOWLEDGE BASE (Column A -> Column B):\n{faq_block}\n\n"
    f"Conversation ID: {dm_thread_id}\n"
    f"Full DM Conversation History in Sheet2 (separated by |):\n{pipe_conv}\n\n"
    f"Latest Direct Message from {participant_name}: \"{clean_msg}\"\n\n"
-   f"Reply directly to {participant_name} in the exact same language as their latest message:"
+   f"Reply directly to {participant_name} as Glennard in the exact same language as their latest message (natural, human, conversational):"
    )
    return {
    "queueId": str(sb_dm_q.get("queueId") or sb_dm_q.get("queue_id") or ""),
@@ -1854,7 +1887,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    col_b_conv = " | ".join(segs_c)
    valid_scripts, top_matches = _score_script_rows_py(clean_comment_for_match, col_b_conv)
    best_match = top_matches[0] if top_matches else None
-   has_match = bool(best_match and best_match.get("score", 0) >= 8)
+   has_match = bool(best_match and best_match.get("score", 0) >= 18)
    faq_block = "\n".join(
    f"Row {s['rowNumber']} | Column A (Keywords / Questions): \"{s['keywordsRaw']}\" -> Column B (Reference Script / Core Answer): \"{s['answerGuide']}\""
    for s in valid_scripts
@@ -1862,14 +1895,14 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    closest_block = "\n\n".join(
    f"#{idx_m + 1} Closest Match (Row {m['rowNumber']}, Score {m['score']}):\n  - Column A (Matched Keywords/Question): \"{m['keywordsRaw']}\"\n  - Column B (Base Script Answer to Rephrase): \"{m['answerGuide']}\""
    for idx_m, m in enumerate(top_matches)
-   ) if has_match else "NONE — The commenter's message did not directly match any keyword/question in Column A of Script.xlsx. First double-check the Complete Script.xlsx Sheet1 Reference Table below; if genuinely unrelated to Script.xlsx, follow the UNMATCHED / OUT-OF-SCOPE PIVOT RULE below."
+   ) if has_match else "NONE — No row in Column A of Script.xlsx directly matched. Respond naturally like a real human (Glennard) first, clarify what they mean or what they are asking, and gently connect it to how you can help."
    ai_prompt_c = (
    f"You are replying to a public social media post comment as Glennard R. Tasico (speaking in FIRST-PERSON: 'I', 'me', 'my' in English, or 'ako', 'ko', 'akin' in Tagalog/Taglish) through \"{page_name}\".\n\n"
-   f"SCRIPT-BASED REPLY INSTRUCTIONS (FROM \"Script.xlsx\" Sheet1 & \"Conversations.xlsx\" Sheet1 IN FILES MODAL / GOOGLE DRIVE):\n"
+   f"HUMAN-FIRST CONVERSATION & SCRIPT-BASED COMMENT REPLY INSTRUCTIONS (FROM \"Script.xlsx\" Sheet1 & \"Conversations.xlsx\" Sheet1):\n"
    f"1. FIRST, read the Full Thread Conversation History in Sheet1 (separated by '|') so you remember the full context.\n"
-   f"2. SECOND — SEARCH \"Script.xlsx\" (Sheet1) COLUMN A FIRST: Compare {commenter_name}'s Latest Comment (\"{clean_comment_for_match}\") against Column A (Keywords / Possible Questions) of \"Script.xlsx\" (Sheet1), including similar phrasing or typos (e.g., \"wehbooks\" -> \"webhooks\").\n"
-   f"3. WHEN A MATCH IS FOUND IN COLUMN A: Check its corresponding Column B (Reference Script / Core Answer) in \"Script.xlsx\" and use Column B's core answer to construct a natural, custom first-person reply in the commenter's language (DO NOT copy-paste Column B verbatim).\n"
-   f"4. UNMATCHED / OUT-OF-SCOPE PIVOT RULE (WHEN NO ROW IN \"Script.xlsx\" COLUMN A MATCHES): If {commenter_name}'s comment (\"{clean_comment_for_match}\") is NOT related to any information in \"Script.xlsx\" (for example, general remarks like \"I need you!!\" or unrelated questions), warmly acknowledge their comment and PROACTIVELY STEER/PIVOT the conversation toward asking how you can help them when it comes to their Automation or Web App Projects.\n"
+   f"2. SOUND LIKE A REAL HUMAN FIRST: If {commenter_name}'s comment (\"{clean_comment_for_match}\") is short, confused, a meta-question (e.g. asking if they can ask a question), or off-topic, answer their actual comment directly and naturally first and clarify what they'd like to know before pitching services.\n"
+   f"3. WHEN A GENUINE MATCH IS FOUND IN \"Script.xlsx\" COLUMN A: Only when {commenter_name} is genuinely asking about a topic in Column A (Keywords / Possible Questions) of \"Script.xlsx\" (Sheet1), use its corresponding Column B (Reference Script / Core Answer) to construct a natural, custom first-person reply in the commenter's language (DO NOT copy-paste Column B verbatim).\n"
+   f"4. CLARIFY & GENTLY PIVOT WHEN UNMATCHED: If {commenter_name}'s comment is not in \"Script.xlsx\", warmly respond to what they actually said, clarify their question or intent first, and lightly ask if there's an Automation or Web App project you can help them with.\n"
    f"5. NEVER output generic delay apologies like \"My apologies for the brief delay!\".\n\n"
    f"CLOSEST PRE-SCORED MATCH(ES) FROM Script.xlsx (Sheet1):\n{closest_block}\n\n"
    f"COMPLETE Script.xlsx (Sheet1) KNOWLEDGE BASE (Column A -> Column B):\n{faq_block}\n\n"

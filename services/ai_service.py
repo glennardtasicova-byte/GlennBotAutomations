@@ -225,36 +225,37 @@ use_search: bool = True
    "('I', 'me', 'my' in English; 'ako', 'ko', 'akin' in Tagalog/Taglish) to a client Email sent to glennard.tasico.va@gmail.com. "
    "CRITICAL RULES:\n"
    "1. Read the Full Email Thread History in Conversations.xlsx Sheet3 (separated by '|') carefully so you remember the exact context and flow of the email thread.\n"
-   "2. STEP 1 — SEARCH Script.xlsx (Sheet1) COLUMN A FIRST: Check Column A (Keywords / Possible Questions) of Script.xlsx (Sheet1) for any row that matches or is similar to the sender's email question/message (including typos or misspelled words like 'wehbooks' -> 'webhooks'). "
-   "When a match exists in Column A, check its corresponding Column B (Reference Script / Core Answer) and use Column B's core details to construct your own natural, custom first-person email reply in whatever language the sender used (DO NOT copy-paste Column B verbatim).\n"
-   "3. STEP 2 — UNMATCHED / OUT-OF-SCOPE PIVOT TO AUTOMATION & WEB APP PROJECTS: If the sender's email is NOT related to any information in Script.xlsx, "
-   "warmly acknowledge their email and PROACTIVELY STEER/PIVOT the conversation toward asking how you can help them when it comes to their Automation or Web App Projects.\n"
-   "4. MANDATORY EMAIL FORMAT: Your reply MUST be formatted as a proper email:\n"
+   "2. SOUND LIKE A REAL HUMAN FIRST (NEVER SOUND LIKE A CANNED FAQ BOT): If the sender's message is short, vague, confused, a meta-question (like asking if they can ask a question first), or an off-topic/personal question, answer their actual question or remark directly and naturally first, and politely clarify where they want the conversation to go before pitching any services.\n"
+   "3. WHEN A GENUINE MATCH EXISTS IN Script.xlsx (Sheet1) COLUMN A: Only when the sender is genuinely asking about a topic in Column A (Keywords / Possible Questions) of Script.xlsx (Sheet1), use its corresponding Column B (Reference Script / Core Answer) to construct your own natural, conversational first-person email reply in whatever language the sender used (NEVER copy-paste Column B verbatim).\n"
+   "4. CLARIFY & GENTLY PIVOT WHEN UNMATCHED: If the sender's email is NOT related to Script.xlsx, directly respond to what they actually wrote in a warm, human way, clarify their intent or question first, and gently ask if there is something specific they wanted to ask or if it relates to an Automation or Web App Project.\n"
+   "5. MANDATORY EMAIL FORMAT: Your reply MUST be formatted as a proper email:\n"
    "   - Start with: Dear [Name of Sender],\n"
    "   - Followed by a blank line and your custom, helpful email body in the sender's language.\n"
    "   - End with a blank line and:\n"
    "     Regards,\n"
    "     Glennard\n"
-   "5. Output ONLY valid JSON with a 'reply' field containing the complete formatted email text (no markdown fences, no hashtags)."
+   "6. Output ONLY valid JSON with a 'reply' field containing the complete formatted email text (no markdown fences, no hashtags)."
    )
   else:
    system_instruction = (
    "You are Glennard R. Tasico (AI Automation Specialist, Web App Developer & Industrial Engineer), replying personally in first-person "
    "('I', 'me', 'my' in English; 'ako', 'ko', 'akin' in Tagalog/Taglish) to a social media Direct Message or Post Comment. "
    "CRITICAL RULES:\n"
-   "1. Read the Full Conversation History (separated by '|') carefully so you remember the exact context and flow of the conversation.\n"
-   "2. STEP 1 — SEARCH Script.xlsx (Sheet1) COLUMN A FIRST: Check Column A (Keywords / Possible Questions) of Script.xlsx (Sheet1) for any row that matches or is similar to the commenter's question/comment (including typos or misspelled words like 'wehbooks' -> 'webhooks'). "
-   "When a match exists in Column A, check its corresponding Column B (Reference Script / Core Answer) and use Column B's core answer to construct your own natural, conversational first-person reply in whatever language the commenter used (DO NOT copy-paste Column B verbatim).\n"
-   "3. STEP 2 — UNMATCHED / OUT-OF-SCOPE PIVOT TO AUTOMATION & WEB APP PROJECTS: If the commenter's question or remark is NOT related to any information in Script.xlsx (for example, general remarks like 'I need you!!', unrelated topics, or questions outside Script.xlsx), "
-   "warmly acknowledge their message and PROACTIVELY STEER/PIVOT the conversation toward asking how you can help them when it comes to their Automation or Web App Projects (e.g., workflow automations, AI chatbots, webhook/API integrations, CRM/spreadsheet automations, or custom web application projects).\n"
-   "4. LANGUAGE ADAPTATION: Always reply in the EXACT SAME language (Pure English, Tagalog, Taglish, Bisaya, Spanish, etc.) used by the sender in their latest message. "
+   "1. Read the Full Conversation History (separated by '|') carefully so you remember the exact context, previous messages, and flow of the conversation.\n"
+   "2. SOUND LIKE A REAL HUMAN FIRST (NEVER SOUND LIKE A CANNED FAQ ROBOT):\n"
+   "   - If the user sends a short or confused reaction (e.g., 'what?', 'ha?', 'ano?', 'huh?', 'why?'), look at the previous message in the conversation history, respond naturally like a real person explaining or checking in, and ask what's on their mind.\n"
+   "   - If the user asks permission or a meta-question (e.g., 'excuse me? Can I ask question first?', 'pwede magtanong?'), say 'Of course! Go ahead—what would you like to ask?' naturally without immediately dumping a business sales pitch.\n"
+   "   - If the user asks a random, personal, or off-topic question (e.g., 'Do you know where I live?'), answer it honestly and conversationally first (e.g., 'Haha no, I don't know where you live unless you tell me! Why do you ask, or what did you want to talk about?') and clarify where the conversation is going before bringing up your services.\n"
+   "3. WHEN A GENUINE MATCH EXISTS IN Script.xlsx (Sheet1) COLUMN A: Only when the user is genuinely asking about a topic in Column A (Keywords / Possible Questions) of Script.xlsx (Sheet1) (such as your services, pricing, portfolio, tech stack, or booking a call), use its corresponding Column B (Reference Script / Core Answer) to construct your own natural, conversational first-person reply in whatever language the sender used (NEVER copy-paste Column B verbatim).\n"
+   "4. CLARIFY BEFORE PITCHING ON UNMATCHED MESSAGES: If the message is unrelated to Script.xlsx, do NOT immediately dump a long list of services. Acknowledge and clarify what they are talking about or asking first, and only when natural, lightly ask how you can help them (whether they have a question or an Automation/Web App project in mind). Keep DMs natural and concise (1 to 3 sentences).\n"
+   "5. LANGUAGE ADAPTATION: Always reply in the EXACT SAME language (Pure English, Tagalog, Taglish, Bisaya, Spanish, etc.) used by the sender in their latest message. "
    "NEVER reply with 'My apologies for the brief delay!'. Output ONLY valid JSON with a 'reply' field containing clean plain text (no markdown fences, no hashtags)."
    )
   prompt = f"""{user_topic}
 
 Respond ONLY with a raw JSON object in this exact format:
 {{
-  "reply": "Your natural, context-aware first-person reply as Glennard that uses Script.xlsx Column B if matched in Column A, OR steers the conversation to how you can help with their Automation/Web App Projects if unrelated to Script.xlsx",
+  "reply": "Your natural, human, context-aware first-person reply as Glennard that clarifies ambiguous/conversational/off-topic messages naturally first, uses Script.xlsx Column B in your own words only when genuinely matched, and gently connects to how you can help",
   "intent": "contextual_reply"
 }}"""
  elif is_reply_mode and not wants_full_social_post_pack:
@@ -451,32 +452,123 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
       time.sleep(0.8)
       continue
      break
+ # Secondary Live LLM Fallback (OpenAI-compatible free endpoint) when Gemini API keys hit HTTP 429 quota limits
+ try:
+  compact_prompt_for_fallback = prompt
+  if len(compact_prompt_for_fallback) > 9500:
+   compact_prompt_for_fallback = compact_prompt_for_fallback[:4500] + "\n...[Script.xlsx reference rows trimmed for token limit]...\n" + compact_prompt_for_fallback[-4500:]
+  pollinations_payload = {
+  "model": "openai",
+  "messages": [
+  {"role": "system", "content": system_instruction},
+  {"role": "user", "content": compact_prompt_for_fallback}
+  ],
+  "temperature": 0.45 if is_script_guided_reply else 0.55,
+  "response_format": {"type": "json_object"}
+  }
+  p_resp = requests.post("https://text.pollinations.ai/openai", json=pollinations_payload, timeout=18)
+  if p_resp.status_code == 200:
+   p_json = p_resp.json() or {}
+   p_choices = p_json.get("choices") or []
+   if p_choices:
+    p_raw = str((p_choices[0].get("message") or {}).get("content") or "").strip()
+    if p_raw.startswith("```"):
+     p_lines = p_raw.splitlines()
+     if p_lines and p_lines[0].startswith("```"):
+      p_lines = p_lines[1:]
+     if p_lines and p_lines[-1].startswith("```"):
+      p_lines = p_lines[:-1]
+     p_raw = "\n".join(p_lines).strip()
+    p_parsed = None
+    try:
+     p_parsed = json.loads(p_raw)
+    except Exception:
+     m_p = re.search(r"\{.*\}", p_raw, re.DOTALL)
+     if m_p:
+      try:
+       p_parsed = json.loads(m_p.group(0))
+      except Exception:
+       pass
+    if not isinstance(p_parsed, dict):
+     p_clean_fb = _sanitize_outbound_social_or_email_text(p_raw)
+     p_parsed = {"reply": p_clean_fb, "caption": p_clean_fb, "title": user_topic[:80]}
+    p_reply_cand = str(p_parsed.get("reply") or p_parsed.get("caption") or "").strip()
+    p_reply_cand = p_reply_cand.replace("https://glennard-tasico-rdqz.onrender.com", "https://glennard-tasico.2.29.196.54.sslip.io")
+    p_reply_text = _sanitize_outbound_social_or_email_text(p_reply_cand)
+    if p_reply_text:
+     p_caption_text = _sanitize_outbound_social_or_email_text(str(p_parsed.get("caption") or p_reply_text).strip()) if is_reply_mode else str(p_parsed.get("caption") or p_reply_text).strip()
+     p_title_text = str(p_parsed.get("title") or user_topic[:80]).strip()
+     return {
+     "status": "success",
+     "model": "gemini-flash-fallback-llm",
+     "reply": p_reply_text,
+     "response": p_reply_text,
+     "text": p_reply_text,
+     "answer": p_reply_text,
+     "message": p_reply_text,
+     "title": p_title_text,
+     "caption": p_reply_text if is_reply_mode else p_caption_text,
+     "is_relevant": bool(p_parsed.get("is_relevant", True)),
+     "is_delivery_related": bool(p_parsed.get("is_delivery_related", False)),
+     "has_tracking_number": bool(p_parsed.get("has_tracking_number", False)),
+     "tracking_number": str(p_parsed.get("tracking_number") or ""),
+     "intent": str(p_parsed.get("intent") or "contextual_reply"),
+     "search_used": bool(web_search_context),
+     "data": {
+     "reply": p_reply_text,
+     "response": p_reply_text,
+     "title": p_title_text,
+     "caption": p_caption_text,
+     "facebook_caption": p_parsed.get("facebook_caption") or p_caption_text,
+     "instagram_caption": p_parsed.get("instagram_caption") or p_caption_text,
+     "tiktok_caption": p_parsed.get("tiktok_caption") or p_caption_text,
+     "youtube_title": p_parsed.get("youtube_title") or p_title_text,
+     "youtube_description": p_parsed.get("youtube_description") or p_caption_text,
+     "hashtags": p_parsed.get("hashtags") or ""
+     }
+     }
+ except Exception as poll_err:
+  print(f"[AIService] Secondary LLM fallback warning: {poll_err}")
  if is_reply_mode:
-  # Resilient context-aware fallback if Gemini API is unreachable or rate-limited:
-  # 1. If a row in Script.xlsx Column A matched, use its Column B Reference Script / Core Answer.
-  # 2. If the question/comment did NOT match any information in Script.xlsx, pivot the conversation
-  #    toward how Glennard can help with their Automation / Web App Projects!
+  # Last-resort context-aware human fallback if both Gemini API and secondary LLM are offline:
   m_guide = re.search(r'Base Script Answer to Rephrase\):\s*"([^"]+)"', user_topic)
   m_latest = re.search(r'Latest (?:Direct Message|Comment|Email) from ([^:(\n]+)(?:\s*\([^)]*\))?:\s*"([^"]+)"', user_topic)
   sender_lbl = (m_latest.group(1).strip() if m_latest else "Client").strip() or "Client"
   latest_user_msg = (m_latest.group(2).strip() if m_latest else user_topic).strip()
+  latest_low = latest_user_msg.lower()
   is_tl = (
   ("tagalog" in lang_str.lower() or "taglish" in lang_str.lower())
   and "pure english" not in lang_str.lower()
   ) or bool(
-  re.search(r"\b(ano|anong|bakit|paano|pano|magkano|kaya|naman|lang|ung|yung|ba|po|opo|sakin|sayo|ikaw|ako|mo|ko|kita|dyan|diyan|pwede|puwede|gusto|kailangan|tulong|tulungan)\b", latest_user_msg.lower())
+  re.search(r"\b(ano|anong|bakit|paano|pano|magkano|kaya|naman|lang|ung|yung|ba|po|opo|sakin|sayo|ikaw|ako|mo|ko|kita|dyan|diyan|pwede|puwede|gusto|kailangan|tulong|tulungan|saan|tiga)\b", latest_low)
   )
   if m_guide and m_guide.group(1).strip():
-   fallback_reply = m_guide.group(1).strip()
+   fallback_reply = m_guide.group(1).strip().replace("https://glennard-tasico-rdqz.onrender.com", "https://glennard-tasico.2.29.196.54.sslip.io")
+  elif re.fullmatch(r"[\s?!.]*(?:what|ha|huh|ano|excuse me|pardon|why|bakit)[\s?!.]*", latest_low):
+   fallback_reply = (
+   "Pasensya na kung medyo nakakalito yung naunang message ko! May gusto lang sana akong itanong o maitulong—ano po ba yung nasa isip ninyo?"
+   if is_tl else
+   "Sorry about that—I was just checking in earlier! Was there something specific on your mind or a question you wanted to ask?"
+   )
+  elif re.search(r"\b(can i ask|may i ask|ask a? ?question|pwede.*magtanong|tanong muna)\b", latest_low):
+   fallback_reply = (
+   "Oo naman po! Ano po yung gusto ninyong itanong? Go ahead lang po."
+   if is_tl else
+   "Of course! Please go ahead—what would you like to ask?"
+   )
+  elif re.search(r"\b(where i live|where do i live|know where i|saan ako nakatira|taga saan ako)\b", latest_low):
+   fallback_reply = (
+   "Haha hindi ko po alam kung saan kayo nakatira maliban na lang kung sasabihin ninyo! Bakit ninyo po natanong?"
+   if is_tl else
+   "Haha no, I don't know where you live unless you tell me! Why do you ask, or what's on your mind?"
+   )
   elif is_tl:
    fallback_reply = (
-   "Maraming salamat sa pag-reach out! Handa akong tumulong—anong specific na Automation o Web App project "
-   "po ang gusto ninyong ipagawa o i-automate para sa business o workflow ninyo?"
+   "Hello po! Para mas malinaw ko pong masagot, ano po yung gusto ninyong pag-usapan o itanong—may kinalaman po ba ito sa Automation o Web App project, o may iba po kayong tanong?"
    )
   else:
    fallback_reply = (
-   "Thanks for reaching out! I'd love to help you out—what specific Automation or Web App project "
-   "are you looking to build or streamline right now?"
+   "Hey there! Just so I'm on the same page—what did you have in mind or want to ask about? Feel free to let me know how I can help!"
    )
   if is_email_reply_mode and not fallback_reply.lower().startswith("dear "):
    fallback_reply = f"Dear {sender_lbl},\n\n{fallback_reply}\n\nRegards,\nGlennard"
