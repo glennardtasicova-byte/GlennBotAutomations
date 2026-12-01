@@ -152,7 +152,7 @@ _sqlite3.register_adapter(
 datetime,
 lambda dt: (dt if dt.tzinfo is not None else MANILA_TZ.localize(dt)).isoformat()
 )
-_default_sqlite_path = os.path.join(BASE_DIR, "glennbot_persistent.db")
+_default_sqlite_path = os.getenv("SQLITE_DB_PATH") or "/tmp/glennbot_persistent.db"
 try:
  with open(_default_sqlite_path, "a"):
   pass

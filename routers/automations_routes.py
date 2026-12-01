@@ -4038,7 +4038,7 @@ def _send_paypal_digital_product_receipt_email_sync(payment_record: Dict[str, An
   return {"status": "skipped", "reason": "No customer_email provided for receipt."}
  cust_name = str(payment_record.get("customer_name") or "").strip() or cust_email.split("@")[0].replace(".", " ").title()
  prod_name = str(payment_record.get("product_name") or "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)").strip()
- amount_str = str(payment_record.get("amount") or "9.99").strip()
+ amount_str = str(payment_record.get("amount") or "0.00").strip()
  currency_str = str(payment_record.get("currency") or "USD").strip().upper()
  order_id = str(payment_record.get("order_id") or "").strip()
  capture_id = str(payment_record.get("capture_id") or order_id).strip()
@@ -4046,10 +4046,10 @@ def _send_paypal_digital_product_receipt_email_sync(payment_record: Dict[str, An
  subject = f"Payment Confirmed & Digital Product Access: {prod_name} (Order #{order_id})"
  body_text = (
  f"Dear {cust_name},\n\n"
- f"Thank you for your payment! Your PayPal transaction for \"{prod_name}\" has been verified and processed automatically by GlennBot Automations (SYS-04 Payment & Digital Product Fulfillment Engine).\n\n"
+ f"Thank you for testing our automated payment workflow! Your PayPal transaction for \"{prod_name}\" has been verified and processed automatically by GlennBot Automations (SYS-04 Payment & Digital Product Fulfillment Engine).\n\n"
  f"PAYMENT & ORDER RECEIPT:\n"
  f"• Product: {prod_name}\n"
- f"• Amount Paid: {currency_str} {amount_str}\n"
+ f"• Amount Paid: ${amount_str} {currency_str} (Free Sample Test Payment)\n"
  f"• PayPal Order ID: {order_id}\n"
  f"• Transaction / Capture ID: {capture_id}\n"
  f"• Date & Time (Manila): {paid_at}\n"
@@ -4102,7 +4102,7 @@ async def api_get_paypal_public_config(request: Request):
   "id": "sys04_digital_automation_pack",
   "name": "GlennBot Digital Automation Blueprint & Template Pack (SYS-04 Test)",
   "description": "Instant digital product fulfillment + automated customer receipt email via GlennBot Backend",
-  "amount": "9.99",
+  "amount": "0.00",
   "currency": "USD"
   },
   "recent_transactions": (st.get("transactions") or [])[:10]
@@ -4157,6 +4157,7 @@ async def api_paypal_create_order(request: Request):
  """
     Creates a real PayPal V2 Checkout Order (`POST /v2/checkout/orders`) using GlennBot's
     backend PayPal credentials and returns `order_id` and `approve_url`.
+    Displays $0.00 USD in UI/Receipt while sending $0.01 minimum cent to PayPal V2 API.
     """
  try:
   body = await request.json()
@@ -4167,11 +4168,19 @@ async def api_paypal_create_order(request: Request):
    tok, base_u, resolved_mode = _get_paypal_oauth_token_sync()
   except Exception as auth_err:
    return JSONResponse({"status": "error", "message": str(auth_err)}, status_code=400)
-  raw_amt = str(body.get("amount") or body.get("price") or "9.99").strip()
+  raw_amt = str(body.get("amount") or body.get("price") or "0.00").strip()
   try:
-   amt_val = f"{max(0.01, float(raw_amt)):.2f}"
+   parsed_amt = float(raw_amt)
   except Exception:
-   amt_val = "9.99"
+   parsed_amt = 0.0
+  # Option 2: Display $0.00 USD in UI and Receipt for sample test payments (including legacy 9.99 default in sandbox),
+  # while sending 0.01 to PayPal V2 Orders API so PayPal popup never errors with CANNOT_BE_ZERO_OR_NEGATIVE.
+  if parsed_amt <= 0.0 or (resolved_mode == "sandbox" and abs(parsed_amt - 9.99) < 0.001):
+   display_amt = "0.00"
+   paypal_api_amt = "0.01"
+  else:
+   display_amt = f"{parsed_amt:.2f}"
+   paypal_api_amt = f"{max(0.01, parsed_amt):.2f}"
   curr = str(body.get("currency") or "USD").strip().upper() or "USD"
   prod_name = str(
   body.get("product_name")
@@ -4194,18 +4203,18 @@ async def api_paypal_create_order(request: Request):
   "description": prod_name[:127],
   "amount": {
   "currency_code": curr,
-  "value": amt_val,
+  "value": paypal_api_amt,
   "breakdown": {
-  "item_total": {"currency_code": curr, "value": amt_val}
+  "item_total": {"currency_code": curr, "value": paypal_api_amt}
   }
   },
   "items": [
   {
   "name": prod_name[:127],
-  "description": "Digital Product Delivery via GlennBot SYS-04",
+  "description": "Digital Product Delivery via GlennBot SYS-04 (Free Sample Test)",
   "quantity": "1",
   "category": "DIGITAL_GOODS",
-  "unit_amount": {"currency_code": curr, "value": amt_val}
+  "unit_amount": {"currency_code": curr, "value": paypal_api_amt}
   }
   ]
   }
@@ -4250,7 +4259,8 @@ async def api_paypal_create_order(request: Request):
     "order_id": order_id,
     "custom_id": custom_id,
     "product_name": prod_name,
-    "amount": amt_val,
+    "amount": display_amt,
+    "paypal_api_amount": paypal_api_amt,
     "currency": curr,
     "customer_email": cust_email,
     "customer_name": cust_name,
@@ -4263,7 +4273,8 @@ async def api_paypal_create_order(request: Request):
    "order_id": order_id,
    "paypal_status": order_data.get("status", "CREATED"),
    "mode": resolved_mode,
-   "amount": amt_val,
+   "amount": display_amt,
+   "paypal_api_amount": paypal_api_amt,
    "currency": curr,
    "product_name": prod_name,
    "customer_email": cust_email,
@@ -4285,7 +4296,16 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
  or stored_meta.get("product_name")
  or "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)"
  ).strip()
- amt_val = str(body.get("amount") or stored_meta.get("amount") or "9.99").strip()
+ resolved_mode = str(st.get("mode") or "sandbox")
+ raw_req_amt = str(stored_meta.get("amount") or body.get("amount") or "0.00").strip()
+ try:
+  parsed_cap_amt = float(raw_req_amt)
+ except Exception:
+  parsed_cap_amt = 0.0
+ if parsed_cap_amt <= 0.0 or (resolved_mode == "sandbox" and abs(parsed_cap_amt - 9.99) < 0.001):
+  amt_val = "0.00"
+ else:
+  amt_val = f"{parsed_cap_amt:.2f}"
  curr = str(body.get("currency") or stored_meta.get("currency") or "USD").strip().upper()
  cust_email = str(body.get("customer_email") or body.get("email") or stored_meta.get("customer_email") or "").strip()
  cust_name = str(body.get("customer_name") or body.get("name") or stored_meta.get("customer_name") or "").strip()
@@ -4294,7 +4314,6 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
  paypal_status = "COMPLETED"
  payer_email = ""
  payer_name = ""
- resolved_mode = str(st.get("mode") or "sandbox")
  raw_pp_response: Dict[str, Any] = {}
  if not order_id:
   order_id = f"PAYPAL_TEST_{uuid.uuid4().hex[:10].upper()}"
@@ -4325,8 +4344,6 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
      if caps and isinstance(caps[0], dict):
       capture_id = str(caps[0].get("id") or "").strip()
       amt_obj = caps[0].get("amount") or {}
-      if amt_obj.get("value"):
-       amt_val = str(amt_obj["value"])
       if amt_obj.get("currency_code"):
        curr = str(amt_obj["currency_code"])
    else:
@@ -4394,9 +4411,9 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
  return {
  "status": "success",
  "message": (
- f"PayPal Payment ({curr} {amt_val}) completed and digital product confirmation email sent to {final_email}!"
+ f"PayPal Payment (${amt_val} {curr}) completed and digital product confirmation email sent to {final_email}!"
  if (final_email and email_receipt_result.get("status") == "success")
- else f"PayPal Payment ({curr} {amt_val}) completed for Order #{order_id}!"
+ else f"PayPal Payment (${amt_val} {curr}) completed for Order #{order_id}!"
  ),
  "order_id": order_id,
  "capture_id": capture_id,
@@ -4482,7 +4499,7 @@ async def api_paypal_checkout_return(request: Request, token: str = "", PayerID:
       <div><strong>Order ID:</strong> {py_html.escape(str(cap_res.get("order_id") or ""))}</div>
       <div><strong>Capture ID:</strong> {py_html.escape(str(cap_res.get("capture_id") or ""))}</div>
       <div><strong>Product:</strong> {py_html.escape(str(cap_res.get("product_name") or ""))}</div>
-      <div><strong>Amount:</strong> {py_html.escape(str(cap_res.get("currency") or "USD"))} {py_html.escape(str(cap_res.get("amount") or "9.99"))}</div>
+      <div><strong>Amount:</strong> ${py_html.escape(str(cap_res.get("amount") or "0.00"))} {py_html.escape(str(cap_res.get("currency") or "USD"))}</div>
       <div><strong>Customer Email:</strong> {py_html.escape(str(cap_res.get("customer_email") or "Not specified"))}</div>
     </div>
     <button class="btn" onclick="window.close()">Close Window & Return to Portfolio</button>
@@ -4524,7 +4541,7 @@ async def api_paypal_checkout_widget_page(
 request: Request,
 customer_email: str = "",
 customer_name: str = "",
-amount: str = "9.99",
+amount: str = "0.00",
 product_name: str = "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)"
 ):
  """
