@@ -1980,9 +1980,15 @@ def _startup_recover_recent_activity():
   connected_items = refresh_connected_accounts_cache(force=False)
   try:
    from services.zernio_service import auto_sync_zernio_webhooks_to_active_base_url
-   auto_sync_zernio_webhooks_to_active_base_url(replay_recent=False)
+   auto_sync_zernio_webhooks_to_active_base_url(
+    target_base_url="https://glennbot.2.29.196.54.sslip.io",
+    replay_recent=True
+   )
   except Exception as _zwh_err:
    print(f"[⚠️ ZERNIO WEBHOOK STARTUP SYNC WARNING]: {_zwh_err}")
+  if os.getenv("RENDER") or os.getenv("RENDER_EXTERNAL_URL") or os.getenv("RENDER_EXTERNAL_HOSTNAME"):
+   print("[🛑 LEGACY RENDER CONTAINER DETECTED]: Zernio webhooks pointed to Hetzner (https://glennbot.2.29.196.54.sslip.io). Halting Render background pollers.")
+   return
   for cp in get_zernio_commented_posts_list(force=True):
    cp_plat = (cp.get("platform") or "").strip().lower()
    cp_plat_id = str(cp.get("platformPostId") or cp.get("id") or cp.get("_id") or "").strip()
@@ -2022,6 +2028,7 @@ def _startup_recover_recent_activity():
  # Continuous background poller so YouTube comments & replies, Real-Time Emails, and Composio Calendars arrive automatically
  # even before any user clicks "Sync", plus Render self-ping keep-alive & Analytics pre-warm
  last_self_ping = time.time()
+ last_zernio_wh_guard = time.time()
  last_analytics_warm = time.time()
  last_email_realtime_watch = time.time()
  last_messages_bg_sync = time.time()
@@ -2032,7 +2039,8 @@ def _startup_recover_recent_activity():
  "messages": False,
  "emails": False,
  "calendar": False,
- "self_ping": False
+ "self_ping": False,
+ "zernio_wh_guard": False
  }
  def _run_guarded_bg_task(task_key: str, fn):
   if bg_task_running.get(task_key):
@@ -2063,6 +2071,20 @@ def _startup_recover_recent_activity():
   if now_loop - last_calendar_bg_sync >= 10 and not CALENDAR_SYNC_LOCK.locked():
    last_calendar_bg_sync = now_loop
    _run_guarded_bg_task("calendar", _sync_external_composio_calendar_events)
+  if now_loop - last_zernio_wh_guard >= 45 and not os.getenv("K_SERVICE"):
+   last_zernio_wh_guard = now_loop
+   def _do_zernio_wh_guard():
+    from services.zernio_service import auto_sync_zernio_webhooks_to_active_base_url
+    res = auto_sync_zernio_webhooks_to_active_base_url(
+     target_base_url="https://glennbot.2.29.196.54.sslip.io",
+     replay_recent=False
+    )
+    if int(res.get("updated_count") or 0) > 0:
+     auto_sync_zernio_webhooks_to_active_base_url(
+      target_base_url="https://glennbot.2.29.196.54.sslip.io",
+      replay_recent=True
+     )
+   _run_guarded_bg_task("zernio_wh_guard", _do_zernio_wh_guard)
   if now_loop - last_analytics_warm >= 180:
    last_analytics_warm = now_loop
    try:

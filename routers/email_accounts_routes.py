@@ -133,23 +133,20 @@ MANILA_TZ = pytz.timezone("Asia/Manila")
 def _resolve_active_composio_webhook_url(request: Optional[Request] = None) -> str:
  """
     Dynamically resolves the active Email Webhook URL (`/webhooks`) based on the live environment
-    (Ngrok, Render.com, Railway, Cloud Run, custom domain, or localhost) so it never gets stuck
-    on a stale Render or old Ngrok URL when switching environments.
+    (Hetzner sslip.io, custom domain, or localhost) so it never gets stuck on a stale Render URL.
     """
  explicit_env_wh = os.getenv("COMPOSIO_WEBHOOK_URL", "").strip()
- if explicit_env_wh:
+ if explicit_env_wh and "onrender.com" not in explicit_env_wh.lower():
   return explicit_env_wh
  live_base = get_dynamic_base_url(request=request, prefer_public=True)
+ if "onrender.com" in live_base.lower():
+  live_base = "https://glennbot.2.29.196.54.sslip.io"
  dynamic_wh = f"{live_base}/webhooks"
  stored_wh = str(EMAIL_HUB_STATE.get("composio_webhook_url") or "").strip()
- if not stored_wh:
-  return dynamic_wh
- # If stored_wh is from a previous environment (e.g. old onrender.com while currently on ngrok, or vice versa),
- # automatically adapt to the current live_base!
- if not stored_wh.startswith(live_base) and not _is_localhost_origin(live_base):
+ if not stored_wh or "onrender.com" in stored_wh.lower():
   EMAIL_HUB_STATE["composio_webhook_url"] = dynamic_wh
   return dynamic_wh
- if "glennbot-scheduler.onrender.com" in stored_wh and "glennbot-scheduler.onrender.com" not in live_base:
+ if not stored_wh.startswith(live_base) and not _is_localhost_origin(live_base):
   EMAIL_HUB_STATE["composio_webhook_url"] = dynamic_wh
   return dynamic_wh
  return stored_wh

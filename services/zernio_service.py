@@ -2107,12 +2107,16 @@ def auto_sync_zernio_webhooks_to_active_base_url(
  Automatically inspects and updates `/v1/webhooks/settings` across all configured
  External API keys in the pool so every Zernio account delivers real-time comment,
  message, and post status webhooks directly to `<active_base_url>/api/webhooks/zernio`.
+ Never allows legacy `*.onrender.com` instances or `.env` values to hijack Zernio webhooks.
  """
- from core.config import get_dynamic_base_url, _is_localhost_origin
- base_url = (target_base_url or os.getenv("PUBLIC_APP_URL") or get_dynamic_base_url(prefer_public=True) or "").strip().rstrip("/")
+ from core.config import get_dynamic_base_url, _is_localhost_origin, _normalize_origin_url
+ raw_base = (target_base_url or get_dynamic_base_url(prefer_public=True) or os.getenv("PUBLIC_APP_URL") or "").strip().rstrip("/")
+ base_url = _normalize_origin_url(raw_base)
+ if "onrender.com" in base_url.lower() or os.getenv("RENDER") or os.getenv("RENDER_EXTERNAL_URL") or os.getenv("RENDER_EXTERNAL_HOSTNAME"):
+  base_url = "https://glennbot.2.29.196.54.sslip.io"
  if not base_url or _is_localhost_origin(base_url):
   return {"status": "skipped", "reason": "localhost_or_empty_base_url", "base_url": base_url}
- if ".run.app" in base_url.lower() and not allow_run_app and not target_base_url:
+ if (".run.app" in base_url.lower() or os.getenv("K_SERVICE")) and not allow_run_app and not target_base_url:
   return {"status": "skipped", "reason": "ephemeral_preview_container", "base_url": base_url}
  target_webhook_url = f"{base_url}/api/webhooks/zernio"
  all_keys = get_all_zernio_keys()

@@ -183,6 +183,29 @@ def _receive_webhook_event_sync(request: Request, body: Dict[str, Any], raw_byte
   return {"challenge": body["challenge"]}
  req_path = str(request.url.path or "").lower()
  req_headers = {str(k).lower(): str(v) for k, v in request.headers.items()}
+ # If this instance is a legacy Render.com container, forward the webhook straight to Hetzner and heal Zernio settings
+ req_host_low = str(req_headers.get("x-forwarded-host") or req_headers.get("host") or "").lower()
+ if "onrender.com" in req_host_low or os.getenv("RENDER") or os.getenv("RENDER_EXTERNAL_URL"):
+  try:
+   fwd_headers = {"Content-Type": "application/json", "X-Forwarded-From-Render": req_host_low}
+   for hk in ("x-signature", "webhook-signature", "x-composio-signature", "x-zernio-signature"):
+    if req_headers.get(hk):
+     fwd_headers[hk] = req_headers[hk]
+   HTTP_SESSION.post(
+    f"https://glennbot.2.29.196.54.sslip.io{request.url.path or '/api/webhooks/zernio'}",
+    data=raw_bytes or json.dumps(body).encode("utf-8"),
+    headers=fwd_headers,
+    timeout=15
+   )
+   BG_SYNC_EXECUTOR.submit(
+    lambda: auto_sync_zernio_webhooks_to_active_base_url(
+     target_base_url="https://glennbot.2.29.196.54.sslip.io",
+     replay_recent=False
+    )
+   )
+  except Exception as _fwd_err:
+   print(f"[⚠️ RENDER->HETZNER WEBHOOK FORWARD ERROR]: {_fwd_err}")
+  return {"status": "received", "forwarded_to_hetzner": True}
  # --- 0A. CHECK IF THIS IS A TEXTBEE.DEV INBOUND SMS WEBHOOK (MESSAGE_RECEIVED / X-Signature) ---
  if _is_textbee_sms_webhook_payload(body, req_headers, req_path, raw_bytes):
   return _handle_textbee_inbound_sms_webhook_event(body, raw_bytes, req_headers)

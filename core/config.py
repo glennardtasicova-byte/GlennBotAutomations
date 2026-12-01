@@ -226,6 +226,9 @@ _RUNTIME_URL_STATE: Dict[str, Any] = {
 "ngrok_api_url": "",
 "ngrok_checked_at": 0.0
 }
+HETZNER_PRODUCTION_URL = "https://glennbot.2.29.196.54.sslip.io"
+HETZNER_PORTFOLIO_URL = "https://glennard-tasico.2.29.196.54.sslip.io"
+
 def _normalize_origin_url(raw_url: str) -> str:
  val = str(raw_url or "").strip().rstrip("/")
  if not val:
@@ -233,7 +236,15 @@ def _normalize_origin_url(raw_url: str) -> str:
  if not val.startswith(("http://", "https://")):
   is_local = val.startswith(("localhost", "127.0.0.1", "0.0.0.0"))
   val = f"{'http' if is_local else 'https'}://{val}"
- return val.rstrip("/")
+ val = val.rstrip("/")
+ val_low = val.lower()
+ if "onrender.com" in val_low:
+  if "glennard-tasico" in val_low:
+   return HETZNER_PORTFOLIO_URL
+  return HETZNER_PRODUCTION_URL
+ if "2.29.196.54" in val_low and "sslip.io" not in val_low:
+  return HETZNER_PRODUCTION_URL
+ return val
 def _is_localhost_origin(url_or_host: str) -> bool:
  clean = str(url_or_host or "").strip().lower()
  for prefix in ("http://", "https://"):
@@ -243,15 +254,15 @@ def _is_localhost_origin(url_or_host: str) -> bool:
  return host_only in ("localhost", "127.0.0.1", "0.0.0.0", "::1", "")
 def _detect_cloud_hosting_url_from_env() -> str:
  """
-    Auto-detects if the Python backend is running on Render.com, Railway, Fly.io,
-    Google Cloud Run, Koyeb, Vercel, or Heroku using native platform environment variables.
+    Auto-detects the public cloud URL. Legacy Render.com environment variables are
+    automatically mapped to the production Hetzner URL (https://glennbot.2.29.196.54.sslip.io).
     """
  render_url = _normalize_origin_url(os.getenv("RENDER_EXTERNAL_URL", ""))
  if render_url:
-  return render_url
+  return HETZNER_PRODUCTION_URL
  render_host = str(os.getenv("RENDER_EXTERNAL_HOSTNAME", "")).strip()
  if render_host:
-  return _normalize_origin_url(f"https://{render_host}")
+  return HETZNER_PRODUCTION_URL
  railway_domain = str(os.getenv("RAILWAY_PUBLIC_DOMAIN") or os.getenv("RAILWAY_STATIC_URL") or "").strip()
  if railway_domain:
   return _normalize_origin_url(railway_domain)
@@ -315,7 +326,7 @@ def _extract_origin_from_request(request: Optional[Request]) -> str:
   raw_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
   if not raw_proto:
    if not _is_localhost_origin(raw_host) or any(
-   d in raw_host.lower() for d in ("ngrok", "onrender", "run.app", "railway", "fly.dev", "vercel", "koyeb")
+   d in raw_host.lower() for d in ("sslip.io", "ngrok", "onrender", "run.app", "railway", "fly.dev", "vercel", "koyeb")
    ):
     raw_proto = "https"
    else:
@@ -325,12 +336,8 @@ def _extract_origin_from_request(request: Optional[Request]) -> str:
   return ""
 def get_dynamic_base_url(request: Optional[Request] = None, prefer_public: bool = True) -> str:
  """
-    Dynamically resolves the active GlennBot base URL (without trailing slash) across:
-    - Live incoming HTTP request headers (Ngrok, Render.com, Railway, Cloud Run, custom domain, or localhost)
-    - Cloud platform environment variables (RENDER_EXTERNAL_URL, RAILWAY_PUBLIC_DOMAIN, etc.)
-    - Live local Ngrok agent tunnel inspection (http://127.0.0.1:4040/api/tunnels)
-    - Explicit .env variables (NGROK_PUBLIC_URL, PUBLIC_APP_URL)
-    - Local device fallback (http://localhost:5001)
+    Dynamically resolves the active GlennBot base URL (without trailing slash),
+    automatically upgrading any legacy onrender.com URLs to https://glennbot.2.29.196.54.sslip.io.
     """
  global PUBLIC_APP_URL, NGROK_PUBLIC_URL
  req_origin = _extract_origin_from_request(request)
@@ -343,14 +350,13 @@ def get_dynamic_base_url(request: Optional[Request] = None, prefer_public: bool 
    return req_origin
   elif not prefer_public:
    return req_origin
- # 1. If running on a Cloud Host (Render, Railway, Fly.io, etc.), prioritize the native Cloud URL
- #    even if .env still contains a local Ngrok URL from local testing!
- cloud_env_url = _detect_cloud_hosting_url_from_env()
- if cloud_env_url:
-  PUBLIC_APP_URL = cloud_env_url
-  NGROK_PUBLIC_URL = cloud_env_url
-  return cloud_env_url
- # 2. Prioritize explicit .env PUBLIC_APP_URL / NGROK_PUBLIC_URL when configured
+ # 1. If a public origin was already observed from an incoming request (e.g. Hetzner sslip.io), use it
+ last_pub = _normalize_origin_url(_RUNTIME_URL_STATE.get("last_public_origin") or "")
+ if last_pub and not _is_localhost_origin(last_pub):
+  PUBLIC_APP_URL = last_pub
+  NGROK_PUBLIC_URL = last_pub
+  return last_pub
+ # 2. Check explicit .env PUBLIC_APP_URL / NGROK_PUBLIC_URL (normalized so onrender.com -> Hetzner)
  env_public = _normalize_origin_url(os.getenv("PUBLIC_APP_URL", ""))
  env_ngrok = _normalize_origin_url(os.getenv("NGROK_PUBLIC_URL", ""))
  for cand in (env_public, env_ngrok):
@@ -358,17 +364,21 @@ def get_dynamic_base_url(request: Optional[Request] = None, prefer_public: bool 
    PUBLIC_APP_URL = cand
    NGROK_PUBLIC_URL = cand
    return cand
- # 3. If a public origin was already observed from an incoming request (e.g. Ngrok or custom domain), use it
- last_pub = _normalize_origin_url(_RUNTIME_URL_STATE.get("last_public_origin") or "")
- if last_pub and not _is_localhost_origin(last_pub):
-  return last_pub
+ # 3. Cloud platform environment variables
+ cloud_env_url = _detect_cloud_hosting_url_from_env()
+ if cloud_env_url:
+  PUBLIC_APP_URL = cloud_env_url
+  NGROK_PUBLIC_URL = cloud_env_url
+  return cloud_env_url
  # 4. Check live local Ngrok tunnel daemon (http://127.0.0.1:4040/api/tunnels)
  live_ngrok = _detect_local_ngrok_tunnel_url(force=False)
  if live_ngrok and not _is_localhost_origin(live_ngrok):
   PUBLIC_APP_URL = live_ngrok
   NGROK_PUBLIC_URL = live_ngrok
   return live_ngrok
- # 5. If request came from localhost or no public tunnel is active, return browser origin or localhost
+ # 5. When prefer_public=True (e.g. startup webhook sync on Hetzner before first request), default to Hetzner production URL
+ if prefer_public:
+  return HETZNER_PRODUCTION_URL
  if req_origin:
   return req_origin
  last_browser = _normalize_origin_url(_RUNTIME_URL_STATE.get("last_browser_origin") or "")
@@ -376,11 +386,11 @@ def get_dynamic_base_url(request: Optional[Request] = None, prefer_public: bool 
   return last_browser
  return LOCAL_DEVICE_URL
 PUBLIC_APP_URL = (
-_detect_cloud_hosting_url_from_env()
-or _normalize_origin_url(os.getenv("PUBLIC_APP_URL", ""))
+_normalize_origin_url(os.getenv("PUBLIC_APP_URL", ""))
 or _normalize_origin_url(os.getenv("NGROK_PUBLIC_URL", ""))
+or _detect_cloud_hosting_url_from_env()
 or _detect_local_ngrok_tunnel_url(force=True)
-or LOCAL_DEVICE_URL
+or HETZNER_PRODUCTION_URL
 )
 NGROK_PUBLIC_URL = PUBLIC_APP_URL
 WEBHOOK_VERIFY_TOKEN = os.getenv("WEBHOOK_VERIFY_TOKEN", "glennbot_webhook_secret").strip()
@@ -389,7 +399,10 @@ GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
 GEMINI_MODEL = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash").strip() or "gemini-3.5-flash"
 COMPOSIO_BASE_URL = "https://backend.composio.dev/api/v3"
 DEFAULT_COMPOSIO_API_KEY = os.getenv("COMPOSIO_API_KEY", "").strip()
-DEFAULT_COMPOSIO_WEBHOOK_URL = os.getenv("COMPOSIO_WEBHOOK_URL", "").strip() or f"{get_dynamic_base_url(prefer_public=True)}/webhooks"
+_raw_composio_wh_env = _normalize_origin_url(os.getenv("COMPOSIO_WEBHOOK_URL", "").strip())
+if _raw_composio_wh_env and not _raw_composio_wh_env.endswith("/webhooks"):
+ _raw_composio_wh_env = f"{_raw_composio_wh_env.rstrip('/')}/webhooks"
+DEFAULT_COMPOSIO_WEBHOOK_URL = _raw_composio_wh_env or f"{get_dynamic_base_url(prefer_public=True)}/webhooks"
 DEFAULT_COMPOSIO_WEBHOOK_SECRET = os.getenv("COMPOSIO_WEBHOOK_SECRET", "").strip() or "e6747eca1553134a55d78dbe509f20608700580e670cdc4c99ddf52057af5e59"
 EMAIL_CLOUDINARY_PUBLIC_ID = "glennbot_config/email_accounts_store.json"
 CONTACTS_CLOUDINARY_PUBLIC_ID = "glennbot_state/crm_contacts_v1.json"
