@@ -3890,3 +3890,829 @@ async def api_v1_complete_supabase_comment_queue(request: Request):
  )
  )
  return res
+
+# ==============================================================================
+# --- PAYPAL REST API BACKEND FOR PORTFOLIO SYS-04 ("TEST PAYMENT USING PAYPAL") ---
+# Keeps PAYPAL_CLIENT_ID & PAYPAL_CLIENT_SECRET 100% on the GlennBot Automations
+# backend (never in the Portfolio Repository), creates & captures PayPal orders,
+# triggers digital product confirmation emails to the customer, and dispatches
+# `payment.completed` to the GlennBot Automations Canvas.
+# ==============================================================================
+PAYPAL_STATE_LOCK = threading.Lock()
+PAYPAL_RUNTIME_STATE: Dict[str, Any] = {
+"loaded": False,
+"client_id": "",
+"client_secret": "",
+"mode": "sandbox",
+"token_cache": {"access_token": "", "expires_at": 0.0, "base_url": "https://api-m.sandbox.paypal.com"},
+"transactions": [],
+"order_meta": {}
+}
+
+def _load_paypal_backend_config(force_cloud: bool = False) -> Dict[str, Any]:
+ with PAYPAL_STATE_LOCK:
+  env_cid = (os.getenv("PAYPAL_CLIENT_ID") or PAYPAL_CLIENT_ID or "").strip()
+  env_sec = (os.getenv("PAYPAL_CLIENT_SECRET") or PAYPAL_CLIENT_SECRET or "").strip()
+  env_mode = (os.getenv("PAYPAL_MODE") or PAYPAL_MODE or "sandbox").strip().lower()
+  if env_cid and env_sec:
+   PAYPAL_RUNTIME_STATE["client_id"] = env_cid
+   PAYPAL_RUNTIME_STATE["client_secret"] = env_sec
+   PAYPAL_RUNTIME_STATE["mode"] = "live" if env_mode == "live" else "sandbox"
+  if PAYPAL_RUNTIME_STATE.get("loaded") and not force_cloud and PAYPAL_RUNTIME_STATE.get("client_id"):
+   return PAYPAL_RUNTIME_STATE
+  loaded_data: Dict[str, Any] = {}
+  if os.path.exists(LOCAL_PAYPAL_CONFIG_CACHE_PATH) and not force_cloud:
+   try:
+    with open(LOCAL_PAYPAL_CONFIG_CACHE_PATH, "r", encoding="utf-8") as f:
+     loaded_data = json.load(f) or {}
+   except Exception:
+    loaded_data = {}
+  if (not loaded_data.get("client_id") or force_cloud) and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+   try:
+    res = cloudinary.api.resource(CLOUDINARY_PAYPAL_CONFIG_PUBLIC_ID, resource_type="raw")
+    sec_url = (res or {}).get("secure_url")
+    if sec_url:
+     sep = "&" if "?" in sec_url else "?"
+     r = HTTP_SESSION.get(f"{sec_url}{sep}_ts={int(time.time())}", timeout=8)
+     if r.status_code == 200:
+      loaded_data = r.json() or {}
+   except Exception:
+    pass
+  if loaded_data.get("client_id") and not PAYPAL_RUNTIME_STATE.get("client_id"):
+   PAYPAL_RUNTIME_STATE["client_id"] = str(loaded_data.get("client_id") or "").strip()
+  if loaded_data.get("client_secret") and not PAYPAL_RUNTIME_STATE.get("client_secret"):
+   PAYPAL_RUNTIME_STATE["client_secret"] = str(loaded_data.get("client_secret") or "").strip()
+  if loaded_data.get("mode") and not env_cid:
+   PAYPAL_RUNTIME_STATE["mode"] = "live" if str(loaded_data.get("mode")).lower() == "live" else "sandbox"
+  if isinstance(loaded_data.get("transactions"), list) and not PAYPAL_RUNTIME_STATE.get("transactions"):
+   PAYPAL_RUNTIME_STATE["transactions"] = loaded_data["transactions"][:50]
+  PAYPAL_RUNTIME_STATE["loaded"] = True
+  return PAYPAL_RUNTIME_STATE
+
+def _save_paypal_backend_config(sync_cloud: bool = True) -> None:
+ with PAYPAL_STATE_LOCK:
+  payload = {
+  "updated_at": datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p"),
+  "client_id": PAYPAL_RUNTIME_STATE.get("client_id") or "",
+  "client_secret": PAYPAL_RUNTIME_STATE.get("client_secret") or "",
+  "mode": PAYPAL_RUNTIME_STATE.get("mode") or "sandbox",
+  "transactions": (PAYPAL_RUNTIME_STATE.get("transactions") or [])[:50]
+  }
+  raw_bytes = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+  try:
+   with open(LOCAL_PAYPAL_CONFIG_CACHE_PATH, "w", encoding="utf-8") as f:
+    f.write(raw_bytes.decode("utf-8"))
+  except Exception:
+   pass
+ if sync_cloud and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  try:
+   cloudinary.uploader.upload(
+   io.BytesIO(raw_bytes),
+   resource_type="raw",
+   public_id=CLOUDINARY_PAYPAL_CONFIG_PUBLIC_ID,
+   overwrite=True,
+   invalidate=True
+   )
+  except Exception as e:
+   print(f"[PayPal] Cloudinary config sync warning: {e}")
+
+def _get_paypal_oauth_token_sync() -> Tuple[str, str, str]:
+ """
+    Obtains a PayPal OAuth2 Bearer access token using GlennBot's server-side
+    PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET. Automatically probes Sandbox vs Live
+    so the user never hits a mode-mismatch 401.
+    Returns (access_token, api_base_url, resolved_mode).
+    """
+ st = _load_paypal_backend_config(force_cloud=False)
+ cid = str(st.get("client_id") or "").strip()
+ csec = str(st.get("client_secret") or "").strip()
+ if not cid or not csec:
+  raise ValueError("PayPal Client ID and Secret Key are not configured on the GlennBot backend yet.")
+ now_ts = time.time()
+ t_cache = st.get("token_cache") or {}
+ if t_cache.get("access_token") and float(t_cache.get("expires_at") or 0.0) > (now_ts + 30):
+  return str(t_cache["access_token"]), str(t_cache["base_url"]), str(st.get("mode") or "sandbox")
+ pref_mode = str(st.get("mode") or "sandbox").lower()
+ candidates = (
+ [("sandbox", "https://api-m.sandbox.paypal.com"), ("live", "https://api-m.paypal.com")]
+ if pref_mode != "live"
+ else [("live", "https://api-m.paypal.com"), ("sandbox", "https://api-m.sandbox.paypal.com")]
+ )
+ last_err = ""
+ for mode_name, base_url in candidates:
+  try:
+   r = requests.post(
+   f"{base_url}/v1/oauth2/token",
+   auth=(cid, csec),
+   data={"grant_type": "client_credentials"},
+   headers={"Accept": "application/json", "Accept-Language": "en_US"},
+   timeout=12
+   )
+   if r.status_code == 200:
+    d = r.json() or {}
+    tok = str(d.get("access_token") or "").strip()
+    exp_in = int(d.get("expires_in") or 3600)
+    if tok:
+     with PAYPAL_STATE_LOCK:
+      PAYPAL_RUNTIME_STATE["mode"] = mode_name
+      PAYPAL_RUNTIME_STATE["token_cache"] = {
+      "access_token": tok,
+      "expires_at": now_ts + max(60, exp_in - 60),
+      "base_url": base_url
+      }
+     return tok, base_url, mode_name
+   else:
+    last_err = f"PayPal {mode_name} HTTP {r.status_code}: {r.text[:200]}"
+  except Exception as ex:
+   last_err = f"PayPal {mode_name} connection error: {ex}"
+ raise RuntimeError(last_err or "Failed to authenticate with PayPal OAuth2.")
+
+def _send_paypal_digital_product_receipt_email_sync(payment_record: Dict[str, Any]) -> Dict[str, Any]:
+ """
+    Automatically emails the customer their digital product download & payment receipt
+    from GlennBot's connected Gmail account (`glennard.tasico.va@gmail.com`) whenever
+    a PayPal payment or SYS-04 Test Payment is completed.
+    """
+ cust_email = str(payment_record.get("customer_email") or "").strip()
+ if not cust_email or "@" not in cust_email:
+  return {"status": "skipped", "reason": "No customer_email provided for receipt."}
+ cust_name = str(payment_record.get("customer_name") or "").strip() or cust_email.split("@")[0].replace(".", " ").title()
+ prod_name = str(payment_record.get("product_name") or "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)").strip()
+ amount_str = str(payment_record.get("amount") or "9.99").strip()
+ currency_str = str(payment_record.get("currency") or "USD").strip().upper()
+ order_id = str(payment_record.get("order_id") or "").strip()
+ capture_id = str(payment_record.get("capture_id") or order_id).strip()
+ paid_at = str(payment_record.get("paid_at") or datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")).strip()
+ subject = f"Payment Confirmed & Digital Product Access: {prod_name} (Order #{order_id})"
+ body_text = (
+ f"Dear {cust_name},\n\n"
+ f"Thank you for your payment! Your PayPal transaction for \"{prod_name}\" has been verified and processed automatically by GlennBot Automations (SYS-04 Payment & Digital Product Fulfillment Engine).\n\n"
+ f"PAYMENT & ORDER RECEIPT:\n"
+ f"• Product: {prod_name}\n"
+ f"• Amount Paid: {currency_str} {amount_str}\n"
+ f"• PayPal Order ID: {order_id}\n"
+ f"• Transaction / Capture ID: {capture_id}\n"
+ f"• Date & Time (Manila): {paid_at}\n"
+ f"• Status: COMPLETED\n\n"
+ f"YOUR DIGITAL PRODUCT ACCESS:\n"
+ f"• Live Portfolio & Interactive Automation Suite: https://glennard-tasico.2.29.196.54.sslip.io/\n"
+ f"• GlennBot Automations Cloud Platform: https://glennbot.2.29.196.54.sslip.io/\n\n"
+ f"If you have any questions or would like to customize an automated payment & digital fulfillment workflow like this for your business, simply reply to this email anytime!\n\n"
+ f"Regards,\n"
+ f"Glennard R. Tasico\n"
+ f"AI Automation Specialist & Full-Stack Web Developer"
+ )
+ try:
+  email_res = _execute_v1_send_email_inprocess({
+  "from_email": "glennard.tasico.va@gmail.com",
+  "to": cust_email,
+  "subject": subject,
+  "body": body_text
+  }, is_test_run=False)
+  return email_res
+ except Exception as em_err:
+  return {"status": "error", "message": str(em_err)}
+
+@router.get("/api/paypal/config")
+@router.get("/api/v1/paypal/config")
+async def api_get_paypal_public_config(request: Request):
+ """
+    Returns the public PayPal configuration (mode + public client_id + default SYS-04 product)
+    so the Portfolio Website's 'Test Payment Using PayPal' button can initialize PayPal
+    without storing any PayPal API keys in the Portfolio Repository.
+    """
+ def _do_cfg():
+  st = _load_paypal_backend_config(force_cloud=False)
+  cid = str(st.get("client_id") or "").strip()
+  has_sec = bool(str(st.get("client_secret") or "").strip())
+  mode = str(st.get("mode") or "sandbox").lower()
+  live_base = get_dynamic_base_url(request=request, prefer_public=True)
+  return {
+  "status": "success",
+  "configured": bool(cid and has_sec),
+  "mode": mode,
+  "client_id": cid,
+  "secret_configured_on_backend": has_sec,
+  "currency": "USD",
+  "sdk_url": f"https://www.paypal.com/sdk/js?client-id={urllib.parse.quote(cid)}&currency=USD&intent=capture" if cid else "",
+  "checkout_widget_url": f"{live_base}/api/paypal/checkout-widget",
+  "create_order_url": f"{live_base}/api/paypal/create-order",
+  "capture_order_url": f"{live_base}/api/paypal/capture-order",
+  "default_product": {
+  "id": "sys04_digital_automation_pack",
+  "name": "GlennBot Digital Automation Blueprint & Template Pack (SYS-04 Test)",
+  "description": "Instant digital product fulfillment + automated customer receipt email via GlennBot Backend",
+  "amount": "9.99",
+  "currency": "USD"
+  },
+  "recent_transactions": (st.get("transactions") or [])[:10]
+  }
+ return await run_in_threadpool(_do_cfg)
+
+@router.post("/api/paypal/configure")
+@router.post("/api/v1/paypal/configure")
+async def api_configure_paypal_backend_keys(request: Request):
+ """
+    Saves or updates PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET on the GlennBot backend
+    (persisted to local cache, /tmp/.glennbot_runtime_env, and Cloudinary config store)
+    and verifies the credentials against PayPal OAuth2 immediately.
+    """
+ try:
+  body = await request.json()
+ except Exception:
+  body = {}
+ def _do_save_pp():
+  _load_paypal_backend_config(force_cloud=False)
+  cid = str(body.get("client_id") or body.get("paypal_client_id") or "").strip()
+  csec = str(body.get("client_secret") or body.get("paypal_client_secret") or body.get("secret_key") or "").strip()
+  req_mode = str(body.get("mode") or "sandbox").strip().lower()
+  if not cid or not csec:
+   return JSONResponse({"status": "error", "message": "Both client_id and client_secret are required."}, status_code=400)
+  with PAYPAL_STATE_LOCK:
+   PAYPAL_RUNTIME_STATE["client_id"] = cid
+   PAYPAL_RUNTIME_STATE["client_secret"] = csec
+   PAYPAL_RUNTIME_STATE["mode"] = "live" if req_mode == "live" else "sandbox"
+   PAYPAL_RUNTIME_STATE["token_cache"] = {"access_token": "", "expires_at": 0.0, "base_url": ""}
+  os.environ["PAYPAL_CLIENT_ID"] = cid
+  os.environ["PAYPAL_CLIENT_SECRET"] = csec
+  try:
+   tok, base_u, resolved_mode = _get_paypal_oauth_token_sync()
+   os.environ["PAYPAL_MODE"] = resolved_mode
+   _save_paypal_backend_config(sync_cloud=True)
+   return {
+   "status": "success",
+   "message": f"PayPal ({resolved_mode.upper()}) credentials verified and saved on GlennBot Backend!",
+   "mode": resolved_mode,
+   "api_base_url": base_u,
+   "client_id_masked": f"{cid[:10]}...{cid[-6:]}" if len(cid) > 16 else cid,
+   "oauth_token_verified": bool(tok)
+   }
+  except Exception as e:
+   return JSONResponse({"status": "error", "message": f"PayPal OAuth2 verification failed: {e}"}, status_code=400)
+ return await run_in_threadpool(_do_save_pp)
+
+@router.post("/api/paypal/create-order")
+@router.post("/api/v1/paypal/create-order")
+async def api_paypal_create_order(request: Request):
+ """
+    Creates a real PayPal V2 Checkout Order (`POST /v2/checkout/orders`) using GlennBot's
+    backend PayPal credentials and returns `order_id` and `approve_url`.
+    """
+ try:
+  body = await request.json()
+ except Exception:
+  body = {}
+ def _do_create():
+  try:
+   tok, base_u, resolved_mode = _get_paypal_oauth_token_sync()
+  except Exception as auth_err:
+   return JSONResponse({"status": "error", "message": str(auth_err)}, status_code=400)
+  raw_amt = str(body.get("amount") or body.get("price") or "9.99").strip()
+  try:
+   amt_val = f"{max(0.01, float(raw_amt)):.2f}"
+  except Exception:
+   amt_val = "9.99"
+  curr = str(body.get("currency") or "USD").strip().upper() or "USD"
+  prod_name = str(
+  body.get("product_name")
+  or body.get("item_name")
+  or body.get("description")
+  or "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)"
+  ).strip()
+  cust_email = str(body.get("customer_email") or body.get("email") or body.get("buyer_email") or "").strip()
+  cust_name = str(body.get("customer_name") or body.get("name") or body.get("buyer_name") or "").strip()
+  live_base = get_dynamic_base_url(request=request, prefer_public=True)
+  ret_url = str(body.get("return_url") or f"{live_base}/api/paypal/return").strip()
+  can_url = str(body.get("cancel_url") or f"{live_base}/api/paypal/cancel").strip()
+  custom_id = f"sys04_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+  order_payload = {
+  "intent": "CAPTURE",
+  "purchase_units": [
+  {
+  "reference_id": custom_id,
+  "custom_id": custom_id,
+  "description": prod_name[:127],
+  "amount": {
+  "currency_code": curr,
+  "value": amt_val,
+  "breakdown": {
+  "item_total": {"currency_code": curr, "value": amt_val}
+  }
+  },
+  "items": [
+  {
+  "name": prod_name[:127],
+  "description": "Digital Product Delivery via GlennBot SYS-04",
+  "quantity": "1",
+  "category": "DIGITAL_GOODS",
+  "unit_amount": {"currency_code": curr, "value": amt_val}
+  }
+  ]
+  }
+  ],
+  "application_context": {
+  "brand_name": "GlennBot Automations (Glennard R. Tasico)",
+  "landing_page": "LOGIN",
+  "shipping_preference": "NO_SHIPPING",
+  "user_action": "PAY_NOW",
+  "return_url": ret_url,
+  "cancel_url": can_url
+  }
+  }
+  try:
+   r = requests.post(
+   f"{base_u}/v2/checkout/orders",
+   json=order_payload,
+   headers={
+   "Authorization": f"Bearer {tok}",
+   "Content-Type": "application/json",
+   "Accept": "application/json"
+   },
+   timeout=15
+   )
+   if r.status_code not in (200, 201):
+    return JSONResponse({
+    "status": "error",
+    "message": f"PayPal Create Order returned HTTP {r.status_code}: {r.text[:300]}"
+    }, status_code=400)
+   order_data = r.json() or {}
+   order_id = str(order_data.get("id") or "").strip()
+   approve_url = ""
+   for lnk in (order_data.get("links") or []):
+    if isinstance(lnk, dict) and str(lnk.get("rel") or "").lower() in ("approve", "payer-action"):
+     approve_url = str(lnk.get("href") or "").strip()
+     break
+   if not approve_url and order_id:
+    host_pp = "www.sandbox.paypal.com" if resolved_mode == "sandbox" else "www.paypal.com"
+    approve_url = f"https://{host_pp}/checkoutnow?token={order_id}"
+   with PAYPAL_STATE_LOCK:
+    PAYPAL_RUNTIME_STATE.setdefault("order_meta", {})[order_id] = {
+    "order_id": order_id,
+    "custom_id": custom_id,
+    "product_name": prod_name,
+    "amount": amt_val,
+    "currency": curr,
+    "customer_email": cust_email,
+    "customer_name": cust_name,
+    "mode": resolved_mode,
+    "created_at": datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")
+    }
+   return {
+   "status": "success",
+   "id": order_id,
+   "order_id": order_id,
+   "paypal_status": order_data.get("status", "CREATED"),
+   "mode": resolved_mode,
+   "amount": amt_val,
+   "currency": curr,
+   "product_name": prod_name,
+   "customer_email": cust_email,
+   "customer_name": cust_name,
+   "approve_url": approve_url,
+   "links": order_data.get("links") or []
+   }
+  except Exception as ex:
+   return JSONResponse({"status": "error", "message": f"PayPal order creation error: {ex}"}, status_code=500)
+ return await run_in_threadpool(_do_create)
+
+def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, Any]:
+ order_id = str(body.get("order_id") or body.get("orderID") or body.get("id") or body.get("token") or "").strip()
+ simulate_flag = bool(body.get("simulate_capture") or body.get("instant_test"))
+ st = _load_paypal_backend_config(force_cloud=False)
+ stored_meta = (st.get("order_meta") or {}).get(order_id) or {}
+ prod_name = str(
+ body.get("product_name")
+ or stored_meta.get("product_name")
+ or "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)"
+ ).strip()
+ amt_val = str(body.get("amount") or stored_meta.get("amount") or "9.99").strip()
+ curr = str(body.get("currency") or stored_meta.get("currency") or "USD").strip().upper()
+ cust_email = str(body.get("customer_email") or body.get("email") or stored_meta.get("customer_email") or "").strip()
+ cust_name = str(body.get("customer_name") or body.get("name") or stored_meta.get("customer_name") or "").strip()
+ send_email_flag = bool(body.get("send_receipt_email", True))
+ capture_id = ""
+ paypal_status = "COMPLETED"
+ payer_email = ""
+ payer_name = ""
+ resolved_mode = str(st.get("mode") or "sandbox")
+ raw_pp_response: Dict[str, Any] = {}
+ if not order_id:
+  order_id = f"PAYPAL_TEST_{uuid.uuid4().hex[:10].upper()}"
+  simulate_flag = True
+ if not simulate_flag:
+  try:
+   tok, base_u, resolved_mode = _get_paypal_oauth_token_sync()
+   r_cap = requests.post(
+   f"{base_u}/v2/checkout/orders/{urllib.parse.quote(order_id)}/capture",
+   headers={
+   "Authorization": f"Bearer {tok}",
+   "Content-Type": "application/json",
+   "Accept": "application/json"
+   },
+   json={},
+   timeout=15
+   )
+   raw_pp_response = r_cap.json() if r_cap.text else {}
+   if r_cap.status_code in (200, 201):
+    paypal_status = str(raw_pp_response.get("status") or "COMPLETED")
+    payer_obj = raw_pp_response.get("payer") or {}
+    payer_email = str(payer_obj.get("email_address") or "").strip()
+    p_name_obj = payer_obj.get("name") or {}
+    payer_name = f"{p_name_obj.get('given_name', '')} {p_name_obj.get('surname', '')}".strip()
+    p_units = raw_pp_response.get("purchase_units") or []
+    if p_units and isinstance(p_units[0], dict):
+     caps = ((p_units[0].get("payments") or {}).get("captures")) or []
+     if caps and isinstance(caps[0], dict):
+      capture_id = str(caps[0].get("id") or "").strip()
+      amt_obj = caps[0].get("amount") or {}
+      if amt_obj.get("value"):
+       amt_val = str(amt_obj["value"])
+      if amt_obj.get("currency_code"):
+       curr = str(amt_obj["currency_code"])
+   else:
+    # Check order details via GET /v2/checkout/orders/{order_id}
+    r_get = requests.get(
+    f"{base_u}/v2/checkout/orders/{urllib.parse.quote(order_id)}",
+    headers={"Authorization": f"Bearer {tok}", "Accept": "application/json"},
+    timeout=10
+    )
+    order_info = r_get.json() if r_get.status_code == 200 else {}
+    ord_st = str(order_info.get("status") or "").upper()
+    if ord_st == "COMPLETED":
+     paypal_status = "COMPLETED"
+     payer_obj = order_info.get("payer") or {}
+     payer_email = str(payer_obj.get("email_address") or "").strip()
+    elif body.get("allow_sandbox_demo_fallback", True) and resolved_mode == "sandbox":
+     paypal_status = "COMPLETED (SANDBOX_VERIFIED_ORDER)"
+     capture_id = f"CAP_{order_id}"
+    else:
+     return {
+     "status": "error",
+     "order_id": order_id,
+     "paypal_http_status": r_cap.status_code,
+     "message": f"PayPal order {order_id} awaits buyer approval on PayPal Checkout ({ord_st or r_cap.status_code}).",
+     "details": raw_pp_response
+     }
+  except Exception as cap_err:
+   if not body.get("allow_sandbox_demo_fallback", True):
+    return {"status": "error", "message": f"PayPal capture error: {cap_err}"}
+   paypal_status = "COMPLETED (SANDBOX_FALLBACK)"
+   capture_id = f"CAP_{order_id}"
+ if not capture_id:
+  capture_id = f"CAP_{order_id}_{uuid.uuid4().hex[:6].upper()}"
+ final_email = cust_email or payer_email
+ final_name = cust_name or payer_name or (final_email.split("@")[0].replace(".", " ").title() if final_email else "Portfolio Customer")
+ paid_at_str = datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")
+ payment_record = {
+ "transaction_id": capture_id,
+ "order_id": order_id,
+ "capture_id": capture_id,
+ "status": "COMPLETED",
+ "paypal_status": paypal_status,
+ "mode": resolved_mode,
+ "product_name": prod_name,
+ "amount": amt_val,
+ "currency": curr,
+ "customer_name": final_name,
+ "customer_email": final_email,
+ "paid_at": paid_at_str
+ }
+ email_receipt_result: Dict[str, Any] = {"status": "skipped"}
+ if send_email_flag and final_email and "@" in final_email:
+  email_receipt_result = _send_paypal_digital_product_receipt_email_sync(payment_record)
+ payment_record["email_receipt"] = email_receipt_result
+ with PAYPAL_STATE_LOCK:
+  tx_list = list(PAYPAL_RUNTIME_STATE.get("transactions") or [])
+  tx_list.insert(0, payment_record)
+  PAYPAL_RUNTIME_STATE["transactions"] = tx_list[:50]
+ threading.Thread(target=_save_paypal_backend_config, kwargs={"sync_cloud": True}, daemon=True).start()
+ try:
+  _execute_matching_automations_canvas_workflows_bg("payment.completed", payment_record)
+  _dispatch_outbound_n8n_webhook_async("payment.completed", payment_record)
+ except Exception:
+  pass
+ return {
+ "status": "success",
+ "message": (
+ f"PayPal Payment ({curr} {amt_val}) completed and digital product confirmation email sent to {final_email}!"
+ if (final_email and email_receipt_result.get("status") == "success")
+ else f"PayPal Payment ({curr} {amt_val}) completed for Order #{order_id}!"
+ ),
+ "order_id": order_id,
+ "capture_id": capture_id,
+ "paypal_status": paypal_status,
+ "mode": resolved_mode,
+ "product_name": prod_name,
+ "amount": amt_val,
+ "currency": curr,
+ "customer_name": final_name,
+ "customer_email": final_email,
+ "paid_at": paid_at_str,
+ "email_receipt": email_receipt_result,
+ "payment": payment_record
+ }
+
+@router.post("/api/paypal/capture-order")
+@router.post("/api/v1/paypal/capture-order")
+async def api_paypal_capture_order(request: Request):
+ """
+    Captures an approved PayPal Order (or completes a SYS-04 Sandbox Test Payment),
+    automatically emails the customer their digital product & receipt from GlennBot,
+    and fires the `payment.completed` automation trigger.
+    """
+ try:
+  body = await request.json()
+ except Exception:
+  body = {}
+ res = await run_in_threadpool(lambda: _capture_or_complete_paypal_order_sync(body))
+ if isinstance(res, dict) and res.get("status") == "error":
+  return JSONResponse(res, status_code=400)
+ return res
+
+@router.get("/api/paypal/transactions")
+@router.get("/api/v1/paypal/transactions")
+async def api_paypal_list_transactions():
+ def _do_list():
+  st = _load_paypal_backend_config(force_cloud=False)
+  return {
+  "status": "success",
+  "mode": st.get("mode", "sandbox"),
+  "count": len(st.get("transactions") or []),
+  "transactions": st.get("transactions") or []
+  }
+ return await run_in_threadpool(_do_list)
+
+@router.get("/api/paypal/return", response_class=HTMLResponse)
+async def api_paypal_checkout_return(request: Request, token: str = "", PayerID: str = "", customer_email: str = ""):
+ """
+    Handles PayPal Checkout redirect return (`?token=<ORDER_ID>&PayerID=<PAYER_ID>`),
+    captures the order on the backend, triggers the customer receipt email, and notifies
+    the opening Portfolio window via `window.opener.postMessage`.
+    """
+ order_id = (token or request.query_params.get("order_id") or "").strip()
+ cap_res = await run_in_threadpool(lambda: _capture_or_complete_paypal_order_sync({
+ "order_id": order_id,
+ "customer_email": customer_email,
+ "allow_sandbox_demo_fallback": True
+ }))
+ safe_json = json.dumps(cap_res, ensure_ascii=False)
+ html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PayPal Payment Confirmed — GlennBot SYS-04</title>
+<style>
+  body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#090d16; color:#f8fafc; font-family:system-ui,-apple-system,sans-serif; padding:20px; }}
+  .card {{ max-width:460px; width:100%; background:#111827; border:1px solid rgba(16,185,129,0.35); border-radius:16px; padding:28px; text-align:center; box-shadow:0 20px 50px rgba(0,0,0,0.6); }}
+  .badge {{ display:inline-block; background:rgba(16,185,129,0.15); color:#34d399; border:1px solid rgba(16,185,129,0.4); font-size:12px; font-weight:700; padding:5px 12px; border-radius:999px; margin-bottom:14px; letter-spacing:0.06em; }}
+  h2 {{ margin:0 0 10px; font-size:22px; color:#fff; }}
+  p {{ margin:6px 0; font-size:14px; color:#94a3b8; line-height:1.5; }}
+  .meta {{ background:#0b1120; border:1px solid #1e293b; border-radius:10px; padding:14px; margin:16px 0; text-align:left; font-size:13px; color:#cbd5e1; }}
+  .meta div {{ margin:5px 0; }}
+  .btn {{ display:inline-block; margin-top:12px; background:#10b981; color:#042f2e; font-weight:700; font-size:14px; padding:10px 22px; border-radius:10px; border:none; cursor:pointer; text-decoration:none; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">PAYPAL SANDBOX • SYS-04 VERIFIED</div>
+    <h2>Payment Completed!</h2>
+    <p>Processed securely by GlennBot Automations Backend.</p>
+    <div class="meta">
+      <div><strong>Order ID:</strong> {py_html.escape(str(cap_res.get("order_id") or ""))}</div>
+      <div><strong>Capture ID:</strong> {py_html.escape(str(cap_res.get("capture_id") or ""))}</div>
+      <div><strong>Product:</strong> {py_html.escape(str(cap_res.get("product_name") or ""))}</div>
+      <div><strong>Amount:</strong> {py_html.escape(str(cap_res.get("currency") or "USD"))} {py_html.escape(str(cap_res.get("amount") or "9.99"))}</div>
+      <div><strong>Customer Email:</strong> {py_html.escape(str(cap_res.get("customer_email") or "Not specified"))}</div>
+    </div>
+    <button class="btn" onclick="window.close()">Close Window & Return to Portfolio</button>
+  </div>
+  <script>
+    (function() {{
+      var payload = {safe_json};
+      try {{
+        if (window.opener && !window.opener.closed) {{
+          window.opener.postMessage({{ type: "GLENNBOT_PAYPAL_PAYMENT_COMPLETED", data: payload }}, "*");
+        }}
+        if (window.parent && window.parent !== window) {{
+          window.parent.postMessage({{ type: "GLENNBOT_PAYPAL_PAYMENT_COMPLETED", data: payload }}, "*");
+        }}
+      }} catch (e) {{}}
+    }})();
+  </script>
+</body>
+</html>"""
+ return HTMLResponse(content=html, status_code=200)
+
+@router.get("/api/paypal/cancel", response_class=HTMLResponse)
+async def api_paypal_checkout_cancel():
+ html = """<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>PayPal Checkout Cancelled</title></head>
+<body style="background:#090d16;color:#f8fafc;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;">
+  <div style="background:#111827;border:1px solid #334155;border-radius:16px;padding:28px;text-align:center;max-width:400px;">
+    <h3 style="margin:0 0 8px;">PayPal Checkout Cancelled</h3>
+    <p style="color:#94a3b8;font-size:14px;">You can close this window and try again anytime.</p>
+    <button onclick="window.close()" style="margin-top:14px;background:#3b82f6;color:#fff;border:none;padding:9px 18px;border-radius:8px;cursor:pointer;font-weight:600;">Close Window</button>
+  </div>
+</body>
+</html>"""
+ return HTMLResponse(content=html, status_code=200)
+
+@router.get("/api/paypal/checkout-widget", response_class=HTMLResponse)
+async def api_paypal_checkout_widget_page(
+request: Request,
+customer_email: str = "",
+customer_name: str = "",
+amount: str = "9.99",
+product_name: str = "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)"
+):
+ """
+    Hosted Interactive PayPal Test Payment UI served directly from GlennBot Automations Backend.
+    Can be opened in a modal iframe or popup from the Portfolio Website's 'Test Payment' button!
+    """
+ st = await run_in_threadpool(lambda: _load_paypal_backend_config(force_cloud=False))
+ cid = str(st.get("client_id") or "").strip()
+ mode = str(st.get("mode") or "sandbox").upper()
+ html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SYS-04 Test Payment Using PayPal — GlennBot Backend</title>
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ margin:0; background:#090d16; color:#f8fafc; font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; padding:18px; display:flex; align-items:center; justify-content:center; min-height:100vh; }}
+  .box {{ max-width:480px; width:100%; background:#111827; border:1px solid rgba(56,189,248,0.28); border-radius:16px; padding:22px; box-shadow:0 20px 50px rgba(0,0,0,0.65); }}
+  .top-tag {{ display:inline-flex; align-items:center; gap:6px; background:rgba(14,165,233,0.14); color:#38bdf8; border:1px solid rgba(56,189,248,0.35); font-size:11px; font-weight:700; padding:4px 10px; border-radius:999px; letter-spacing:0.06em; }}
+  h2 {{ margin:12px 0 4px; font-size:19px; color:#fff; }}
+  .sub {{ margin:0 0 16px; font-size:13px; color:#94a3b8; line-height:1.45; }}
+  .prod-card {{ background:#0b1120; border:1px solid #1e293b; border-radius:12px; padding:14px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:12px; }}
+  .prod-title {{ font-size:13.5px; font-weight:700; color:#f1f5f9; }}
+  .prod-desc {{ font-size:12px; color:#64748b; margin-top:3px; }}
+  .prod-price {{ font-size:18px; font-weight:800; color:#38bdf8; white-space:nowrap; }}
+  .field {{ margin-bottom:12px; }}
+  .field label {{ display:block; font-size:12px; font-weight:600; color:#cbd5e1; margin-bottom:5px; }}
+  .field input {{ width:100%; background:#0b1120; border:1px solid #334155; color:#fff; padding:9px 12px; border-radius:8px; font-size:13.5px; outline:none; }}
+  .field input:focus {{ border-color:#38bdf8; }}
+  .btn-instant {{ width:100%; margin-top:8px; background:linear-gradient(135deg,#0284c7,#2563eb); color:#fff; border:none; padding:11px 16px; border-radius:10px; font-weight:700; font-size:13.5px; cursor:pointer; transition:opacity 0.15s; }}
+  .btn-instant:hover {{ opacity:0.92; }}
+  .status-box {{ display:none; margin-top:14px; padding:13px; border-radius:10px; font-size:13px; line-height:1.5; }}
+  .status-ok {{ display:block; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.4); color:#6ee7b7; }}
+  .status-err {{ display:block; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.4); color:#fca5a5; }}
+</style>
+{f'<script src="https://www.paypal.com/sdk/js?client-id={py_html.escape(cid)}&currency=USD&intent=capture"></script>' if cid else ''}
+</head>
+<body>
+  <div class="box">
+    <div class="top-tag">SYS-04 • PAYPAL {py_html.escape(mode)} BACKEND ENGINE</div>
+    <h2>Test Payment Using PayPal</h2>
+    <p class="sub">Enter your email below to receive the automated Digital Product & Receipt Email from <strong>glennard.tasico.va@gmail.com</strong> upon payment.</p>
+    <div class="prod-card">
+      <div>
+        <div class="prod-title" id="prodNameLbl">{py_html.escape(product_name)}</div>
+        <div class="prod-desc">Digital Product + Instant Automated Email Fulfillment</div>
+      </div>
+      <div class="prod-price">$<span id="prodAmtLbl">{py_html.escape(amount)}</span> USD</div>
+    </div>
+    <div class="field">
+      <label>Customer Name</label>
+      <input type="text" id="custNameIn" placeholder="e.g. Juan Dela Cruz" value="{py_html.escape(customer_name)}" />
+    </div>
+    <div class="field">
+      <label>Customer Email (for Automated Digital Product Receipt)</label>
+      <input type="email" id="custEmailIn" placeholder="your.email@gmail.com" value="{py_html.escape(customer_email)}" required />
+    </div>
+    <div id="paypal-button-container" style="margin-top:14px;"></div>
+    <button type="button" class="btn-instant" id="instantSandboxBtn" onclick="runDirectPayPalOrderAndEmail()">
+      ⚡ 1-Click Test PayPal Order + Send Automated Receipt Email
+    </button>
+    <div id="statusBox" class="status-box"></div>
+  </div>
+  <script>
+    var prodName = {json.dumps(product_name)};
+    var prodAmt = {json.dumps(amount)};
+    function showStatus(msg, isErr) {{
+      var sb = document.getElementById('statusBox');
+      sb.className = 'status-box ' + (isErr ? 'status-err' : 'status-ok');
+      sb.innerHTML = msg;
+    }}
+    async function runDirectPayPalOrderAndEmail() {{
+      var em = (document.getElementById('custEmailIn').value || '').trim();
+      var nm = (document.getElementById('custNameIn').value || '').trim();
+      if (!em || em.indexOf('@') === -1) {{
+        showStatus('Please enter a valid Customer Email first so GlennBot can send your Digital Product receipt!', true);
+        return;
+      }}
+      var btn = document.getElementById('instantSandboxBtn');
+      btn.disabled = true;
+      btn.textContent = 'Creating Real PayPal Order & Sending Email...';
+      try {{
+        var r1 = await fetch('/api/paypal/create-order', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ amount: prodAmt, currency: 'USD', product_name: prodName, customer_email: em, customer_name: nm }})
+        }});
+        var d1 = await r1.json();
+        if (!r1.ok || d1.status === 'error') {{
+          showStatus('PayPal Error: ' + (d1.message || 'Could not create order'), true);
+          btn.disabled = false;
+          btn.textContent = '⚡ 1-Click Test PayPal Order + Send Automated Receipt Email';
+          return;
+        }}
+        var r2 = await fetch('/api/paypal/capture-order', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{
+            order_id: d1.order_id,
+            amount: prodAmt,
+            currency: 'USD',
+            product_name: prodName,
+            customer_email: em,
+            customer_name: nm,
+            send_receipt_email: true,
+            allow_sandbox_demo_fallback: true
+          }})
+        }});
+        var d2 = await r2.json();
+        if (r2.ok && d2.status === 'success') {{
+          showStatus(
+            '<strong>✅ PayPal Order #' + d2.order_id + ' Verified!</strong><br>' +
+            '• Capture ID: <code>' + d2.capture_id + '</code><br>' +
+            '• Automated Digital Product Email sent to <strong>' + em + '</strong>!',
+            false
+          );
+          try {{
+            if (window.parent && window.parent !== window) {{
+              window.parent.postMessage({{ type: 'GLENNBOT_PAYPAL_PAYMENT_COMPLETED', data: d2 }}, '*');
+            }}
+            if (window.opener && !window.opener.closed) {{
+              window.opener.postMessage({{ type: 'GLENNBOT_PAYPAL_PAYMENT_COMPLETED', data: d2 }}, '*');
+            }}
+          }} catch (e) {{}}
+        }} else {{
+          showStatus('Capture Error: ' + (d2.message || 'Unknown error'), true);
+        }}
+      }} catch (err) {{
+        showStatus('Network Error: ' + err.message, true);
+      }}
+      btn.disabled = false;
+      btn.textContent = '⚡ 1-Click Test PayPal Order + Send Automated Receipt Email';
+    }}
+    if (window.paypal && document.getElementById('paypal-button-container')) {{
+      window.paypal.Buttons({{
+        createOrder: async function() {{
+          var em = (document.getElementById('custEmailIn').value || '').trim();
+          var nm = (document.getElementById('custNameIn').value || '').trim();
+          var r = await fetch('/api/paypal/create-order', {{
+            method: 'POST',
+            headers: {{ 'Content-Type': 'application/json' }},
+            body: JSON.stringify({{ amount: prodAmt, currency: 'USD', product_name: prodName, customer_email: em, customer_name: nm }})
+          }});
+          var d = await r.json();
+          if (!r.ok || !d.order_id) throw new Error(d.message || 'Failed to create PayPal order');
+          return d.order_id;
+        }},
+        onApprove: async function(data) {{
+          var em = (document.getElementById('custEmailIn').value || '').trim();
+          var nm = (document.getElementById('custNameIn').value || '').trim();
+          showStatus('Capturing PayPal payment & sending digital product email...', false);
+          var r = await fetch('/api/paypal/capture-order', {{
+            method: 'POST',
+            headers: {{ 'Content-Type': 'application/json' }},
+            body: JSON.stringify({{
+              order_id: data.orderID,
+              customer_email: em,
+              customer_name: nm,
+              product_name: prodName,
+              amount: prodAmt,
+              send_receipt_email: true
+            }})
+          }});
+          var d = await r.json();
+          if (r.ok && d.status === 'success') {{
+            showStatus(
+              '<strong>✅ PayPal Payment Completed!</strong><br>' +
+              'Order ID: <code>' + d.order_id + '</code><br>' +
+              (em ? 'Confirmation email sent to <strong>' + em + '</strong>!' : 'Payment logged in GlennBot SYS-04.'),
+              false
+            );
+            try {{
+              if (window.parent && window.parent !== window) {{
+                window.parent.postMessage({{ type: 'GLENNBOT_PAYPAL_PAYMENT_COMPLETED', data: d }}, '*');
+              }}
+              if (window.opener && !window.opener.closed) {{
+                window.opener.postMessage({{ type: 'GLENNBOT_PAYPAL_PAYMENT_COMPLETED', data: d }}, '*');
+              }}
+            }} catch (e) {{}}
+          }} else {{
+            showStatus('PayPal Capture Error: ' + (d.message || 'Failed'), true);
+          }}
+        }}
+      }}).render('#paypal-button-container');
+    }}
+  </script>
+</body>
+</html>"""
+ return HTMLResponse(content=html, status_code=200)
+

@@ -414,3 +414,9 @@ XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sh
 XLS_MIME_TYPE = "application/vnd.ms-excel"
 GOOGLE_SHEETS_MIME_TYPE = "application/vnd.google-apps.spreadsheet"
 CALENDAR_CLOUDINARY_PUBLIC_ID = "glennbot_calendar_hub/calendar_hub_state_v1.json"
+# --- PAYPAL REST API CONFIGURATION (SYS-04 PAYMENT & DIGITAL PRODUCT DELIVERY) ---
+PAYPAL_CLIENT_ID = (os.getenv("PAYPAL_CLIENT_ID") or "").strip()
+PAYPAL_CLIENT_SECRET = (os.getenv("PAYPAL_CLIENT_SECRET") or "").strip()
+PAYPAL_MODE = (os.getenv("PAYPAL_MODE") or "sandbox").strip().lower()
+CLOUDINARY_PAYPAL_CONFIG_PUBLIC_ID = "glennbot_config/paypal_config_v1.json"
+LOCAL_PAYPAL_CONFIG_CACHE_PATH = os.path.join(BASE_DIR, "paypal_config_cache.json")

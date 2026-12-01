@@ -45,9 +45,42 @@ try:
  import uvicorn
 except ImportError:
  import glob
+ import select
  import shutil
  import subprocess
  import urllib.request
+ _boot_installing = True
+ def _early_http_health_responder():
+  _socks = [s for s in ([_EARLY_SERVER_SOCKET] + _EXTRA_SERVER_SOCKETS) if s is not None]
+  if not _socks:
+   return
+  _resp = (
+  b"HTTP/1.1 200 OK\r\n"
+  b"Content-Type: text/html; charset=utf-8\r\n"
+  b"Content-Length: 49\r\n"
+  b"Connection: close\r\n\r\n"
+  b"<html><body>GlennBot starting up...</body></html>"
+  )
+  while _boot_installing:
+   try:
+    r_ready, _, _ = select.select(_socks, [], [], 0.1)
+    for r_sock in r_ready:
+     if not _boot_installing:
+      break
+     try:
+      conn, _ = r_sock.accept()
+      conn.settimeout(0.2)
+      try:
+       conn.recv(1024)
+      except Exception:
+       pass
+      conn.sendall(_resp)
+      conn.close()
+     except Exception:
+      pass
+   except Exception:
+    pass
+ threading.Thread(target=_early_http_health_responder, daemon=True).start()
  os.environ["PIP_BREAK_SYSTEM_PACKAGES"] = "1"
  os.environ["PIP_ROOT_USER_ACTION"] = "ignore"
  for _em_file in glob.glob("/usr/lib/python*/EXTERNALLY-MANAGED"):
@@ -64,7 +97,7 @@ except ImportError:
  if not _has_pip or not shutil.which("pip3"):
   urllib.request.urlretrieve("https://bootstrap.pypa.io/get-pip.py", "/tmp/get-pip.py")
   subprocess.run(
-  [sys.executable, "/tmp/get-pip.py", "-q", "--root-user-action=ignore", "--break-system-packages"],
+  [sys.executable, "/tmp/get-pip.py", "-q", "--no-cache-dir", "--root-user-action=ignore", "--break-system-packages"],
   stdout=subprocess.DEVNULL,
   stderr=subprocess.DEVNULL,
   check=False
@@ -81,7 +114,7 @@ except ImportError:
   _req_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "core", "requirements.txt")
  if os.path.exists(_req_path):
   subprocess.run(
-  [sys.executable, "-m", "pip", "install", "-q", "--root-user-action=ignore", "--break-system-packages", "-r", _req_path],
+  [sys.executable, "-m", "pip", "install", "-q", "--no-cache-dir", "--prefer-binary", "--root-user-action=ignore", "--break-system-packages", "-r", _req_path],
   stdout=subprocess.DEVNULL,
   stderr=subprocess.DEVNULL,
   check=False
@@ -89,7 +122,7 @@ except ImportError:
  else:
   subprocess.run(
   [
-  sys.executable, "-m", "pip", "install", "-q", "--root-user-action=ignore", "--break-system-packages",
+  sys.executable, "-m", "pip", "install", "-q", "--no-cache-dir", "--prefer-binary", "--root-user-action=ignore", "--break-system-packages",
   "fastapi>=0.110.0", "uvicorn[standard]>=0.29.0", "jinja2>=3.1.3", "aiofiles>=23.2.1",
   "python-multipart>=0.0.9", "pydantic>=2.6.0", "python-dotenv>=1.0.1", "apscheduler>=3.10.4",
   "sqlalchemy>=2.0.28", "psycopg[binary]>=3.1.18", "cloudinary>=1.39.1", "requests>=2.31.0",
@@ -99,6 +132,7 @@ except ImportError:
   stderr=subprocess.DEVNULL,
   check=False
   )
+ _boot_installing = False
  import uvicorn
 import cloudinary
 from fastapi import FastAPI, Request
