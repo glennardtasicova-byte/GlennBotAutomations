@@ -218,6 +218,9 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
   deduped_wf_list: List[Dict[str, Any]] = []
   seen_slots: Set[str] = set()
   seeded_or_healed = False
+  default_public_base = (get_dynamic_base_url(request=None, prefer_public=True) or "https://glennbot.2.29.196.54.sslip.io").rstrip("/")
+  if "onrender.com" in default_public_base.lower():
+   default_public_base = "https://glennbot.2.29.196.54.sslip.io"
   for w_item in wf_list:
    if not isinstance(w_item, dict):
     continue
@@ -227,6 +230,29 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
      seeded_or_healed = True
      continue
     seen_slots.add(slot)
+   wf_j = w_item.get("workflow_json")
+   if isinstance(wf_j, dict):
+    try:
+     raw_wf_str = json.dumps(wf_j, ensure_ascii=False)
+     if "onrender.com" in raw_wf_str.lower():
+      patched_wf = _auto_inject_credentials_into_workflow_json(wf_j, f"{default_public_base}/api/v1")
+      patched_str = json.dumps(patched_wf, ensure_ascii=False)
+      patched_str = re.sub(
+       r"https?://[a-zA-Z0-9._-]*glennard-tasico[a-zA-Z0-9._-]*\.onrender\.com",
+       "https://glennard-tasico.2.29.196.54.sslip.io",
+       patched_str,
+       flags=re.IGNORECASE,
+      )
+      patched_str = re.sub(
+       r"https?://[a-zA-Z0-9._-]*onrender\.com",
+       default_public_base,
+       patched_str,
+       flags=re.IGNORECASE,
+      )
+      w_item["workflow_json"] = json.loads(patched_str)
+      seeded_or_healed = True
+    except Exception:
+     pass
    deduped_wf_list.append(w_item)
   wf_list = deduped_wf_list
   AUTOMATIONS_CANVAS_STATE["workflows"] = wf_list
@@ -2548,9 +2574,46 @@ async def api_get_automations_canvas_workflows(request: Request):
  from routers.internal_api_routes import _load_internal_api_state
  canvas_state = await run_in_threadpool(lambda: _load_automations_canvas_state(force_cloud=False))
  api_state = await run_in_threadpool(lambda: _load_internal_api_state(force_cloud=False))
- base_url = get_dynamic_base_url(request=request, prefer_public=True)
+ base_url = (get_dynamic_base_url(request=request, prefer_public=True) or "https://glennbot.2.29.196.54.sslip.io").rstrip("/")
+ if "onrender.com" in base_url.lower():
+  base_url = "https://glennbot.2.29.196.54.sslip.io"
  live_base_api = f"{base_url}/api/v1"
- canvas_wfs = list(canvas_state.get("workflows") or [])
+ raw_canvas_wfs = list(canvas_state.get("workflows") or [])
+ canvas_wfs: List[Dict[str, Any]] = []
+ healed_any_render_url = False
+ for cw in raw_canvas_wfs:
+  if not isinstance(cw, dict):
+   continue
+  cw_copy = copy.deepcopy(cw)
+  wf_json_obj = cw_copy.get("workflow_json")
+  if isinstance(wf_json_obj, dict):
+   orig_dump = json.dumps(wf_json_obj, ensure_ascii=False)
+   patched_wf = _auto_inject_credentials_into_workflow_json(wf_json_obj, live_base_api)
+   patched_dump = json.dumps(patched_wf, ensure_ascii=False)
+   if "onrender.com" in patched_dump.lower():
+    patched_dump = re.sub(
+     r"https?://[a-zA-Z0-9._-]*glennard-tasico[a-zA-Z0-9._-]*\.onrender\.com",
+     "https://glennard-tasico.2.29.196.54.sslip.io",
+     patched_dump,
+     flags=re.IGNORECASE,
+    )
+    patched_dump = re.sub(
+     r"https?://[a-zA-Z0-9._-]*onrender\.com",
+     base_url,
+     patched_dump,
+     flags=re.IGNORECASE,
+    )
+    try:
+     patched_wf = json.loads(patched_dump)
+    except Exception:
+     pass
+   cw_copy["workflow_json"] = patched_wf
+   if "onrender.com" in orig_dump.lower():
+    cw["workflow_json"] = patched_wf
+    healed_any_render_url = True
+  canvas_wfs.append(cw_copy)
+ if healed_any_render_url:
+  await run_in_threadpool(lambda: _save_automations_canvas_state(sync_cloud=True))
  existing_ids = {str(w.get("id")) for w in canvas_wfs if isinstance(w, dict)}
  existing_slots = {_canonical_automation_slot(w) for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w)}
  # Also surface workflows from Internal API n8n list so user can load them into the Automations Canvas if desired
@@ -4766,14 +4829,35 @@ def _normalize_public_workflow_slot_query(slot_or_name: str) -> str:
   return "glennbot_email_auto_reply"
  return "glennbot_dm_auto_reply"
 
-def _sanitize_workflow_json_for_public_n8n_paste(raw_wf_json: Dict[str, Any], wf_name: str = "") -> Dict[str, Any]:
+def _sanitize_workflow_json_for_public_n8n_paste(
+raw_wf_json: Dict[str, Any],
+wf_name: str = "",
+live_base_url: str = "https://glennbot.2.29.196.54.sslip.io"
+) -> Dict[str, Any]:
  """
-    Returns a clean, 100% n8n-importable workflow JSON copy with internal live X-API-Key
-    tokens masked so portfolio visitors can safely copy and paste (Ctrl+V) directly onto
-    their own n8n Canvas without exposing private API keys.
+    Returns a clean, 100% n8n-importable workflow JSON copy with:
+    1. All legacy `*.onrender.com` URLs rewritten to the current live origin (`live_base_url` / Hetzner).
+    2. Internal live `X-API-Key` tokens masked so portfolio visitors can safely copy and paste (Ctrl+V)
+       directly onto their own n8n Canvas without exposing private API keys.
     """
- wf_copy = copy.deepcopy(raw_wf_json) if isinstance(raw_wf_json, dict) else {}
+ target_origin = str(live_base_url or "https://glennbot.2.29.196.54.sslip.io").rstrip("/")
+ if "onrender.com" in target_origin or "localhost" in target_origin or "127.0.0.1" in target_origin:
+  target_origin = "https://glennbot.2.29.196.54.sslip.io"
+ wf_copy = _auto_inject_credentials_into_workflow_json(
+ raw_wf_json if isinstance(raw_wf_json, dict) else {},
+ f"{target_origin}/api/v1"
+ )
  raw_str = json.dumps(wf_copy, ensure_ascii=False)
+ raw_str = re.sub(
+ r"https?://[a-zA-Z0-9._-]*glennard-tasico[a-zA-Z0-9._-]*\.onrender\.com",
+ "https://glennard-tasico.2.29.196.54.sslip.io",
+ raw_str
+ )
+ raw_str = re.sub(
+ r"https?://[a-zA-Z0-9._-]*onrender\.com",
+ target_origin,
+ raw_str
+ )
  masked_str = re.sub(r"gb_live_[a-fA-F0-9]{16,64}", "gb_live_YOUR_GLENNBOT_API_KEY", raw_str)
  try:
   wf_copy = json.loads(masked_str)
@@ -4789,7 +4873,10 @@ def _sanitize_workflow_json_for_public_n8n_paste(raw_wf_json: Dict[str, Any], wf
  "settings": wf_copy.get("settings") if isinstance(wf_copy.get("settings"), dict) else {"executionOrder": "v1"}
  }
 
-def _resolve_public_portfolio_workflow_sync(slot_or_name: str = "dm") -> Dict[str, Any]:
+def _resolve_public_portfolio_workflow_sync(
+slot_or_name: str = "dm",
+request: Optional[Request] = None
+) -> Dict[str, Any]:
  target_canonical = _normalize_public_workflow_slot_query(slot_or_name)
  short_slot_map = {
  "glennbot_post_auto_reply": "post",
@@ -4798,6 +4885,9 @@ def _resolve_public_portfolio_workflow_sync(slot_or_name: str = "dm") -> Dict[st
  "glennbot_portfolio_batch_email": "sys03"
  }
  short_slot = short_slot_map.get(target_canonical, "dm")
+ live_base_url = get_dynamic_base_url(request=request, prefer_public=True).rstrip("/")
+ if not live_base_url or "onrender.com" in live_base_url or "localhost" in live_base_url or "127.0.0.1" in live_base_url:
+  live_base_url = "https://glennbot.2.29.196.54.sslip.io"
  from routers.internal_api_routes import _load_internal_api_state
  canvas_state = _load_automations_canvas_state(force_cloud=False)
  api_state = _load_internal_api_state(force_cloud=False)
@@ -4841,7 +4931,11 @@ def _resolve_public_portfolio_workflow_sync(slot_or_name: str = "dm") -> Dict[st
   "message": f"Workflow for slot '{short_slot}' not found."
   }
  wf_name = str(matched_wf.get("name") or (matched_wf.get("workflow_json") or {}).get("name") or "GlennBot Automation Workflow")
- clean_json = _sanitize_workflow_json_for_public_n8n_paste(matched_wf.get("workflow_json") or {}, wf_name)
+ clean_json = _sanitize_workflow_json_for_public_n8n_paste(
+ matched_wf.get("workflow_json") or {},
+ wf_name=wf_name,
+ live_base_url=live_base_url
+ )
  nodes_list = clean_json.get("nodes") or []
  return {
  "status": "success",
@@ -4859,6 +4953,7 @@ def _resolve_public_portfolio_workflow_sync(slot_or_name: str = "dm") -> Dict[st
 @router.get("/api/automations/public-workflow")
 @router.get("/api/v1/automations/public-workflow")
 async def api_get_public_portfolio_workflow(
+request: Request,
 slot: str = "dm",
 name: str = "",
 raw: int = 0
@@ -4870,7 +4965,7 @@ raw: int = 0
     - Set `?raw=1` to receive the pure n8n workflow JSON object directly.
     """
  query_val = (name or slot or "dm").strip()
- res = await run_in_threadpool(lambda: _resolve_public_portfolio_workflow_sync(query_val))
+ res = await run_in_threadpool(lambda: _resolve_public_portfolio_workflow_sync(query_val, request=request))
  if res.get("status") == "error":
   return JSONResponse(res, status_code=404)
  if raw == 1:
@@ -4891,7 +4986,7 @@ name: str = ""
     'Copy JSON (Paste to n8n Canvas)', but cannot edit, delete, or save).
     """
  query_val = (name or slot or "dm").strip()
- resolved = await run_in_threadpool(lambda: _resolve_public_portfolio_workflow_sync(query_val))
+ resolved = await run_in_threadpool(lambda: _resolve_public_portfolio_workflow_sync(query_val, request=request))
  wf_json = resolved.get("workflow_json") or {"name": "Workflow Preview", "nodes": [], "connections": {}}
  wf_name = str(resolved.get("name") or wf_json.get("name") or "GlennBot Automation Workflow")
  current_slot = str(resolved.get("slot") or "dm")
@@ -5324,8 +5419,22 @@ name: str = ""
   <div class="toast" id="copyToast"></div>
 
   <script>
+    function normalizeWorkflowUrlsToBrowserOrigin(wfObj) {{
+      if (!wfObj || typeof wfObj !== 'object') return wfObj;
+      try {{
+        var liveOrigin = (window.location && window.location.origin ? window.location.origin : 'https://glennbot.2.29.196.54.sslip.io').replace(/\/+$/, '');
+        var raw = JSON.stringify(wfObj);
+        raw = raw.replace(/https?:\/\/[a-zA-Z0-9._-]*glennard-tasico[a-zA-Z0-9._-]*\.onrender\.com/gi, 'https://glennard-tasico.2.29.196.54.sslip.io');
+        raw = raw.replace(/https?:\/\/[a-zA-Z0-9._-]*onrender\.com/gi, liveOrigin);
+        raw = raw.replace(/https?:\/\/[^"'\s\/]+(?=\/api\/v1\/)/gi, liveOrigin);
+        return JSON.parse(raw);
+      }} catch (_e) {{
+        return wfObj;
+      }}
+    }}
+
     var currentSlot = {safe_initial_slot};
-    var currentWfJson = {safe_initial_json};
+    var currentWfJson = normalizeWorkflowUrlsToBrowserOrigin({safe_initial_json});
     var selectedNodeName = '';
     var zoom = 1;
     var panX = 40;
@@ -5616,7 +5725,7 @@ name: str = ""
         var d = await r.json();
         if (r.ok && d.status === 'success' && d.workflow_json) {{
           currentSlot = d.slot || slotName;
-          currentWfJson = d.workflow_json;
+          currentWfJson = normalizeWorkflowUrlsToBrowserOrigin(d.workflow_json);
           selectedNodeName = (currentWfJson.nodes && currentWfJson.nodes[0] && currentWfJson.nodes[0].name) || '';
           document.getElementById('wfTitleHeading').textContent = d.name || currentWfJson.name || 'Automation Workflow';
           document.title = (d.name || 'Workflow') + ' — Read-Only Workflow Canvas';

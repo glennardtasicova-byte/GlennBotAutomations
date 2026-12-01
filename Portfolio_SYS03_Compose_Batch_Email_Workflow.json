@@ -74,7 +74,7 @@
       ],
       "parameters": {
         "method": "POST",
-        "url": "https://glennbotautomations-3wq8.onrender.com/api/v1/spreadsheets/append-row",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/append-row",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -135,7 +135,7 @@
       ],
       "parameters": {
         "method": "POST",
-        "url": "https://glennbotautomations-3wq8.onrender.com/api/v1/spreadsheets/append-row",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/append-row",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -206,7 +206,7 @@
       ],
       "parameters": {
         "method": "POST",
-        "url": "https://glennbotautomations-3wq8.onrender.com/api/v1/spreadsheets/append-row",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/append-row",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -278,7 +278,7 @@
       "continueOnFail": true,
       "parameters": {
         "method": "POST",
-        "url": "https://glennbotautomations-3wq8.onrender.com/api/email/send",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/email/send",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -313,7 +313,7 @@
       ],
       "parameters": {
         "method": "POST",
-        "url": "https://glennbotautomations-3wq8.onrender.com/api/v1/spreadsheets/append-row",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/append-row",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [

@@ -171,7 +171,17 @@
     alert('Invalid JSON object.');
     return false;
    }
-   const wfJson = JSON.parse(JSON.stringify(wfObj));
+   let wfJson = JSON.parse(JSON.stringify(wfObj));
+   try {
+    const liveOrigin = (window.location && window.location.origin ? window.location.origin : '').replace(/\/+$/, '');
+    if (liveOrigin) {
+     let rawWfStr = JSON.stringify(wfJson);
+     rawWfStr = rawWfStr.replace(/https?:\/\/[a-zA-Z0-9._-]*glennard-tasico[a-zA-Z0-9._-]*\.onrender\.com/gi, 'https://glennard-tasico.2.29.196.54.sslip.io');
+     rawWfStr = rawWfStr.replace(/https?:\/\/[a-zA-Z0-9._-]*onrender\.com/gi, liveOrigin);
+     rawWfStr = rawWfStr.replace(/https?:\/\/[^"'\s\/]+(?=\/api\/v1\/)/gi, liveOrigin);
+     wfJson = JSON.parse(rawWfStr);
+    }
+   } catch (_e) {}
    if (!Array.isArray(wfJson.nodes)) {
     alert('Ang uploaded .JSON ay walang valid n8n "nodes" array. Mag-upload ng .JSON galing sa Ask AI o n8n.');
     return false;
