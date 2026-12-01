@@ -4087,6 +4087,7 @@ async def api_get_paypal_public_config(request: Request):
   has_sec = bool(str(st.get("client_secret") or "").strip())
   mode = str(st.get("mode") or "sandbox").lower()
   live_base = get_dynamic_base_url(request=request, prefer_public=True)
+  sdk_extra = "&locale=en_PH&buyer-country=PH" if mode == "sandbox" else "&locale=en_PH"
   return {
   "status": "success",
   "configured": bool(cid and has_sec),
@@ -4094,7 +4095,7 @@ async def api_get_paypal_public_config(request: Request):
   "client_id": cid,
   "secret_configured_on_backend": has_sec,
   "currency": "USD",
-  "sdk_url": f"https://www.paypal.com/sdk/js?client-id={urllib.parse.quote(cid)}&currency=USD&intent=capture" if cid else "",
+  "sdk_url": f"https://www.paypal.com/sdk/js?client-id={urllib.parse.quote(cid)}&currency=USD&intent=capture{sdk_extra}" if cid else "",
   "checkout_widget_url": f"{live_base}/api/paypal/checkout-widget",
   "create_order_url": f"{live_base}/api/paypal/create-order",
   "capture_order_url": f"{live_base}/api/paypal/capture-order",
@@ -4196,6 +4197,11 @@ async def api_paypal_create_order(request: Request):
   custom_id = f"sys04_{int(time.time())}_{uuid.uuid4().hex[:6]}"
   order_payload = {
   "intent": "CAPTURE",
+  "payer": {
+  "address": {
+  "country_code": "PH"
+  }
+  },
   "purchase_units": [
   {
   "reference_id": custom_id,
@@ -4221,7 +4227,8 @@ async def api_paypal_create_order(request: Request):
   ],
   "application_context": {
   "brand_name": "GlennBot Automations (Glennard R. Tasico)",
-  "landing_page": "LOGIN",
+  "locale": "en-PH",
+  "landing_page": "BILLING",
   "shipping_preference": "NO_SHIPPING",
   "user_action": "PAY_NOW",
   "return_url": ret_url,
@@ -4578,7 +4585,7 @@ product_name: str = "GlennBot Digital Automation Blueprint & Template Pack (SYS-
   .status-ok {{ display:block; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.4); color:#6ee7b7; }}
   .status-err {{ display:block; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.4); color:#fca5a5; }}
 </style>
-{f'<script src="https://www.paypal.com/sdk/js?client-id={py_html.escape(cid)}&currency=USD&intent=capture"></script>' if cid else ''}
+{f'<script src="https://www.paypal.com/sdk/js?client-id={py_html.escape(cid)}&currency=USD&intent=capture&locale=en_PH{"&buyer-country=PH" if mode.lower() == "sandbox" else ""}"></script>' if cid else ''}
 </head>
 <body>
   <div class="box">
