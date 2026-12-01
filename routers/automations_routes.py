@@ -4740,3 +4740,927 @@ product_name: str = "GlennBot Digital Automation Blueprint & Template Pack (SYS-
 </html>"""
  return HTMLResponse(content=html, status_code=200)
 
+
+# ==============================================================================
+# PORTFOLIO SYS-02 & SYS-03 READ-ONLY WORKFLOW VIEWER & N8N JSON COPY ENGINE
+# Powers the Portfolio Website's Hover / Long-Press Bubble Menu ("View Workflow"
+# popup window + "Copy JSON (Paste to n8n Canvas)") for:
+# - SYS-02:
+#     • "Auto reply to post (GlennBot Automations)"  (slot="post" / "comment")
+#     • "Auto reply to DM (GlennBot Automations)"    (slot="dm" / "message")
+#     • "Auto reply to email (GlennBot Automations)" (slot="email")
+# - SYS-03:
+#     • "Portfolio SYS-03 — Custom Message & Batch Email Automation (Compose.xlsx)" (slot="sys03")
+# ==============================================================================
+_PUBLIC_WORKFLOW_REMOTE_CACHE: Dict[str, Any] = {"fetched_at": 0.0, "workflows": []}
+
+def _normalize_public_workflow_slot_query(slot_or_name: str) -> str:
+ q = re.sub(r"[^a-z0-9]+", " ", str(slot_or_name or "").strip().lower()).strip()
+ if q in ("post", "comment", "comments", "auto reply to post", "glennbot post auto reply", "sys02 post", "sys02 comment") or "post" in q or "comment" in q:
+  return "glennbot_post_auto_reply"
+ if q in ("dm", "message", "messages", "auto reply to dm", "glennbot dm auto reply", "sys02 dm") or "dm" in q or "messenger" in q:
+  return "glennbot_dm_auto_reply"
+ if q in ("sys03", "sys 03", "batch", "batch email", "compose", "compose xlsx", "custom message", "glennbot portfolio batch email") or "sys 03" in q or "sys03" in q or "compose" in q or "batch" in q:
+  return "glennbot_portfolio_batch_email"
+ if q in ("email", "emails", "auto reply to email", "glennbot email auto reply", "sys02 email") or "email" in q:
+  return "glennbot_email_auto_reply"
+ return "glennbot_dm_auto_reply"
+
+def _sanitize_workflow_json_for_public_n8n_paste(raw_wf_json: Dict[str, Any], wf_name: str = "") -> Dict[str, Any]:
+ """
+    Returns a clean, 100% n8n-importable workflow JSON copy with internal live X-API-Key
+    tokens masked so portfolio visitors can safely copy and paste (Ctrl+V) directly onto
+    their own n8n Canvas without exposing private API keys.
+    """
+ wf_copy = copy.deepcopy(raw_wf_json) if isinstance(raw_wf_json, dict) else {}
+ raw_str = json.dumps(wf_copy, ensure_ascii=False)
+ masked_str = re.sub(r"gb_live_[a-fA-F0-9]{16,64}", "gb_live_YOUR_GLENNBOT_API_KEY", raw_str)
+ try:
+  wf_copy = json.loads(masked_str)
+ except Exception:
+  pass
+ if wf_name and not wf_copy.get("name"):
+  wf_copy["name"] = wf_name
+ return {
+ "name": str(wf_copy.get("name") or wf_name or "GlennBot n8n Workflow"),
+ "nodes": wf_copy.get("nodes") if isinstance(wf_copy.get("nodes"), list) else [],
+ "connections": wf_copy.get("connections") if isinstance(wf_copy.get("connections"), dict) else {},
+ "active": bool(wf_copy.get("active", True)),
+ "settings": wf_copy.get("settings") if isinstance(wf_copy.get("settings"), dict) else {"executionOrder": "v1"}
+ }
+
+def _resolve_public_portfolio_workflow_sync(slot_or_name: str = "dm") -> Dict[str, Any]:
+ target_canonical = _normalize_public_workflow_slot_query(slot_or_name)
+ short_slot_map = {
+ "glennbot_post_auto_reply": "post",
+ "glennbot_dm_auto_reply": "dm",
+ "glennbot_email_auto_reply": "email",
+ "glennbot_portfolio_batch_email": "sys03"
+ }
+ short_slot = short_slot_map.get(target_canonical, "dm")
+ from routers.internal_api_routes import _load_internal_api_state
+ canvas_state = _load_automations_canvas_state(force_cloud=False)
+ api_state = _load_internal_api_state(force_cloud=False)
+ candidates: List[Dict[str, Any]] = list(canvas_state.get("workflows") or [])
+ for n8n_w in (api_state.get("n8n_workflows") or []):
+  if isinstance(n8n_w, dict) and isinstance(n8n_w.get("workflow_json"), dict):
+   candidates.append(n8n_w)
+ matched_wf: Optional[Dict[str, Any]] = None
+ for w in candidates:
+  if not isinstance(w, dict):
+   continue
+  w_json = w.get("workflow_json")
+  if not isinstance(w_json, dict) or not isinstance(w_json.get("nodes"), list):
+   continue
+  if _canonical_automation_slot(w) == target_canonical:
+   matched_wf = w
+   break
+ # Fallback for dev/preview containers where Cloudinary credentials are not in local .env:
+ # pull the live uploaded workflows from https://glennbot.2.29.196.54.sslip.io/api/automations/workflows
+ if not matched_wf:
+  now_ts = time.time()
+  if (now_ts - float(_PUBLIC_WORKFLOW_REMOTE_CACHE.get("fetched_at") or 0.0)) > 120.0 or not _PUBLIC_WORKFLOW_REMOTE_CACHE.get("workflows"):
+   try:
+    r_rem = requests.get("https://glennbot.2.29.196.54.sslip.io/api/automations/workflows", timeout=8, verify=False)
+    if r_rem.status_code == 200:
+     d_rem = r_rem.json() or {}
+     if isinstance(d_rem.get("workflows"), list) and d_rem["workflows"]:
+      _PUBLIC_WORKFLOW_REMOTE_CACHE["workflows"] = d_rem["workflows"]
+      _PUBLIC_WORKFLOW_REMOTE_CACHE["fetched_at"] = now_ts
+   except Exception:
+    pass
+  for w in (_PUBLIC_WORKFLOW_REMOTE_CACHE.get("workflows") or []):
+   if isinstance(w, dict) and _canonical_automation_slot(w) == target_canonical:
+    matched_wf = w
+    break
+ if not matched_wf:
+  return {
+  "status": "error",
+  "slot": short_slot,
+  "canonical_slot": target_canonical,
+  "message": f"Workflow for slot '{short_slot}' not found."
+  }
+ wf_name = str(matched_wf.get("name") or (matched_wf.get("workflow_json") or {}).get("name") or "GlennBot Automation Workflow")
+ clean_json = _sanitize_workflow_json_for_public_n8n_paste(matched_wf.get("workflow_json") or {}, wf_name)
+ nodes_list = clean_json.get("nodes") or []
+ return {
+ "status": "success",
+ "read_only": True,
+ "slot": short_slot,
+ "canonical_slot": target_canonical,
+ "id": str(matched_wf.get("id") or ""),
+ "name": wf_name,
+ "active": bool(matched_wf.get("active", True)),
+ "updated_at": str(matched_wf.get("updated_at") or ""),
+ "nodes_count": len(nodes_list),
+ "workflow_json": clean_json
+ }
+
+@router.get("/api/automations/public-workflow")
+@router.get("/api/v1/automations/public-workflow")
+async def api_get_public_portfolio_workflow(
+slot: str = "dm",
+name: str = "",
+raw: int = 0
+):
+ """
+    Public Read-Only endpoint for Portfolio SYS-02 & SYS-03 Bubble Menu:
+    - Used by 'Copy JSON (Paste to n8n Canvas)' and 'View Workflow' popup.
+    - Query params: `?slot=post|dm|email|sys03` (or `?name=...`).
+    - Set `?raw=1` to receive the pure n8n workflow JSON object directly.
+    """
+ query_val = (name or slot or "dm").strip()
+ res = await run_in_threadpool(lambda: _resolve_public_portfolio_workflow_sync(query_val))
+ if res.get("status") == "error":
+  return JSONResponse(res, status_code=404)
+ if raw == 1:
+  return JSONResponse(res.get("workflow_json") or {})
+ return res
+
+@router.get("/api/automations/workflow-viewer", response_class=HTMLResponse)
+@router.get("/api/v1/automations/workflow-viewer", response_class=HTMLResponse)
+async def api_portfolio_readonly_workflow_viewer(
+request: Request,
+slot: str = "dm",
+name: str = ""
+):
+ """
+    Standalone Read-Only Interactive Visual Workflow Canvas Popup Window for Portfolio SYS-02 & SYS-03.
+    Loads the live uploaded workflow JSON from the Automations Modal in strictly Read-Only Mode
+    (visitors can pan, zoom, inspect any node's parameters/code/webhook path, and click
+    'Copy JSON (Paste to n8n Canvas)', but cannot edit, delete, or save).
+    """
+ query_val = (name or slot or "dm").strip()
+ resolved = await run_in_threadpool(lambda: _resolve_public_portfolio_workflow_sync(query_val))
+ wf_json = resolved.get("workflow_json") or {"name": "Workflow Preview", "nodes": [], "connections": {}}
+ wf_name = str(resolved.get("name") or wf_json.get("name") or "GlennBot Automation Workflow")
+ current_slot = str(resolved.get("slot") or "dm")
+ sys_badge = "SYS-03 • CRM & BATCH EMAIL AUTOMATION" if current_slot == "sys03" else "SYS-02 • OMNICHANNEL AI AUTO-RESPONDER"
+ safe_initial_json = json.dumps(wf_json, ensure_ascii=False)
+ safe_initial_slot = json.dumps(current_slot)
+ html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{py_html.escape(wf_name)} — Read-Only Workflow Canvas (GlennBot Automations)</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    height: 100vh;
+    width: 100vw;
+    overflow: hidden;
+    background: #060b16;
+    color: #f8fafc;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    display: flex;
+    flex-direction: column;
+  }}
+  /* Top Header Bar */
+  .top-bar {{
+    background: rgba(9, 13, 24, 0.96);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+    padding: 10px 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    z-index: 40;
+  }}
+  .brand-row {{
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }}
+  .brand-icon {{
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    background: linear-gradient(135deg, rgba(168, 85, 247, 0.25), rgba(0, 240, 255, 0.18));
+    border: 1px solid rgba(168, 85, 247, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #c084fc;
+    font-size: 16px;
+    flex-shrink: 0;
+    box-shadow: 0 0 18px rgba(168, 85, 247, 0.25);
+  }}
+  .eyebrow-row {{
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }}
+  .sys-pill {{
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(0, 240, 255, 0.12);
+    border: 1px solid rgba(0, 240, 255, 0.38);
+    color: #00f0ff;
+  }}
+  .readonly-pill {{
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: rgba(245, 158, 11, 0.15);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fbbf24;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }}
+  .active-pill {{
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    color: #34d399;
+  }}
+  .wf-title {{
+    margin: 3px 0 0;
+    font-size: 15px;
+    font-weight: 800;
+    color: #ffffff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .actions-row {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }}
+  .slot-tabs {{
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    background: #0b1120;
+    padding: 4px;
+    border-radius: 11px;
+    border: 1px solid #1e293b;
+  }}
+  .slot-tab {{
+    background: transparent;
+    border: 1px solid transparent;
+    color: #94a3b8;
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 5px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.15s;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }}
+  .slot-tab:hover {{
+    color: #f8fafc;
+    background: rgba(30, 41, 59, 0.7);
+  }}
+  .slot-tab.active {{
+    background: rgba(168, 85, 247, 0.22);
+    border-color: rgba(168, 85, 247, 0.55);
+    color: #e9d5ff;
+  }}
+  .btn-copy-n8n {{
+    background: linear-gradient(135deg, #00f0ff, #10b981);
+    color: #020617;
+    border: none;
+    padding: 8px 14px;
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: 800;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    box-shadow: 0 0 18px rgba(0, 240, 255, 0.3);
+    transition: transform 0.12s, opacity 0.15s;
+  }}
+  .btn-copy-n8n:hover {{
+    opacity: 0.94;
+    transform: translateY(-1px);
+  }}
+  .btn-tool {{
+    background: #0f172a;
+    border: 1px solid #334155;
+    color: #cbd5e1;
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }}
+  .btn-tool:hover {{
+    background: #1e293b;
+    color: #fff;
+  }}
+  /* Main Split Workspace */
+  .workspace {{
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 1fr 390px;
+  }}
+  @media (max-width: 960px) {{
+    .workspace {{
+      grid-template-columns: 1fr;
+      grid-template-rows: 1fr 310px;
+    }}
+  }}
+  .canvas-wrap {{
+    position: relative;
+    overflow: hidden;
+    user-select: none;
+    cursor: grab;
+    background-color: #060b16;
+    background-image: radial-gradient(rgba(148, 163, 184, 0.17) 1.25px, transparent 1.25px);
+    background-size: 24px 24px;
+  }}
+  .canvas-wrap:active {{
+    cursor: grabbing;
+  }}
+  .stage {{
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 3800px;
+    height: 2200px;
+    transform-origin: 0 0;
+  }}
+  .node-card {{
+    position: absolute;
+    width: 244px;
+    min-height: 108px;
+    background: rgba(15, 23, 42, 0.95);
+    border: 1.5px solid rgba(148, 163, 184, 0.45);
+    border-radius: 16px;
+    padding: 12px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    transition: box-shadow 0.15s, border-color 0.15s;
+  }}
+  .node-card:hover {{
+    transform: translateY(-1px);
+  }}
+  .port-dot {{
+    position: absolute;
+    width: 13px;
+    height: 13px;
+    border-radius: 999px;
+    border: 2px solid #020617;
+  }}
+  .canvas-footer {{
+    position: absolute;
+    bottom: 12px;
+    left: 14px;
+    right: 14px;
+    padding: 8px 14px;
+    border-radius: 12px;
+    background: rgba(9, 13, 24, 0.9);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 11.5px;
+    color: #94a3b8;
+    pointer-events: none;
+  }}
+  /* Right Read-Only Inspector */
+  .inspector {{
+    background: #090e1a;
+    border-left: 1px solid rgba(148, 163, 184, 0.18);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }}
+  .insp-header {{
+    padding: 11px 14px;
+    background: rgba(15, 23, 42, 0.95);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }}
+  .insp-tabs {{
+    display: flex;
+    gap: 5px;
+  }}
+  .insp-tab {{
+    padding: 4px 10px;
+    border-radius: 7px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    border: 1px solid #334155;
+    background: #1e293b;
+    color: #94a3b8;
+  }}
+  .insp-tab.active {{
+    background: rgba(168, 85, 247, 0.24);
+    border-color: rgba(168, 85, 247, 0.55);
+    color: #e9d5ff;
+  }}
+  .insp-body {{
+    padding: 14px;
+    overflow-y: auto;
+    flex: 1;
+    font-size: 12px;
+  }}
+  .ro-field {{
+    margin-bottom: 12px;
+  }}
+  .ro-label {{
+    display: block;
+    font-size: 10px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #94a3b8;
+    margin-bottom: 5px;
+  }}
+  .ro-input, .ro-textarea {{
+    width: 100%;
+    background: #040812;
+    border: 1px solid #1e293b;
+    color: #e2e8f0;
+    border-radius: 9px;
+    padding: 8px 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11.5px;
+    outline: none;
+  }}
+  .ro-textarea {{
+    resize: vertical;
+    line-height: 1.45;
+  }}
+  .toast {{
+    position: fixed;
+    bottom: 22px;
+    right: 22px;
+    background: #064e3b;
+    border: 1px solid #10b981;
+    color: #ecfdf5;
+    padding: 11px 16px;
+    border-radius: 12px;
+    font-size: 12.5px;
+    font-weight: 700;
+    box-shadow: 0 15px 40px rgba(0,0,0,0.65);
+    z-index: 9999;
+    display: none;
+  }}
+</style>
+</head>
+<body>
+  <div class="top-bar">
+    <div class="brand-row">
+      <div class="brand-icon"><i class="fas fa-project-diagram"></i></div>
+      <div style="min-width:0;">
+        <div class="eyebrow-row">
+          <span class="sys-pill" id="sysPillLbl">{py_html.escape(sys_badge)}</span>
+          <span class="readonly-pill"><i class="fas fa-lock"></i> READ-ONLY MODE (NOT EDITABLE)</span>
+          <span class="active-pill">● LIVE PRODUCTION WORKFLOW</span>
+        </div>
+        <h1 class="wf-title" id="wfTitleHeading">{py_html.escape(wf_name)}</h1>
+      </div>
+    </div>
+    <div class="actions-row">
+      <div class="slot-tabs" title="Switch Read-Only Workflow Preview">
+        <button type="button" class="slot-tab" data-slot="post" onclick="switchReadOnlySlot('post')">
+          <span>💬 Auto Reply to Post</span>
+        </button>
+        <button type="button" class="slot-tab" data-slot="dm" onclick="switchReadOnlySlot('dm')">
+          <span>✉️ Auto Reply to DM</span>
+        </button>
+        <button type="button" class="slot-tab" data-slot="email" onclick="switchReadOnlySlot('email')">
+          <span>📧 Auto Reply to Email</span>
+        </button>
+        <button type="button" class="slot-tab" data-slot="sys03" onclick="switchReadOnlySlot('sys03')">
+          <span>🚀 SYS-03 Batch Email</span>
+        </button>
+      </div>
+      <button type="button" class="btn-tool" onclick="fitNodesToViewport()" title="Center & Fit All Nodes">
+        <i class="fas fa-crosshairs" style="color:#00f0ff;"></i> Fit All
+      </button>
+      <button type="button" class="btn-tool" onclick="zoomCanvas(-0.12)" title="Zoom Out">
+        <i class="fas fa-search-minus"></i>
+      </button>
+      <span id="zoomPctLbl" style="font-family:monospace;font-size:11px;color:#94a3b8;min-width:38px;text-align:center;">100%</span>
+      <button type="button" class="btn-tool" onclick="zoomCanvas(0.12)" title="Zoom In">
+        <i class="fas fa-search-plus"></i>
+      </button>
+      <button type="button" class="btn-copy-n8n" id="copyN8nBtn" onclick="copyWorkflowJsonForN8n()">
+        <i class="fas fa-copy"></i>
+        <span>Copy JSON (Paste to n8n Canvas)</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <div class="canvas-wrap" id="canvasViewport"
+      onmousedown="onViewportMouseDown(event)"
+      onmousemove="onViewportMouseMove(event)"
+      onmouseup="onViewportMouseUp()"
+      onwheel="onViewportWheel(event)">
+      <div class="stage" id="canvasStage">
+        <svg id="edgesSvg" width="3800" height="2200" style="position:absolute;inset:0;pointer-events:none;overflow:visible;"></svg>
+        <div id="nodesLayer" style="position:absolute;inset:0;"></div>
+      </div>
+      <div class="canvas-footer">
+        <span><i class="fas fa-eye" style="color:#fbbf24;margin-right:5px;"></i> <strong>Read-Only Architecture View:</strong> Click any node to inspect its internal logic, or drag canvas to pan &amp; scroll to zoom.</span>
+        <span id="nodeCountBadge" style="font-family:monospace;color:#cbd5e1;">0 nodes • 0 connections</span>
+      </div>
+    </div>
+
+    <div class="inspector">
+      <div class="insp-header">
+        <div style="display:flex;align-items:center;gap:7px;font-weight:800;font-size:12.5px;color:#fff;">
+          <i class="fas fa-sliders-h" style="color:#c084fc;"></i>
+          <span>Read-Only Node Inspector</span>
+        </div>
+        <div class="insp-tabs">
+          <button type="button" class="insp-tab active" id="tabBtnNode" onclick="switchInspectorTab('node')">Node Config</button>
+          <button type="button" class="insp-tab" id="tabBtnJson" onclick="switchInspectorTab('json')">Raw n8n .JSON</button>
+        </div>
+      </div>
+      <div class="insp-body" id="paneNode"></div>
+      <div class="insp-body" id="paneJson" style="display:none;flex-direction:column;gap:8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span style="font-size:11px;font-weight:700;color:#94a3b8;">n8n Compatible Workflow JSON (Read-Only)</span>
+          <button type="button" class="btn-tool" onclick="copyWorkflowJsonForN8n()" style="color:#00f0ff;border-color:rgba(0,240,255,0.4);">
+            <i class="fas fa-copy"></i> Copy for n8n
+          </button>
+        </div>
+        <textarea id="rawJsonTextarea" class="ro-textarea" style="flex:1;min-height:380px;color:#34d399;" readonly></textarea>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="copyToast"></div>
+
+  <script>
+    var currentSlot = {safe_initial_slot};
+    var currentWfJson = {safe_initial_json};
+    var selectedNodeName = '';
+    var zoom = 1;
+    var panX = 40;
+    var panY = 40;
+    var dragState = null;
+
+    function esc(s) {{
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }}
+
+    function showToast(msg) {{
+      var t = document.getElementById('copyToast');
+      t.innerHTML = msg;
+      t.style.display = 'block';
+      clearTimeout(window._roToastTimer);
+      window._roToastTimer = setTimeout(function() {{ t.style.display = 'none'; }}, 3600);
+    }}
+
+    function getNodeVisualMeta(nodeType) {{
+      var t = String(nodeType || '').toLowerCase();
+      if (t.indexOf('webhook') !== -1 || t.indexOf('trigger') !== -1 || t.indexOf('manual') !== -1) {{
+        return {{ category: 'DASHBOARD TRIGGER (WEBHOOK)', icon: 'fa-bolt', badgeBg: 'rgba(0,240,255,0.16)', borderColor: 'rgba(0,240,255,0.65)', accentColor: '#00f0ff', isIf: false, isTrigger: true }};
+      }}
+      if (t.slice(-3) === '.if' || t.slice(-7) === '.filter' || t === 'if') {{
+        return {{ category: 'IF / CONDITION', icon: 'fa-code-branch', badgeBg: 'rgba(245,158,11,0.18)', borderColor: 'rgba(245,158,11,0.65)', accentColor: '#fbbf24', isIf: true, isTrigger: false }};
+      }}
+      if (t.slice(-5) === '.wait' || t === 'wait') {{
+        return {{ category: 'WAIT TIMER', icon: 'fa-hourglass-half', badgeBg: 'rgba(56,189,248,0.18)', borderColor: 'rgba(56,189,248,0.65)', accentColor: '#38bdf8', isIf: false, isTrigger: false }};
+      }}
+      if (t.slice(-5) === '.code' || t.slice(-9) === '.function' || t === 'code') {{
+        return {{ category: 'CODE (JS / PYTHON)', icon: 'fa-code', badgeBg: 'rgba(168,85,247,0.18)', borderColor: 'rgba(168,85,247,0.65)', accentColor: '#c084fc', isIf: false, isTrigger: false }};
+      }}
+      if (t.indexOf('httprequest') !== -1 || t === 'http') {{
+        return {{ category: 'HTTP / GLENNBOT API', icon: 'fa-globe', badgeBg: 'rgba(16,185,129,0.18)', borderColor: 'rgba(16,185,129,0.65)', accentColor: '#34d399', isIf: false, isTrigger: false }};
+      }}
+      if (t.slice(-4) === '.set' || t === 'set') {{
+        return {{ category: 'SET / EDIT FIELDS', icon: 'fa-pen-fancy', badgeBg: 'rgba(236,72,153,0.18)', borderColor: 'rgba(236,72,153,0.65)', accentColor: '#f472b6', isIf: false, isTrigger: false }};
+      }}
+      return {{ category: 'N8N NODE', icon: 'fa-cube', badgeBg: 'rgba(148,163,184,0.16)', borderColor: 'rgba(148,163,184,0.5)', accentColor: '#cbd5e1', isIf: false, isTrigger: false }};
+    }}
+
+    function summarizeNodeSubtitle(node) {{
+      var t = String(node.type || '').toLowerCase();
+      var p = node.parameters || {{}};
+      if (t.indexOf('webhook') !== -1 || t.indexOf('trigger') !== -1) {{
+        var path = p.path || node.webhookId || 'dashboard-event';
+        return 'In-Dashboard Event Bridge (/webhook/' + path + ')';
+      }}
+      if (t.slice(-3) === '.if' || t.slice(-7) === '.filter') {{
+        var c = p.conditions || {{}};
+        var sCount = (c.string || []).length + (c.boolean || []).length + (c.number || []).length + (c.conditions || []).length;
+        var comb = p.combineOperation || c.combinator || 'all';
+        return sCount + ' condition(s) • Combine: ' + String(comb).toUpperCase();
+      }}
+      if (t.slice(-5) === '.code' || t.slice(-9) === '.function') {{
+        var code = String(p.jsCode || p.functionCode || '').trim();
+        var lines = code ? code.split('\\n').length : 0;
+        return 'JavaScript transformation (' + lines + ' lines)';
+      }}
+      if (t.indexOf('httprequest') !== -1) {{
+        var m = String(p.method || 'GET').toUpperCase();
+        var u = String(p.url || '').replace(/^=/, '');
+        var match = u.match(/\\/api\\/v1\\/[^\\s"'?]+/);
+        return m + ' ' + (match ? match[0] : u.slice(0, 34));
+      }}
+      return String(node.type || 'n8n-node');
+    }}
+
+    function applyStageTransform() {{
+      var st = document.getElementById('canvasStage');
+      st.style.transform = 'translate(' + Math.round(panX) + 'px, ' + Math.round(panY) + 'px) scale(' + zoom.toFixed(2) + ')';
+      document.getElementById('zoomPctLbl').textContent = Math.round(zoom * 100) + '%';
+    }}
+
+    function zoomCanvas(delta) {{
+      zoom = Math.min(1.75, Math.max(0.32, zoom + delta));
+      applyStageTransform();
+    }}
+
+    function onViewportWheel(e) {{
+      e.preventDefault();
+      zoomCanvas(e.deltaY < 0 ? 0.08 : -0.08);
+    }}
+
+    function onViewportMouseDown(e) {{
+      dragState = {{ startX: e.clientX, startY: e.clientY, origPanX: panX, origPanY: panY }};
+    }}
+
+    function onViewportMouseMove(e) {{
+      if (!dragState) return;
+      panX = dragState.origPanX + (e.clientX - dragState.startX);
+      panY = dragState.origPanY + (e.clientY - dragState.startY);
+      applyStageTransform();
+    }}
+
+    function onViewportMouseUp() {{
+      dragState = null;
+    }}
+
+    function fitNodesToViewport() {{
+      var vp = document.getElementById('canvasViewport');
+      var nodes = (currentWfJson && currentWfJson.nodes) || [];
+      if (!vp || !nodes.length) return;
+      var CARD_W = 244, CARD_H = 108;
+      var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      nodes.forEach(function(n) {{
+        var x = Number(n.position && n.position[0]) || 0;
+        var y = Number(n.position && n.position[1]) || 0;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x + CARD_W > maxX) maxX = x + CARD_W;
+        if (y + CARD_H > maxY) maxY = y + CARD_H;
+      }});
+      var graphW = Math.max(300, maxX - minX);
+      var graphH = Math.max(160, maxY - minY);
+      var rect = vp.getBoundingClientRect();
+      var availW = Math.max(260, rect.width - 80);
+      var availH = Math.max(180, rect.height - 96);
+      zoom = Math.min(1.08, Math.max(0.38, Math.min(availW / graphW, availH / graphH)));
+      panX = Math.round(40 + (availW - graphW * zoom) / 2 - minX * zoom);
+      panY = Math.round(36 + (availH - graphH * zoom) / 2 - minY * zoom);
+      applyStageTransform();
+    }}
+
+    function selectNode(nodeName, ev) {{
+      if (ev) ev.stopPropagation();
+      selectedNodeName = nodeName;
+      renderCanvasGraph();
+      renderNodeInspector();
+    }}
+
+    function renderCanvasGraph() {{
+      var nodes = (currentWfJson && currentWfJson.nodes) || [];
+      var connections = (currentWfJson && currentWfJson.connections) || {{}};
+      var nodeMap = {{}};
+      nodes.forEach(function(n, idx) {{
+        if (!Array.isArray(n.position) || n.position.length < 2) n.position = [120 + idx * 290, 220];
+        nodeMap[n.name] = n;
+      }});
+      var CARD_W = 244, CARD_H = 108;
+      var edgeCount = 0;
+      var svgHtml = '<defs>' +
+        '<marker id="ro-arrow-cyan" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#00f0ff"/></marker>' +
+        '<marker id="ro-arrow-emerald" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#34d399"/></marker>' +
+        '<marker id="ro-arrow-rose" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#fb7185"/></marker>' +
+      '</defs>';
+      Object.keys(connections).forEach(function(srcName) {{
+        var srcNode = nodeMap[srcName];
+        if (!srcNode) return;
+        var srcMeta = getNodeVisualMeta(srcNode.type);
+        var mainBranches = (connections[srcName] && connections[srcName].main) || [];
+        mainBranches.forEach(function(branchEdges, branchIdx) {{
+          if (!Array.isArray(branchEdges)) return;
+          branchEdges.forEach(function(edge) {{
+            if (!edge || !edge.node || !nodeMap[edge.node]) return;
+            var dstNode = nodeMap[edge.node];
+            edgeCount++;
+            var x1 = (Number(srcNode.position[0]) || 0) + CARD_W;
+            var y1 = (Number(srcNode.position[1]) || 0) + (srcMeta.isIf ? (branchIdx === 0 ? 38 : 78) : CARD_H / 2);
+            var x2 = (Number(dstNode.position[0]) || 0);
+            var y2 = (Number(dstNode.position[1]) || 0) + CARD_H / 2;
+            var dx = Math.max(60, Math.abs(x2 - x1) * 0.48);
+            var pathD = 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2;
+            var strokeColor = '#00f0ff', markerId = 'ro-arrow-cyan', branchLabel = '';
+            if (srcMeta.isIf) {{
+              if (branchIdx === 0) {{ strokeColor = '#34d399'; markerId = 'ro-arrow-emerald'; branchLabel = 'TRUE'; }}
+              else {{ strokeColor = '#fb7185'; markerId = 'ro-arrow-rose'; branchLabel = 'FALSE'; }}
+            }}
+            var midX = (x1 + x2) / 2, midY = (y1 + y2) / 2;
+            svgHtml += '<path d="' + pathD + '" fill="none" stroke="' + strokeColor + '" stroke-width="2.5" stroke-opacity="0.84" marker-end="url(#' + markerId + ')"/>';
+            if (branchLabel) {{
+              svgHtml += '<rect x="' + (midX - 22) + '" y="' + (midY - 10) + '" width="44" height="16" rx="6" fill="#0f172a" stroke="' + strokeColor + '" stroke-width="1"/>' +
+                '<text x="' + midX + '" y="' + (midY + 1) + '" text-anchor="middle" fill="' + strokeColor + '" font-size="9" font-weight="800" font-family="monospace">' + branchLabel + '</text>';
+            }}
+          }});
+        }});
+      }});
+      document.getElementById('edgesSvg').innerHTML = svgHtml;
+
+      var nodesHtml = '';
+      nodes.forEach(function(node, idx) {{
+        var meta = getNodeVisualMeta(node.type);
+        var x = Number(node.position[0]) || 0;
+        var y = Number(node.position[1]) || 0;
+        var isSel = selectedNodeName === node.name;
+        var ringStyle = isSel
+          ? 'border-color:' + meta.accentColor + ';box-shadow:0 0 0 2px #fff, 0 0 28px ' + meta.accentColor + '66;'
+          : 'border-color:' + meta.borderColor + ';box-shadow:0 10px 25px rgba(0,0,0,0.55);';
+        var subtitle = summarizeNodeSubtitle(node);
+        var encName = encodeURIComponent(node.name);
+        nodesHtml += '<div class="node-card" style="left:' + x + 'px;top:' + y + 'px;' + ringStyle + '" onmousedown="selectNode(decodeURIComponent(\\'' + encName + '\\'), event)">' +
+          (!meta.isTrigger ? '<div class="port-dot" style="left:-7px;top:50%;transform:translateY(-50%);background:#020617;border-color:#00f0ff;"></div>' : '') +
+          (meta.isIf
+            ? '<div class="port-dot" style="right:-7px;top:38px;transform:translateY(-50%);background:#34d399;"></div><div class="port-dot" style="right:-7px;top:78px;transform:translateY(-50%);background:#fb7185;"></div>'
+            : '<div class="port-dot" style="right:-7px;top:50%;transform:translateY(-50%);background:#00f0ff;"></div>') +
+          '<div>' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">' +
+              '<span style="background:' + meta.badgeBg + ';color:' + meta.accentColor + ';padding:2px 7px;border-radius:6px;font-size:9px;font-weight:800;letter-spacing:0.05em;display:inline-flex;align-items:center;gap:4px;">' +
+                '<i class="fas ' + meta.icon + '"></i><span>' + esc(meta.category) + '</span>' +
+              '</span>' +
+              '<span style="font-size:9.5px;font-family:monospace;color:#64748b;">#' + (idx + 1) + '</span>' +
+            '</div>' +
+            '<div style="font-size:12px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + esc(node.name) + '">' + esc(node.name) + '</div>' +
+          '</div>' +
+          '<div style="margin-top:8px;padding-top:6px;border-top:1px solid rgba(30,41,59,0.9);font-size:10px;color:#94a3b8;font-family:monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + esc(subtitle) + '">' +
+            esc(subtitle) +
+          '</div>' +
+        '</div>';
+      }});
+      document.getElementById('nodesLayer').innerHTML = nodesHtml;
+      document.getElementById('nodeCountBadge').textContent = nodes.length + ' node(s) • ' + edgeCount + ' connection(s) • READ-ONLY';
+      document.getElementById('rawJsonTextarea').value = JSON.stringify(currentWfJson, null, 2);
+    }}
+
+    function renderNodeInspector() {{
+      var pane = document.getElementById('paneNode');
+      var nodes = (currentWfJson && currentWfJson.nodes) || [];
+      if (!nodes.length) {{
+        pane.innerHTML = '<p style="color:#64748b;">No nodes in workflow.</p>';
+        return;
+      }}
+      var node = nodes.find(function(n) {{ return n.name === selectedNodeName; }}) || nodes[0];
+      selectedNodeName = node.name;
+      var meta = getNodeVisualMeta(node.type);
+      var p = node.parameters || {{}};
+      var tLow = String(node.type || '').toLowerCase();
+      var detailsHtml = '';
+
+      if (meta.isTrigger) {{
+        var pathVal = p.path || node.webhookId || 'dashboard-event';
+        detailsHtml = '<div class="ro-field"><label class="ro-label">Webhook Endpoint Slug (Read-Only)</label>' +
+          '<input class="ro-input" type="text" readonly value="/webhook/' + esc(pathVal) + '"/></div>';
+      }} else if (tLow.slice(-5) === '.code' || tLow.slice(-9) === '.function') {{
+        var jsCode = p.jsCode || p.functionCode || '';
+        detailsHtml = '<div class="ro-field"><label class="ro-label">JavaScript Node Logic (Read-Only)</label>' +
+          '<textarea class="ro-textarea" rows="13" readonly style="color:#d8b4fe;">' + esc(jsCode) + '</textarea></div>';
+      }} else if (tLow.indexOf('httprequest') !== -1) {{
+        var method = String(p.method || 'GET').toUpperCase();
+        var url = p.url || '';
+        var jb = typeof p.jsonBody === 'string' ? p.jsonBody : (p.jsonBody ? JSON.stringify(p.jsonBody, null, 2) : '');
+        detailsHtml = '<div class="ro-field"><label class="ro-label">HTTP Method &amp; Endpoint URL (Read-Only)</label>' +
+          '<input class="ro-input" type="text" readonly style="color:#34d399;" value="' + esc(method + '  ' + url) + '"/></div>' +
+          (jb ? '<div class="ro-field"><label class="ro-label">JSON Payload Expression (Read-Only)</label><textarea class="ro-textarea" rows="8" readonly style="color:#a7f3d0;">' + esc(jb) + '</textarea></div>' : '');
+      }} else {{
+        detailsHtml = '<div class="ro-field"><label class="ro-label">Node Parameters JSON (Read-Only)</label>' +
+          '<textarea class="ro-textarea" rows="11" readonly>' + esc(JSON.stringify(p, null, 2)) + '</textarea></div>';
+      }}
+
+      pane.innerHTML =
+        '<div style="padding:9px 11px;border-radius:10px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.35);color:#fcd34d;font-size:11px;margin-bottom:12px;display:flex;align-items:center;gap:7px;">' +
+          '<i class="fas fa-lock"></i><span><strong>Read-Only Mode:</strong> Parameters cannot be modified in client preview. Use <em>Copy JSON</em> to import into your own n8n canvas.</span>' +
+        '</div>' +
+        '<div class="ro-field"><label class="ro-label">Node Category</label>' +
+          '<span style="background:' + meta.badgeBg + ';color:' + meta.accentColor + ';padding:3px 9px;border-radius:6px;font-size:10px;font-weight:800;display:inline-block;">' + esc(meta.category) + '</span>' +
+        '</div>' +
+        '<div class="ro-field"><label class="ro-label">Node Name (Read-Only)</label>' +
+          '<input class="ro-input" type="text" readonly value="' + esc(node.name) + '"/>' +
+        '</div>' +
+        '<div class="ro-field"><label class="ro-label">n8n Node Type</label>' +
+          '<input class="ro-input" type="text" readonly style="color:#94a3b8;" value="' + esc(node.type) + '"/>' +
+        '</div>' +
+        detailsHtml;
+    }}
+
+    function switchInspectorTab(tab) {{
+      var isNode = tab === 'node';
+      document.getElementById('paneNode').style.display = isNode ? 'block' : 'none';
+      document.getElementById('paneJson').style.display = isNode ? 'none' : 'flex';
+      document.getElementById('tabBtnNode').className = 'insp-tab' + (isNode ? ' active' : '');
+      document.getElementById('tabBtnJson').className = 'insp-tab' + (!isNode ? ' active' : '');
+    }}
+
+    function syncActiveSlotTabUI() {{
+      document.querySelectorAll('.slot-tab').forEach(function(btn) {{
+        btn.classList.toggle('active', btn.getAttribute('data-slot') === currentSlot);
+      }});
+      document.getElementById('sysPillLbl').textContent =
+        currentSlot === 'sys03' ? 'SYS-03 • CRM & BATCH EMAIL AUTOMATION' : 'SYS-02 • OMNICHANNEL AI AUTO-RESPONDER';
+    }}
+
+    async function switchReadOnlySlot(slotName) {{
+      try {{
+        var r = await fetch('/api/automations/public-workflow?slot=' + encodeURIComponent(slotName));
+        var d = await r.json();
+        if (r.ok && d.status === 'success' && d.workflow_json) {{
+          currentSlot = d.slot || slotName;
+          currentWfJson = d.workflow_json;
+          selectedNodeName = (currentWfJson.nodes && currentWfJson.nodes[0] && currentWfJson.nodes[0].name) || '';
+          document.getElementById('wfTitleHeading').textContent = d.name || currentWfJson.name || 'Automation Workflow';
+          document.title = (d.name || 'Workflow') + ' — Read-Only Workflow Canvas';
+          syncActiveSlotTabUI();
+          renderCanvasGraph();
+          renderNodeInspector();
+          setTimeout(fitNodesToViewport, 30);
+        }}
+      }} catch (e) {{
+        showToast('⚠️ Could not load workflow: ' + e.message);
+      }}
+    }}
+
+    async function copyWorkflowJsonForN8n() {{
+      var jsonStr = JSON.stringify(currentWfJson, null, 2);
+      try {{
+        await navigator.clipboard.writeText(jsonStr);
+      }} catch (_e) {{
+        var ta = document.getElementById('rawJsonTextarea');
+        ta.style.display = 'block';
+        ta.select();
+        document.execCommand('copy');
+      }}
+      var btn = document.getElementById('copyN8nBtn');
+      var origHtml = btn.innerHTML;
+      btn.innerHTML = '<i class="fas fa-check"></i><span>Copied! Paste (Ctrl+V) in n8n Canvas</span>';
+      showToast('✅ Copied <strong>' + esc(currentWfJson.name || 'Workflow') + '</strong> JSON! Open your n8n Canvas and press <strong>Ctrl+V</strong>.');
+      setTimeout(function() {{ btn.innerHTML = origHtml; }}, 2800);
+    }}
+
+    // Initialize on load
+    (function init() {{
+      if (currentWfJson && Array.isArray(currentWfJson.nodes) && currentWfJson.nodes.length > 0) {{
+        selectedNodeName = currentWfJson.nodes[0].name;
+      }}
+      syncActiveSlotTabUI();
+      renderCanvasGraph();
+      renderNodeInspector();
+      setTimeout(fitNodesToViewport, 50);
+      window.addEventListener('resize', fitNodesToViewport);
+    }})();
+  </script>
+</body>
+</html>"""
+ return HTMLResponse(content=html, status_code=200)
+
+
