@@ -176,15 +176,85 @@ def _guess_n8n_base_url() -> str:
   if m:
    return m.group(1).rstrip("/")
  return "http://localhost:5678"
+_GLENNBOT_INTERNAL_API_PREFIXES = (
+ "/api/v1/",
+ "/api/email/",
+ "/api/emails/",
+ "/api/ai/",
+ "/api/paypal/",
+ "/api/automations/",
+ "/api/webhooks/",
+ "/api/calendar/",
+ "/api/crm/",
+ "/api/sms/",
+ "/api/posts/",
+ "/api/files/",
+ "/api/spreadsheets/",
+ "/api/comments/",
+ "/api/messages/",
+)
+_EXTERNAL_THIRD_PARTY_API_HOSTS = (
+ "zernio.com",
+ "supabase.co",
+ "supabase.com",
+ "googleapis.com",
+ "google.com",
+ "openai.com",
+ "anthropic.com",
+ "paypal.com",
+ "composio.dev",
+ "cloudinary.com",
+ "textbee.dev",
+ "graph.facebook.com",
+ "facebook.com",
+ "instagram.com",
+ "api.telegram.org",
+ "discord.com",
+ "slack.com",
+ "stripe.com",
+ "twilio.com",
+ "github.com",
+ "api.github.com",
+)
+def _is_external_third_party_url(raw_url: str) -> bool:
+ u_low = str(raw_url or "").strip().lower()
+ m = re.search(r"https?://([^/\"'\s:?#]+)", u_low)
+ if not m:
+  return False
+ host = m.group(1).strip(".")
+ return any(host == ext or host.endswith("." + ext) for ext in _EXTERNAL_THIRD_PARTY_API_HOSTS)
+def _match_glennbot_api_prefix(raw_url: str) -> str:
+ u = str(raw_url or "").strip()
+ if not u or _is_external_third_party_url(u):
+  return ""
+ u_low = u.lower()
+ for pref in _GLENNBOT_INTERNAL_API_PREFIXES:
+  if pref in u_low:
+   return pref
+ return ""
+def _is_glennbot_api_url(raw_url: str) -> bool:
+ return bool(_match_glennbot_api_prefix(raw_url))
 def _normalize_glennbot_node_url(raw_url: str, clean_base: str) -> str:
  """
-    Replaces any old/placeholder base URL before `/api/v1/` with `clean_base`
-    WITHOUT stripping leading `=` / `={{` expressions, and auto-heals broken JS string-concatenated URLs.
+    Replaces any old/placeholder base URL before `/api/v1/` or other GlennBot `/api/*` paths
+    (e.g., `/api/email/send`, `/api/paypal/*`, `/api/automations/*`) with the active host
+    WITHOUT stripping leading `=` / `={{` expressions or touching third-party external URLs.
     """
  u = str(raw_url or "").strip()
- if not u or "/api/v1/" not in u:
+ matched_pref = _match_glennbot_api_prefix(u)
+ if not u or not matched_pref:
   return u
- suffix = u.split("/api/v1/", 1)[1].lstrip("/")
+ if matched_pref != "/api/v1/":
+  clean_origin = clean_base[:-7].rstrip("/") if clean_base.endswith("/api/v1") else clean_base.rstrip("/")
+  idx = u.lower().find(matched_pref)
+  path_and_query = u[idx:]
+  if u.startswith("={{") and ("' +" in path_and_query or "+ '" in path_and_query):
+   return f"={{ '{clean_origin}{path_and_query}"
+  has_expr = "{{" in path_and_query and "}}" in path_and_query
+  prefix = "=" if (u.startswith("=") or has_expr) else ""
+  return f"{prefix}{clean_origin}{path_and_query}"
+ idx_v1 = u.lower().find("/api/v1/")
+ suffix = u[idx_v1 + len("/api/v1/"):].lstrip("/")
  # Heal broken or JS-concatenated `/sms/thread-status` URLs into clean n8n template expressions
  if suffix.startswith("sms/thread-status") and ("' +" in suffix or "+ '" in suffix or suffix.endswith("}}")):
   return (
@@ -407,7 +477,7 @@ base_api_url: str = ""
   # 1. Auto-detect or normalize the GlennBot API URL on this HTTP Request node
   if is_ai_ask_node:
    params["url"] = f"{clean_base}/ai/ask"
-  elif "/api/v1/" in raw_url:
+  elif _is_glennbot_api_url(raw_url):
    params["url"] = _normalize_glennbot_node_url(raw_url, clean_base)
   elif not raw_url or any(p in raw_url.lower() for p in ("your_url", "paste_", "localhost", "127.0.0.1", "example.com", "glennbot")):
    if ("thread-status" in n_name or "thread_status" in n_name) and "sms" in n_name:
@@ -449,7 +519,7 @@ base_api_url: str = ""
     params["url"] = f"{clean_base}/posts/publish"
   # 2. If this HTTP Request node points to our GlennBot API, auto-inject method, X-API-Key header, and sub-thread comment_id
   final_url = str(params.get("url") or "")
-  if "/api/v1/" in final_url:
+  if _is_glennbot_api_url(final_url):
    if any(ep in final_url for ep in ("/spreadsheets/read", "/comments/thread-status", "/sms/thread-status", "/api/v1/status", "/api/v1/accounts", "/api/v1/files", "/api/v1/analytics", "/api/v1/presets", "/api/v1/calendar/events")):
     params["method"] = "GET"
    elif not params.get("method"):

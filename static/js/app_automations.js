@@ -178,7 +178,15 @@
      let rawWfStr = JSON.stringify(wfJson);
      rawWfStr = rawWfStr.replace(/https?:\/\/[a-zA-Z0-9._-]*glennard-tasico[a-zA-Z0-9._-]*\.onrender\.com/gi, 'https://glennard-tasico.2.29.196.54.sslip.io');
      rawWfStr = rawWfStr.replace(/https?:\/\/[a-zA-Z0-9._-]*onrender\.com/gi, liveOrigin);
-     rawWfStr = rawWfStr.replace(/https?:\/\/[^"'\s\/]+(?=\/api\/v1\/)/gi, liveOrigin);
+     rawWfStr = rawWfStr.replace(
+      /https?:\/\/([^"'\s\/]+)(?=\/api\/(?:v1|email|emails|ai|paypal|automations|webhooks|calendar|crm|sms|posts|files|spreadsheets|comments|messages)\/)/gi,
+      (fullMatch, host) => {
+       const h = String(host || '').toLowerCase();
+       const thirdParty = ['zernio.com', 'supabase.co', 'supabase.com', 'googleapis.com', 'google.com', 'openai.com', 'anthropic.com', 'paypal.com', 'composio.dev', 'cloudinary.com', 'textbee.dev', 'graph.facebook.com', 'facebook.com', 'instagram.com', 'api.telegram.org', 'discord.com', 'slack.com', 'stripe.com', 'twilio.com', 'github.com'];
+       if (thirdParty.some(ext => h === ext || h.endsWith('.' + ext))) return fullMatch;
+       return liveOrigin;
+      }
+     );
      wfJson = JSON.parse(rawWfStr);
     }
    } catch (_e) {}

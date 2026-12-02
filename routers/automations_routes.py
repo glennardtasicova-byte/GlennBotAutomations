@@ -5566,7 +5566,17 @@ name: str = ""
         var raw = JSON.stringify(wfObj);
         raw = raw.replace(/https?:\/\/[a-zA-Z0-9._-]*glennard-tasico[a-zA-Z0-9._-]*\.onrender\.com/gi, 'https://glennard-tasico.2.29.196.54.sslip.io');
         raw = raw.replace(/https?:\/\/[a-zA-Z0-9._-]*onrender\.com/gi, liveOrigin);
-        raw = raw.replace(/https?:\/\/[^"'\s\/]+(?=\/api\/v1\/)/gi, liveOrigin);
+        raw = raw.replace(
+          /https?:\/\/([^"'\s\/]+)(?=\/api\/(?:v1|email|emails|ai|paypal|automations|webhooks|calendar|crm|sms|posts|files|spreadsheets|comments|messages)\/)/gi,
+          function(fullMatch, host) {{
+            var h = String(host || '').toLowerCase();
+            var thirdParty = ['zernio.com', 'supabase.co', 'supabase.com', 'googleapis.com', 'google.com', 'openai.com', 'anthropic.com', 'paypal.com', 'composio.dev', 'cloudinary.com', 'textbee.dev', 'graph.facebook.com', 'facebook.com', 'instagram.com', 'api.telegram.org', 'discord.com', 'slack.com', 'stripe.com', 'twilio.com', 'github.com'];
+            for (var i = 0; i < thirdParty.length; i++) {{
+              if (h === thirdParty[i] || h.slice(-(thirdParty[i].length + 1)) === '.' + thirdParty[i]) return fullMatch;
+            }}
+            return liveOrigin;
+          }}
+        );
         return JSON.parse(raw);
       }} catch (_e) {{
         return wfObj;
@@ -5913,3 +5923,749 @@ name: str = ""
  return HTMLResponse(content=html, status_code=200)
 
 
+# ==============================================================================
+# --- PUBLIC READ-ONLY SPREADSHEET VIEWER (SYS-02 Conversations.xlsx & SYS-03 Compose.xlsx) ---
+# ==============================================================================
+_PUBLIC_SPREADSHEET_REMOTE_CACHE: Dict[str, Any] = {"fetched_at": 0.0, "workbooks": []}
+
+_PUBLIC_PORTFOLIO_SPREADSHEET_SLOTS: Dict[str, Dict[str, Any]] = {
+ "sys02": {
+  "slot": "sys02",
+  "workbook_query": "Conversations.xlsx",
+  "display_name": "SYS-02 · Conversations.xlsx",
+  "subtitle": "Live synced comments, DMs, and email auto-reply logs",
+  "sheet_labels": {
+   "Sheet1": "Sheet1 · Post Comments",
+   "Sheet2": "Sheet2 · DM Replies",
+   "Sheet3": "Sheet3 · Email Replies",
+  },
+ },
+ "sys03": {
+  "slot": "sys03",
+  "workbook_query": "Compose.xlsx",
+  "display_name": "SYS-03 · Compose.xlsx",
+  "subtitle": "Live custom outreach template & batch email status queue",
+  "sheet_labels": {
+   "Sheet1": "Sheet1 · Custom Message",
+   "Sheet2": "Sheet2 · Batch Email Queue",
+  },
+ },
+}
+
+def _normalize_public_spreadsheet_slot(raw_slot: str = "sys02") -> str:
+ s = str(raw_slot or "").strip().lower()
+ if any(k in s for k in ("sys03", "sys-03", "sys_03", "compose", "batch", "outreach", "email_batch")):
+  return "sys03"
+ return "sys02"
+
+def _build_readonly_sheet_grid(sheet_obj: Dict[str, Any], label_map: Dict[str, str]) -> Dict[str, Any]:
+ from routers.spreadsheet_routes import _split_cell_coord, _col_idx_to_letter, _evaluate_spreadsheet_formula
+ s_name = str(sheet_obj.get("name") or "Sheet1").strip()
+ raw_cells = dict(sheet_obj.get("cells") or {})
+ rows_map: Dict[int, Dict[int, str]] = {}
+ max_col_idx = 0
+ max_row_num = 0
+ for coord, raw_val in raw_cells.items():
+  if raw_val is None or str(raw_val).strip() == "":
+   continue
+  parsed = _split_cell_coord(coord)
+  if not parsed:
+   continue
+  _, col_idx, row_num = parsed
+  if row_num > 500 or col_idx >= 26:
+   continue
+  try:
+   val_str = str(_evaluate_spreadsheet_formula(str(raw_val), raw_cells))
+  except Exception:
+   val_str = str(raw_val)
+  rows_map.setdefault(row_num, {})[col_idx] = val_str
+  if col_idx > max_col_idx:
+   max_col_idx = col_idx
+  if row_num > max_row_num:
+   max_row_num = row_num
+ col_count = min(26, max(1, max_col_idx + 1)) if rows_map else 0
+ columns = [_col_idx_to_letter(i) for i in range(col_count)]
+ grid_rows: List[Dict[str, Any]] = []
+ for r_num in sorted(rows_map.keys()):
+  col_vals = rows_map[r_num]
+  grid_rows.append({
+   "row_number": r_num,
+   "cells": [col_vals.get(c_i, "") for c_i in range(col_count)],
+  })
+ return {
+  "name": s_name,
+  "label": label_map.get(s_name, s_name),
+  "columns": columns,
+  "rows": grid_rows,
+  "row_count": len(grid_rows),
+  "max_row": max_row_num,
+ }
+
+def _resolve_public_portfolio_spreadsheet_sync(
+ slot: str = "sys02",
+ refresh: bool = False
+) -> Dict[str, Any]:
+ from routers.spreadsheet_routes import _load_spreadsheets_store, _find_workbook_by_query
+ norm_slot = _normalize_public_spreadsheet_slot(slot)
+ slot_cfg = _PUBLIC_PORTFOLIO_SPREADSHEET_SLOTS[norm_slot]
+ wb_query = slot_cfg["workbook_query"]
+ store = _load_spreadsheets_store(force_cloud=bool(refresh))
+ workbooks = list(store.get("workbooks") or [])
+ matched_wb = _find_workbook_by_query(workbooks, wb_query)
+ # Fallback for dev/preview containers where Google Drive credentials are not in local .env:
+ if not matched_wb:
+  now_ts = time.time()
+  if refresh or (now_ts - float(_PUBLIC_SPREADSHEET_REMOTE_CACHE.get("fetched_at") or 0.0)) > 15.0 or not _PUBLIC_SPREADSHEET_REMOTE_CACHE.get("workbooks"):
+   try:
+    r_rem = requests.get("https://glennbot.2.29.196.54.sslip.io/api/spreadsheets", timeout=10, verify=False)
+    if r_rem.status_code == 200:
+     d_rem = r_rem.json() or {}
+     rem_wbs = d_rem.get("workbooks") or d_rem.get("spreadsheets") or []
+     if isinstance(rem_wbs, list) and rem_wbs:
+      _PUBLIC_SPREADSHEET_REMOTE_CACHE["workbooks"] = rem_wbs
+      _PUBLIC_SPREADSHEET_REMOTE_CACHE["fetched_at"] = now_ts
+   except Exception:
+    pass
+  matched_wb = _find_workbook_by_query(_PUBLIC_SPREADSHEET_REMOTE_CACHE.get("workbooks") or [], wb_query)
+ if not matched_wb:
+  return {
+   "status": "error",
+   "read_only": True,
+   "slot": norm_slot,
+   "message": f"Spreadsheet '{wb_query}' is not available right now.",
+  }
+ gdrive_fid = str(matched_wb.get("gdrive_file_id") or "").strip()
+ gdrive_preview_url = f"https://docs.google.com/spreadsheets/d/{gdrive_fid}/preview" if gdrive_fid else ""
+ gdrive_readonly_view_url = f"https://docs.google.com/spreadsheets/d/{gdrive_fid}/view?usp=sharing" if gdrive_fid else ""
+ label_map = slot_cfg.get("sheet_labels") or {}
+ sheets_out = [
+  _build_readonly_sheet_grid(s, label_map)
+  for s in (matched_wb.get("sheets") or [])
+  if isinstance(s, dict)
+ ]
+ return {
+  "status": "success",
+  "read_only": True,
+  "slot": norm_slot,
+  "title": str(matched_wb.get("title") or wb_query),
+  "display_name": slot_cfg["display_name"],
+  "subtitle": slot_cfg["subtitle"],
+  "updated_at": str(matched_wb.get("updated_at") or ""),
+  "gdrive_file_id": gdrive_fid,
+  "gdrive_preview_url": gdrive_preview_url,
+  "gdrive_readonly_view_url": gdrive_readonly_view_url,
+  "sheets": sheets_out,
+ }
+
+@router.get("/api/automations/public-spreadsheet")
+@router.get("/api/v1/automations/public-spreadsheet")
+async def api_get_public_portfolio_spreadsheet(
+ slot: str = "sys02",
+ refresh: bool = False
+):
+ """
+    Public Read-Only JSON endpoint for the Portfolio 'View Spreadsheet' modal.
+    Strictly whitelisted to SYS-02 (Conversations.xlsx) and SYS-03 (Compose.xlsx).
+    Zero write permissions, zero private workbooks, zero secrets exposed.
+    """
+ res = await run_in_threadpool(lambda: _resolve_public_portfolio_spreadsheet_sync(slot=slot, refresh=refresh))
+ if res.get("status") != "success":
+  return JSONResponse(res, status_code=404)
+ return res
+
+@router.get("/api/automations/spreadsheet-viewer", response_class=HTMLResponse)
+@router.get("/api/v1/automations/spreadsheet-viewer", response_class=HTMLResponse)
+async def api_portfolio_readonly_spreadsheet_viewer(
+ request: Request,
+ slot: str = "sys02",
+ view: str = "google",
+ theme: str = "dark"
+):
+ """
+    Embeddable, strictly Read-Only Spreadsheet Viewer for Portfolio SYS-02 (Conversations.xlsx)
+    and SYS-03 (Compose.xlsx). Displays BOTH the actual Google Spreadsheet (/preview read-only embed)
+    and a real-time auto-syncing Read-Only Grid with Dark/Light theme adaptation.
+    """
+ initial_data = await run_in_threadpool(lambda: _resolve_public_portfolio_spreadsheet_sync(slot=slot, refresh=False))
+ norm_slot = _normalize_public_spreadsheet_slot(slot)
+ initial_view = "grid" if str(view or "").strip().lower() == "grid" else "google"
+ raw_theme = str(theme or "").strip().lower()
+ initial_theme = "light" if raw_theme == "light" else ("dark" if raw_theme == "dark" else "auto")
+ safe_initial_data = json.dumps(initial_data, ensure_ascii=False).replace("</", "<\\/")
+ safe_slot = json.dumps(norm_slot)
+ safe_view = json.dumps(initial_view)
+ safe_theme = json.dumps(initial_theme)
+ page_title = py_html.escape(str(initial_data.get("title") or ("Compose.xlsx" if norm_slot == "sys03" else "Conversations.xlsx")))
+ html_doc = f"""<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{page_title} — Read-Only Spreadsheet Viewer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {{
+      --bg: #0b111b;
+      --surface: #111927;
+      --surface-2: #162032;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --accent: #0ea5e9;
+      --accent-soft: rgba(14, 165, 233, 0.14);
+      --accent-text: #38bdf8;
+      --table-head: #141e2e;
+      --table-stripe: rgba(148, 163, 184, 0.04);
+      --table-hover: rgba(14, 165, 233, 0.08);
+      --status-done: #34d399;
+      --status-sending: #fbbf24;
+      --status-waiting: #94a3b8;
+      --btn-bg: rgba(255, 255, 255, 0.04);
+      --btn-hover: rgba(255, 255, 255, 0.09);
+      --seg-bg: rgba(15, 23, 42, 0.7);
+      --seg-active: #1e293b;
+      color-scheme: dark;
+    }}
+    html[data-theme="light"] {{
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --border: rgba(15, 23, 42, 0.10);
+      --border-strong: rgba(15, 23, 42, 0.18);
+      --text: #0f172a;
+      --text-muted: #475569;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.10);
+      --accent-text: #0369a1;
+      --table-head: #f1f5f9;
+      --table-stripe: rgba(15, 23, 42, 0.025);
+      --table-hover: rgba(2, 132, 199, 0.06);
+      --status-done: #059669;
+      --status-sending: #b45309;
+      --status-waiting: #64748b;
+      --btn-bg: #ffffff;
+      --btn-hover: #f1f5f9;
+      --seg-bg: #e2e8f0;
+      --seg-active: #ffffff;
+      color-scheme: light;
+    }}
+    * {{ box-sizing: border-box; }}
+    html, body {{
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      overflow: hidden;
+    }}
+    .shell {{
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100%;
+    }}
+    .topbar {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 10px 18px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: nowrap;
+    }}
+    @media (max-width: 1120px) {{
+      .topbar {{ flex-wrap: wrap; }}
+    }}
+    .title-block {{
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }}
+    .title-row {{
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      flex-wrap: wrap;
+    }}
+    h1 {{
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }}
+    .meta-line {{
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+      flex-wrap: wrap;
+    }}
+    .meta-dot {{ opacity: 0.5; }}
+    .meta-accent {{
+      color: var(--accent-text);
+      font-weight: 600;
+    }}
+    .controls {{
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }}
+    .segmented {{
+      display: inline-flex;
+      align-items: center;
+      padding: 3px;
+      background: var(--seg-bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      gap: 2px;
+    }}
+    .seg-btn {{
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+      white-space: nowrap;
+      min-height: 32px;
+    }}
+    .seg-btn:hover {{ color: var(--text); }}
+    .seg-btn.active {{
+      background: var(--seg-active);
+      color: var(--text);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+    }}
+    .action-btn {{
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      min-height: 36px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--btn-bg);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+      white-space: nowrap;
+    }}
+    .action-btn:hover {{ background: var(--btn-hover); border-color: var(--accent); }}
+    .action-btn:focus-visible, .seg-btn:focus-visible {{
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }}
+    .subbar {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 18px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }}
+    .sheet-tabs {{
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }}
+    .sheet-tab {{
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+      min-height: 34px;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }}
+    .sheet-tab:hover {{ color: var(--text); background: var(--btn-hover); }}
+    .sheet-tab.active {{
+      background: var(--surface);
+      color: var(--accent-text);
+      border-color: var(--border-strong);
+    }}
+    .subbar-note {{
+      font-size: 12px;
+      color: var(--text-muted);
+    }}
+    .stage {{
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+    }}
+    .google-wrap {{
+      flex: 1;
+      min-height: 0;
+      padding: 12px 16px 16px;
+      display: flex;
+      flex-direction: column;
+    }}
+    .google-frame-surface {{
+      flex: 1;
+      min-height: 0;
+      background: #ffffff;
+      color-scheme: light;
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+    }}
+    .google-iframe {{
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: #ffffff;
+    }}
+    .grid-wrap {{
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      padding: 0;
+      user-select: text;
+    }}
+    table.sheet-table {{
+      width: max-content;
+      min-width: 100%;
+      border-collapse: collapse;
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+    }}
+    table.sheet-table thead th {{
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: var(--table-head);
+      color: var(--text-muted);
+      font-weight: 600;
+      text-align: left;
+      padding: 9px 14px;
+      border-bottom: 1px solid var(--border-strong);
+      border-right: 1px solid var(--border);
+      white-space: nowrap;
+    }}
+    table.sheet-table th.row-num-col,
+    table.sheet-table td.row-num-col {{
+      width: 48px;
+      min-width: 48px;
+      text-align: right;
+      color: var(--text-muted);
+      background: var(--table-head);
+      border-right: 1px solid var(--border-strong);
+      user-select: none;
+    }}
+    table.sheet-table tbody td {{
+      padding: 9px 14px;
+      border-bottom: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      color: var(--text);
+      vertical-align: top;
+      min-width: 96px;
+      max-width: 460px;
+      white-space: pre-wrap;
+      word-break: normal;
+      overflow-wrap: break-word;
+    }}
+    table.sheet-table tbody tr:nth-child(even) td:not(.row-num-col) {{
+      background: var(--table-stripe);
+    }}
+    table.sheet-table tbody tr:hover td:not(.row-num-col) {{
+      background: var(--table-hover);
+    }}
+    .cell-done {{ color: var(--status-done); font-weight: 700; white-space: nowrap; }}
+    .cell-sending {{ color: var(--status-sending); font-weight: 700; white-space: nowrap; }}
+    .cell-waiting {{ color: var(--status-waiting); font-weight: 600; white-space: nowrap; }}
+    .empty-state {{
+      padding: 48px 24px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 13px;
+    }}
+    .hidden {{ display: none !important; }}
+    @media (max-width: 720px) {{
+      .topbar {{ padding: 10px 12px; }}
+      .subbar {{ padding: 8px 12px; }}
+      .google-wrap {{ padding: 8px; }}
+    }}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="title-block">
+        <div class="title-row">
+          <h1 id="wbTitle">{page_title}</h1>
+        </div>
+        <div class="meta-line" id="wbMeta">
+          <span class="meta-accent">Read-Only View</span>
+          <span class="meta-dot" aria-hidden="true">·</span>
+          <span id="wbSubtitle">Live Google Sheets sync</span>
+          <span class="meta-dot" aria-hidden="true">·</span>
+          <span id="wbUpdated">Synced</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="segmented" role="tablist" aria-label="System spreadsheet selector">
+          <button type="button" class="seg-btn" id="slotSys02Btn" onclick="switchSlot('sys02')">SYS-02 · Conversations</button>
+          <button type="button" class="seg-btn" id="slotSys03Btn" onclick="switchSlot('sys03')">SYS-03 · Compose</button>
+        </div>
+
+        <div class="segmented" role="tablist" aria-label="View mode">
+          <button type="button" class="seg-btn" id="viewGoogleBtn" onclick="switchViewMode('google')">Google Sheet</button>
+          <button type="button" class="seg-btn" id="viewGridBtn" onclick="switchViewMode('grid')">Live Sync Grid</button>
+        </div>
+
+        <button type="button" class="action-btn" id="refreshBtn" onclick="refreshSpreadsheet(true)" aria-label="Refresh spreadsheet">Refresh</button>
+        <a class="action-btn" id="openGsheetLink" href="#" target="_blank" rel="noopener noreferrer">Open Google Sheet</a>
+        <button type="button" class="action-btn" id="themeToggleBtn" onclick="toggleTheme()" aria-label="Toggle color theme">Light Mode</button>
+      </div>
+    </header>
+
+    <div class="subbar" id="gridSubbar">
+      <div class="sheet-tabs" id="sheetTabs" role="tablist" aria-label="Worksheet tabs"></div>
+      <div class="subbar-note" id="rowCountNote">Read-only · Editing disabled</div>
+    </div>
+
+    <main class="stage">
+      <section class="google-wrap" id="googlePanel" aria-label="Google Sheets read-only preview">
+        <div class="google-frame-surface">
+          <iframe
+            id="googleSheetIframe"
+            class="google-iframe"
+            title="Google Spreadsheet Read-Only Preview"
+            referrerpolicy="no-referrer-when-downgrade"
+          ></iframe>
+        </div>
+      </section>
+
+      <section class="grid-wrap hidden" id="gridPanel" aria-label="Live synced read-only grid">
+        <div id="gridContainer"></div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    var currentData = {safe_initial_data};
+    var currentSlot = {safe_slot};
+    var currentView = {safe_view};
+    var initialThemePref = {safe_theme};
+    var activeSheetIndex = 0;
+    var autoPollTimer = null;
+
+    function esc(str) {{
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }}
+
+    function applyTheme(mode) {{
+      var resolved = mode === 'light' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', resolved);
+      var btn = document.getElementById('themeToggleBtn');
+      if (btn) btn.textContent = resolved === 'dark' ? 'Light Mode' : 'Dark Mode';
+    }}
+
+    function toggleTheme() {{
+      var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+      applyTheme(cur === 'dark' ? 'light' : 'dark');
+    }}
+
+    window.addEventListener('message', function(ev) {{
+      if (!ev || !ev.data) return;
+      var payload = ev.data;
+      if (typeof payload === 'object' && payload.type === 'GLENNBOT_THEME_CHANGE' && payload.theme) {{
+        applyTheme(String(payload.theme).toLowerCase() === 'light' ? 'light' : 'dark');
+      }}
+    }});
+
+    function syncButtons() {{
+      document.getElementById('slotSys02Btn').classList.toggle('active', currentSlot === 'sys02');
+      document.getElementById('slotSys03Btn').classList.toggle('active', currentSlot === 'sys03');
+      document.getElementById('viewGoogleBtn').classList.toggle('active', currentView === 'google');
+      document.getElementById('viewGridBtn').classList.toggle('active', currentView === 'grid');
+      document.getElementById('googlePanel').classList.toggle('hidden', currentView !== 'google');
+      document.getElementById('gridPanel').classList.toggle('hidden', currentView !== 'grid');
+      document.getElementById('gridSubbar').classList.toggle('hidden', currentView !== 'grid');
+    }}
+
+    function renderAll(reloadIframe) {{
+      syncButtons();
+      var titleEl = document.getElementById('wbTitle');
+      var subEl = document.getElementById('wbSubtitle');
+      var updEl = document.getElementById('wbUpdated');
+      var openLink = document.getElementById('openGsheetLink');
+
+      if (!currentData || currentData.status !== 'success') {{
+        titleEl.textContent = currentSlot === 'sys03' ? 'Compose.xlsx' : 'Conversations.xlsx';
+        subEl.textContent = (currentData && currentData.message) || 'Spreadsheet unavailable';
+        updEl.textContent = 'Offline';
+        document.getElementById('gridContainer').innerHTML = '<div class="empty-state">' + esc((currentData && currentData.message) || 'Could not load spreadsheet data.') + '</div>';
+        return;
+      }}
+
+      titleEl.textContent = currentData.title || 'Spreadsheet';
+      subEl.textContent = currentData.subtitle || 'Live Google Sheets sync';
+      updEl.textContent = currentData.updated_at ? ('Updated ' + currentData.updated_at) : 'Live synced';
+
+      if (currentData.gdrive_readonly_view_url) {{
+        openLink.href = currentData.gdrive_readonly_view_url;
+        openLink.classList.remove('hidden');
+      }} else {{
+        openLink.classList.add('hidden');
+      }}
+
+      var iframe = document.getElementById('googleSheetIframe');
+      if (currentData.gdrive_preview_url) {{
+        var targetSrc = currentData.gdrive_preview_url + (reloadIframe ? ('?t=' + Date.now()) : '');
+        if (reloadIframe || !iframe.dataset.baseUrl || iframe.dataset.baseUrl !== currentData.gdrive_preview_url) {{
+          iframe.dataset.baseUrl = currentData.gdrive_preview_url;
+          iframe.src = targetSrc;
+        }}
+      }} else if (currentView === 'google') {{
+        currentView = 'grid';
+        syncButtons();
+      }}
+
+      renderSheetTabsAndGrid();
+    }}
+
+    function renderSheetTabsAndGrid() {{
+      var sheets = (currentData && Array.isArray(currentData.sheets)) ? currentData.sheets : [];
+      var tabsEl = document.getElementById('sheetTabs');
+      var gridEl = document.getElementById('gridContainer');
+      var noteEl = document.getElementById('rowCountNote');
+
+      if (!sheets.length) {{
+        tabsEl.innerHTML = '';
+        gridEl.innerHTML = '<div class="empty-state">No worksheets found.</div>';
+        noteEl.textContent = '0 rows · Read-only';
+        return;
+      }}
+
+      if (activeSheetIndex >= sheets.length) activeSheetIndex = 0;
+
+      tabsEl.innerHTML = sheets.map(function(s, idx) {{
+        var activeCls = idx === activeSheetIndex ? ' active' : '';
+        return '<button type="button" class="sheet-tab' + activeCls + '" onclick="selectSheet(' + idx + ')">' + esc(s.label || s.name) + ' (' + (s.row_count || 0) + ')</button>';
+      }}).join('');
+
+      var activeSheet = sheets[activeSheetIndex];
+      var cols = Array.isArray(activeSheet.columns) ? activeSheet.columns : [];
+      var rows = Array.isArray(activeSheet.rows) ? activeSheet.rows : [];
+      noteEl.textContent = rows.length + ' synced row' + (rows.length === 1 ? '' : 's') + ' · Auto-refresh every 8s · Read-only';
+
+      if (!rows.length || !cols.length) {{
+        gridEl.innerHTML = '<div class="empty-state">This worksheet is currently empty. Trigger a comment, DM, or batch email to watch rows sync live.</div>';
+        return;
+      }}
+
+      var headHtml = '<thead><tr><th class="row-num-col">#</th>' + cols.map(function(c) {{
+        return '<th>' + esc(c) + '</th>';
+      }}).join('') + '</tr></thead>';
+
+      var bodyHtml = '<tbody>' + rows.map(function(r) {{
+        var tds = (r.cells || []).map(function(val) {{
+          var trimmed = String(val == null ? '' : val).trim();
+          var low = trimmed.toLowerCase();
+          var cls = '';
+          if (low === 'done' || low === 'sent' || low === 'replied') cls = ' class="cell-done"';
+          else if (low === 'sending' || low === 'processing') cls = ' class="cell-sending"';
+          else if (low === 'waiting' || low === 'queued') cls = ' class="cell-waiting"';
+          return '<td' + cls + '>' + esc(val) + '</td>';
+        }}).join('');
+        return '<tr><td class="row-num-col">' + esc(r.row_number) + '</td>' + tds + '</tr>';
+      }}).join('') + '</tbody>';
+
+      gridEl.innerHTML = '<table class="sheet-table" aria-readonly="true">' + headHtml + bodyHtml + '</table>';
+    }}
+
+    function selectSheet(idx) {{
+      activeSheetIndex = idx;
+      renderSheetTabsAndGrid();
+    }}
+
+    function switchViewMode(mode) {{
+      currentView = mode === 'grid' ? 'grid' : 'google';
+      syncButtons();
+      if (currentView === 'grid') {{
+        renderSheetTabsAndGrid();
+      }}
+    }}
+
+    async function switchSlot(slotName) {{
+      if (slotName === currentSlot) return;
+      currentSlot = slotName;
+      activeSheetIndex = 0;
+      syncButtons();
+      await refreshSpreadsheet(true);
+    }}
+
+    async function refreshSpreadsheet(forceReloadIframe) {{
+      var btn = document.getElementById('refreshBtn');
+      if (btn) btn.textContent = 'Syncing...';
+      try {{
+        var r = await fetch('/api/automations/public-spreadsheet?slot=' + encodeURIComponent(currentSlot) + (forceReloadIframe ? '&refresh=true' : ''));
+        var d = await r.json();
+        if (d && d.status === 'success') {{
+          currentData = d;
+        }}
+      }} catch (_e) {{}}
+      if (btn) btn.textContent = 'Refresh';
+      renderAll(Boolean(forceReloadIframe));
+    }}
+
+    (function init() {{
+      if (initialThemePref === 'light' || initialThemePref === 'dark') {{
+        applyTheme(initialThemePref);
+      }} else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {{
+        applyTheme('light');
+      }} else {{
+        applyTheme('dark');
+      }}
+      renderAll(false);
+      autoPollTimer = setInterval(function() {{
+        if (currentView === 'grid') {{
+          refreshSpreadsheet(false);
+        }}
+      }}, 8000);
+    }})();
+  </script>
+</body>
+</html>"""
+ return HTMLResponse(content=html_doc, status_code=200)
