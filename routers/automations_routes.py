@@ -6187,24 +6187,31 @@ async def api_get_public_portfolio_spreadsheet(
 async def api_portfolio_readonly_spreadsheet_viewer(
  request: Request,
  slot: str = "sys02",
- view: str = "google",
+ view: str = "",
  theme: str = "dark"
 ):
  """
-    Embeddable, strictly Read-Only Spreadsheet Viewer for Portfolio SYS-02 (Conversations.xlsx)
-    and SYS-03 (Compose.xlsx). Displays BOTH the actual Google Spreadsheet (/preview read-only embed)
-    and a real-time auto-syncing Read-Only Grid with Dark/Light theme adaptation.
+    Embeddable, strictly Read-Only Spreadsheet Viewer for Portfolio SYS-02 (Conversations.xlsx),
+    SYS-03 (Compose.xlsx), and SYS-04 (Paid Customer.xlsx). Displays BOTH the actual Google Spreadsheet
+    (/preview read-only embed) and a real-time auto-syncing Read-Only Grid with Dark/Light theme adaptation.
     """
  initial_data = await run_in_threadpool(lambda: _resolve_public_portfolio_spreadsheet_sync(slot=slot, refresh=False))
  norm_slot = _normalize_public_spreadsheet_slot(slot)
- initial_view = "grid" if str(view or "").strip().lower() == "grid" else "google"
+ raw_view = str(view or "").strip().lower()
+ if raw_view == "grid":
+  initial_view = "grid"
+ elif raw_view == "google":
+  initial_view = "google"
+ else:
+  initial_view = "grid" if norm_slot == "sys04" else "google"
  raw_theme = str(theme or "").strip().lower()
  initial_theme = "light" if raw_theme == "light" else ("dark" if raw_theme == "dark" else "auto")
  safe_initial_data = json.dumps(initial_data, ensure_ascii=False).replace("</", "<\\/")
  safe_slot = json.dumps(norm_slot)
  safe_view = json.dumps(initial_view)
  safe_theme = json.dumps(initial_theme)
- page_title = py_html.escape(str(initial_data.get("title") or ("Compose.xlsx" if norm_slot == "sys03" else "Conversations.xlsx")))
+ default_wb_title = "Paid Customer.xlsx" if norm_slot == "sys04" else ("Compose.xlsx" if norm_slot == "sys03" else "Conversations.xlsx")
+ page_title = py_html.escape(str(initial_data.get("title") or default_wb_title))
  html_doc = f"""<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
@@ -6329,7 +6336,8 @@ async def api_portfolio_readonly_spreadsheet_viewer(
     .controls {{
       display: flex;
       align-items: center;
-      gap: 10px;
+      justify-content: flex-end;
+      gap: 8px;
       flex-wrap: wrap;
     }}
     .segmented {{
@@ -6349,7 +6357,7 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       font-family: inherit;
       font-size: 12px;
       font-weight: 600;
-      padding: 7px 12px;
+      padding: 6px 10px;
       border-radius: 6px;
       cursor: pointer;
       transition: background 0.15s ease, color 0.15s ease;
@@ -6514,9 +6522,52 @@ async def api_portfolio_readonly_spreadsheet_viewer(
     table.sheet-table tbody tr:hover td:not(.row-num-col) {{
       background: var(--table-hover);
     }}
-    .cell-done {{ color: var(--status-done); font-weight: 700; white-space: nowrap; }}
-    .cell-sending {{ color: var(--status-sending); font-weight: 700; white-space: nowrap; }}
-    .cell-waiting {{ color: var(--status-waiting); font-weight: 600; white-space: nowrap; }}
+    table.sheet-table tbody td.cell-done {{ color: var(--status-done); font-weight: 700; white-space: nowrap; }}
+    table.sheet-table tbody td.cell-sending {{ color: var(--status-sending); font-weight: 700; white-space: nowrap; }}
+    table.sheet-table tbody td.cell-waiting {{ color: var(--status-waiting); font-weight: 600; white-space: nowrap; }}
+    .th-col-letter {{
+      display: inline-block;
+      margin-right: 6px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--accent-soft);
+      color: var(--accent-text);
+      font-size: 10px;
+      font-weight: 700;
+      vertical-align: middle;
+    }}
+    .th-col-label {{
+      color: var(--text);
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 12px;
+      font-weight: 700;
+      vertical-align: middle;
+    }}
+    table.sheet-table.paid-customer-table tbody td {{
+      padding: 11px 14px;
+      max-width: none;
+    }}
+    table.sheet-table.paid-customer-table td.pc-name {{
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 13px;
+      font-weight: 600;
+      min-width: 170px;
+      white-space: nowrap;
+    }}
+    table.sheet-table.paid-customer-table td.pc-amount {{
+      min-width: 220px;
+      white-space: nowrap;
+      color: var(--accent-text);
+      font-weight: 600;
+    }}
+    table.sheet-table.paid-customer-table td.pc-mono {{
+      min-width: 175px;
+      white-space: nowrap;
+    }}
+    table.sheet-table.paid-customer-table td.pc-status {{
+      min-width: 110px;
+      white-space: nowrap;
+    }}
     .empty-state {{
       padding: 48px 24px;
       text-align: center;
@@ -6644,7 +6695,7 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       var openLink = document.getElementById('openGsheetLink');
 
       if (!currentData || currentData.status !== 'success') {{
-        titleEl.textContent = currentSlot === 'sys03' ? 'Compose.xlsx' : 'Conversations.xlsx';
+        titleEl.textContent = currentSlot === 'sys04' ? 'Paid Customer.xlsx' : (currentSlot === 'sys03' ? 'Compose.xlsx' : 'Conversations.xlsx');
         subEl.textContent = (currentData && currentData.message) || 'Spreadsheet unavailable';
         updEl.textContent = 'Offline';
         document.getElementById('gridContainer').innerHTML = '<div class="empty-state">' + esc((currentData && currentData.message) || 'Could not load spreadsheet data.') + '</div>';
@@ -6664,10 +6715,14 @@ async def api_portfolio_readonly_spreadsheet_viewer(
 
       var iframe = document.getElementById('googleSheetIframe');
       if (currentData.gdrive_preview_url) {{
-        var targetSrc = currentData.gdrive_preview_url + (reloadIframe ? ('?t=' + Date.now()) : '');
-        if (reloadIframe || !iframe.dataset.baseUrl || iframe.dataset.baseUrl !== currentData.gdrive_preview_url) {{
-          iframe.dataset.baseUrl = currentData.gdrive_preview_url;
-          iframe.src = targetSrc;
+        if (currentView === 'google') {{
+          var targetSrc = currentData.gdrive_preview_url + (reloadIframe ? ('?t=' + Date.now()) : '');
+          if (reloadIframe || !iframe.dataset.baseUrl || iframe.dataset.baseUrl !== currentData.gdrive_preview_url) {{
+            iframe.dataset.baseUrl = currentData.gdrive_preview_url;
+            iframe.src = targetSrc;
+          }}
+        }} else if (reloadIframe) {{
+          iframe.dataset.baseUrl = '';
         }}
       }} else if (currentView === 'google') {{
         currentView = 'grid';
@@ -6694,18 +6749,66 @@ async def api_portfolio_readonly_spreadsheet_viewer(
 
       tabsEl.innerHTML = sheets.map(function(s, idx) {{
         var activeCls = idx === activeSheetIndex ? ' active' : '';
-        return '<button type="button" class="sheet-tab' + activeCls + '" onclick="selectSheet(' + idx + ')">' + esc(s.label || s.name) + ' (' + (s.row_count || 0) + ')</button>';
+        var displayCount = (currentSlot === 'sys04' && s.row_count > 0) ? Math.max(0, s.row_count - 1) : (s.row_count || 0);
+        return '<button type="button" class="sheet-tab' + activeCls + '" onclick="selectSheet(' + idx + ')">' + esc(s.label || s.name) + ' (' + displayCount + ')</button>';
       }}).join('');
 
       var activeSheet = sheets[activeSheetIndex];
       var cols = Array.isArray(activeSheet.columns) ? activeSheet.columns : [];
       var rows = Array.isArray(activeSheet.rows) ? activeSheet.rows : [];
-      noteEl.textContent = rows.length + ' synced row' + (rows.length === 1 ? '' : 's') + ' · Auto-refresh every 8s · Read-only';
 
       if (!rows.length || !cols.length) {{
-        gridEl.innerHTML = '<div class="empty-state">This worksheet is currently empty. Trigger a comment, DM, or batch email to watch rows sync live.</div>';
+        noteEl.textContent = '0 synced rows · Auto-refresh every 8s · Read-only';
+        var emptyCopy = currentSlot === 'sys04'
+          ? 'No paid customers logged yet. Complete a PayPal Test Payment to watch every column sync live.'
+          : 'This worksheet is currently empty. Trigger a comment, DM, or batch email to watch rows sync live.';
+        gridEl.innerHTML = '<div class="empty-state">' + esc(emptyCopy) + '</div>';
         return;
       }}
+
+      if (currentSlot === 'sys04' && rows[0] && rows[0].row_number === 1) {{
+        var headerCells = Array.isArray(rows[0].cells) ? rows[0].cells : [];
+        var dataRows = rows.slice(1);
+        noteEl.textContent = dataRows.length + ' paid customer' + (dataRows.length === 1 ? '' : 's') + ' · All columns live · Auto-refresh every 8s · Read-only';
+
+        var pcHeadHtml = '<thead><tr><th class="row-num-col">#</th>' + cols.map(function(c, idx) {{
+          var label = String(headerCells[idx] || '').trim() || c;
+          return '<th><span class="th-col-letter">' + esc(c) + '</span><span class="th-col-label">' + esc(label) + '</span></th>';
+        }}).join('') + '</tr></thead>';
+
+        var pcBodyHtml = '<tbody>';
+        if (!dataRows.length) {{
+          pcBodyHtml += '<tr><td colspan="' + (cols.length + 1) + '" class="empty-state">No paid customers logged yet. Complete a PayPal Test Payment to watch every column sync live.</td></tr>';
+        }} else {{
+          pcBodyHtml += dataRows.map(function(r, rowIdx) {{
+            var tds = cols.map(function(_c, colIdx) {{
+              var val = (r.cells && r.cells[colIdx] != null) ? r.cells[colIdx] : '';
+              var trimmed = String(val).trim();
+              var low = trimmed.toLowerCase();
+              var hdrLow = String(headerCells[colIdx] || '').trim().toLowerCase();
+              var classes = [];
+              if (colIdx === 0 || hdrLow.indexOf('name') !== -1) classes.push('pc-name');
+              else if (colIdx === 1 || hdrLow.indexOf('amount') !== -1) classes.push('pc-amount');
+              else if (hdrLow.indexOf('status') !== -1 || colIdx === 5) {{
+                classes.push('pc-status');
+                if (low === 'done' || low === 'sent' || low === 'replied' || low === 'completed' || low === 'paid') classes.push('cell-done');
+                else if (low === 'sending' || low === 'processing' || low === 'pending') classes.push('cell-sending');
+                else classes.push('cell-waiting');
+              }} else {{
+                classes.push('pc-mono');
+              }}
+              return '<td class="' + classes.join(' ') + '">' + esc(val) + '</td>';
+            }}).join('');
+            return '<tr><td class="row-num-col">' + (rowIdx + 1) + '</td>' + tds + '</tr>';
+          }}).join('');
+        }}
+        pcBodyHtml += '</tbody>';
+
+        gridEl.innerHTML = '<table class="sheet-table paid-customer-table" aria-readonly="true">' + pcHeadHtml + pcBodyHtml + '</table>';
+        return;
+      }}
+
+      noteEl.textContent = rows.length + ' synced row' + (rows.length === 1 ? '' : 's') + ' · Auto-refresh every 8s · Read-only';
 
       var headHtml = '<thead><tr><th class="row-num-col">#</th>' + cols.map(function(c) {{
         return '<th>' + esc(c) + '</th>';
@@ -6737,6 +6840,8 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       syncButtons();
       if (currentView === 'grid') {{
         renderSheetTabsAndGrid();
+      }} else {{
+        renderAll(false);
       }}
     }}
 
@@ -6744,6 +6849,9 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       if (slotName === currentSlot) return;
       currentSlot = slotName;
       activeSheetIndex = 0;
+      if (slotName === 'sys04') {{
+        currentView = 'grid';
+      }}
       syncButtons();
       await refreshSpreadsheet(true);
     }}
