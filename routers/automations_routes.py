@@ -4612,49 +4612,138 @@ request: Request,
 customer_email: str = "",
 customer_name: str = "",
 amount: str = "0.00",
-product_name: str = "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)"
+product_name: str = "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)",
+theme: str = ""
 ):
  """
     Hosted Interactive PayPal Test Payment UI served directly from GlennBot Automations Backend.
-    Can be opened in a modal iframe or popup from the Portfolio Website's 'Test Payment' button!
+    Auto-adapts to Dark/Light client themes via ?theme=light|dark, postMessage, or prefers-color-scheme,
+    and isolates PayPal's inline card form inside a high-contrast light surface so PayPal labels
+    ('Billing address', Privacy Statement, conversion rate) are always 100% readable in Dark Mode.
     """
  st = await run_in_threadpool(lambda: _load_paypal_backend_config(force_cloud=False))
  cid = str(st.get("client_id") or "").strip()
  mode = str(st.get("mode") or "sandbox").upper()
+ clean_theme = str(theme or "").strip().lower()
+ initial_theme_attr = "light" if clean_theme == "light" else ("dark" if clean_theme == "dark" else "")
  html = f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="{py_html.escape(initial_theme_attr or 'dark')}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SYS-04 Test Payment Using PayPal — GlennBot Backend</title>
 <style>
+  :root,
+  html[data-theme="dark"] {{
+    color-scheme: dark;
+    --bg-page: #070c15;
+    --bg-box: #0f172a;
+    --border-box: rgba(56, 189, 248, 0.28);
+    --shadow-box: 0 20px 50px rgba(0, 0, 0, 0.65);
+    --tag-bg: rgba(14, 165, 233, 0.14);
+    --tag-color: #38bdf8;
+    --tag-border: rgba(56, 189, 248, 0.35);
+    --heading: #f8fafc;
+    --text-main: #e2e8f0;
+    --text-muted: #94a3b8;
+    --card-bg: #0b1120;
+    --card-border: #1e293b;
+    --price-color: #38bdf8;
+    --label-color: #cbd5e1;
+    --input-bg: #0b1120;
+    --input-border: #334155;
+    --input-text: #f8fafc;
+    --input-placeholder: #64748b;
+    --toggle-bg: rgba(30, 41, 59, 0.9);
+    --toggle-border: rgba(148, 163, 184, 0.3);
+    --toggle-text: #e2e8f0;
+    --pp-surface-bg: #ffffff;
+    --pp-surface-border: rgba(56, 189, 248, 0.35);
+    --pp-surface-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    --pp-surface-header: #475569;
+    --status-ok-bg: rgba(16, 185, 129, 0.14);
+    --status-ok-border: rgba(16, 185, 129, 0.4);
+    --status-ok-text: #6ee7b7;
+    --status-err-bg: rgba(239, 68, 68, 0.14);
+    --status-err-border: rgba(239, 68, 68, 0.4);
+    --status-err-text: #fca5a5;
+  }}
+  html[data-theme="light"] {{
+    color-scheme: light;
+    --bg-page: #f1f5f9;
+    --bg-box: #ffffff;
+    --border-box: #cbd5e1;
+    --shadow-box: 0 14px 36px rgba(15, 23, 42, 0.10);
+    --tag-bg: #e0f2fe;
+    --tag-color: #0369a1;
+    --tag-border: #bae6fd;
+    --heading: #0f172a;
+    --text-main: #1e293b;
+    --text-muted: #475569;
+    --card-bg: #f8fafc;
+    --card-border: #e2e8f0;
+    --price-color: #0284c7;
+    --label-color: #334155;
+    --input-bg: #ffffff;
+    --input-border: #cbd5e1;
+    --input-text: #0f172a;
+    --input-placeholder: #94a3b8;
+    --toggle-bg: #f1f5f9;
+    --toggle-border: #cbd5e1;
+    --toggle-text: #1e293b;
+    --pp-surface-bg: #ffffff;
+    --pp-surface-border: #cbd5e1;
+    --pp-surface-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+    --pp-surface-header: #475569;
+    --status-ok-bg: #ecfdf5;
+    --status-ok-border: #6ee7b7;
+    --status-ok-text: #065f46;
+    --status-err-bg: #fef2f2;
+    --status-err-border: #fca5a5;
+    --status-err-text: #991b1b;
+  }}
   * {{ box-sizing: border-box; }}
-  body {{ margin:0; background:#090d16; color:#f8fafc; font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; padding:18px; display:flex; align-items:center; justify-content:center; min-height:100vh; }}
-  .box {{ max-width:480px; width:100%; background:#111827; border:1px solid rgba(56,189,248,0.28); border-radius:16px; padding:22px; box-shadow:0 20px 50px rgba(0,0,0,0.65); }}
-  .top-tag {{ display:inline-flex; align-items:center; gap:6px; background:rgba(14,165,233,0.14); color:#38bdf8; border:1px solid rgba(56,189,248,0.35); font-size:11px; font-weight:700; padding:4px 10px; border-radius:999px; letter-spacing:0.06em; }}
-  h2 {{ margin:12px 0 4px; font-size:19px; color:#fff; }}
-  .sub {{ margin:0 0 16px; font-size:13px; color:#94a3b8; line-height:1.45; }}
-  .prod-card {{ background:#0b1120; border:1px solid #1e293b; border-radius:12px; padding:14px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:12px; }}
-  .prod-title {{ font-size:13.5px; font-weight:700; color:#f1f5f9; }}
-  .prod-desc {{ font-size:12px; color:#64748b; margin-top:3px; }}
-  .prod-price {{ font-size:18px; font-weight:800; color:#38bdf8; white-space:nowrap; }}
-  .field {{ margin-bottom:12px; }}
-  .field label {{ display:block; font-size:12px; font-weight:600; color:#cbd5e1; margin-bottom:5px; }}
-  .field input {{ width:100%; background:#0b1120; border:1px solid #334155; color:#fff; padding:9px 12px; border-radius:8px; font-size:13.5px; outline:none; }}
+  body {{ margin:0; background:var(--bg-page); color:var(--text-main); font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; padding:14px; display:flex; align-items:flex-start; justify-content:center; min-height:100vh; transition:background 0.2s ease, color 0.2s ease; }}
+  .box {{ max-width:480px; width:100%; background:var(--bg-box); border:1px solid var(--border-box); border-radius:16px; padding:18px; box-shadow:var(--shadow-box); transition:background 0.2s ease, border-color 0.2s ease; }}
+  .top-row {{ display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }}
+  .top-tag {{ display:inline-flex; align-items:center; gap:6px; background:var(--tag-bg); color:var(--tag-color); border:1px solid var(--tag-border); font-size:10.5px; font-weight:700; padding:4px 10px; border-radius:999px; letter-spacing:0.05em; }}
+  .theme-toggle-btn {{ background:var(--toggle-bg); color:var(--toggle-text); border:1px solid var(--toggle-border); border-radius:999px; padding:4px 10px; font-size:11px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:5px; transition:opacity 0.15s; }}
+  .theme-toggle-btn:hover {{ opacity:0.85; }}
+  h2 {{ margin:10px 0 4px; font-size:18px; color:var(--heading); }}
+  .sub {{ margin:0 0 14px; font-size:12.5px; color:var(--text-muted); line-height:1.45; }}
+  .sub strong {{ color:var(--heading); }}
+  .prod-card {{ background:var(--card-bg); border:1px solid var(--card-border); border-radius:12px; padding:12px 14px; margin-bottom:12px; display:flex; align-items:center; justify-content:space-between; gap:12px; }}
+  .prod-title {{ font-size:13px; font-weight:700; color:var(--heading); }}
+  .prod-desc {{ font-size:11.5px; color:var(--text-muted); margin-top:3px; }}
+  .prod-price {{ font-size:17px; font-weight:800; color:var(--price-color); white-space:nowrap; }}
+  .field {{ margin-bottom:10px; }}
+  .field label {{ display:block; font-size:12px; font-weight:600; color:var(--label-color); margin-bottom:4px; }}
+  .field input {{ width:100%; background:var(--input-bg); border:1px solid var(--input-border); color:var(--input-text); padding:9px 12px; border-radius:8px; font-size:13.5px; outline:none; }}
+  .field input::placeholder {{ color:var(--input-placeholder); }}
   .field input:focus {{ border-color:#38bdf8; }}
-  .btn-instant {{ width:100%; margin-top:8px; background:linear-gradient(135deg,#0284c7,#2563eb); color:#fff; border:none; padding:11px 16px; border-radius:10px; font-weight:700; font-size:13.5px; cursor:pointer; transition:opacity 0.15s; }}
+  /* High-contrast light surface for PayPal's cross-origin inline card fields (transparent iframe with dark charcoal labels) */
+  .paypal-surface {{ margin-top:14px; background:var(--pp-surface-bg); color:#0f172a; border:1px solid var(--pp-surface-border); border-radius:12px; padding:12px 12px 10px; box-shadow:var(--pp-surface-shadow); color-scheme:light; }}
+  .paypal-surface-hdr {{ display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; padding-bottom:7px; border-bottom:1px solid #e2e8f0; font-size:10.5px; font-weight:800; letter-spacing:0.05em; color:var(--pp-surface-header); text-transform:uppercase; }}
+  .paypal-surface-badge {{ background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; padding:2px 7px; border-radius:999px; font-size:10px; font-weight:700; text-transform:none; letter-spacing:0; }}
+  .btn-instant {{ width:100%; margin-top:12px; background:linear-gradient(135deg,#0284c7,#2563eb); color:#fff; border:none; padding:11px 16px; border-radius:10px; font-weight:700; font-size:13px; cursor:pointer; transition:opacity 0.15s; }}
   .btn-instant:hover {{ opacity:0.92; }}
-  .status-box {{ display:none; margin-top:14px; padding:13px; border-radius:10px; font-size:13px; line-height:1.5; }}
-  .status-ok {{ display:block; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.4); color:#6ee7b7; }}
-  .status-err {{ display:block; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.4); color:#fca5a5; }}
+  .status-box {{ display:none; margin-top:12px; padding:12px; border-radius:10px; font-size:12.5px; line-height:1.5; }}
+  .status-ok {{ display:block; background:var(--status-ok-bg); border:1px solid var(--status-ok-border); color:var(--status-ok-text); }}
+  .status-err {{ display:block; background:var(--status-err-bg); border:1px solid var(--status-err-border); color:var(--status-err-text); }}
 </style>
 {f'<script src="https://www.paypal.com/sdk/js?client-id={py_html.escape(cid)}&currency=USD&intent=capture&locale=en_PH{"&buyer-country=PH" if mode.lower() == "sandbox" else ""}"></script>' if cid else ''}
 </head>
 <body>
   <div class="box">
-    <div class="top-tag">SYS-04 • PAYPAL {py_html.escape(mode)} BACKEND ENGINE</div>
+    <div class="top-row">
+      <div class="top-tag">SYS-04 • PAYPAL {py_html.escape(mode)} BACKEND ENGINE</div>
+      <button type="button" class="theme-toggle-btn" id="widgetThemeToggleBtn" onclick="toggleWidgetTheme()" title="Switch Light / Dark Theme">
+        <span id="widgetThemeIcon">☀️</span>
+        <span id="widgetThemeLbl">Light</span>
+      </button>
+    </div>
     <h2>Test Payment Using PayPal</h2>
-    <p class="sub">Enter your email below to receive the automated Digital Product & Receipt Email from <strong>glennard.tasico.va@gmail.com</strong> upon payment.</p>
+    <p class="sub">Enter your email below to receive the automated Digital Product &amp; Receipt Email from <strong>glennard.tasico.va@gmail.com</strong> upon payment.</p>
     <div class="prod-card">
       <div>
         <div class="prod-title" id="prodNameLbl">{py_html.escape(product_name)}</div>
@@ -4670,7 +4759,13 @@ product_name: str = "GlennBot Digital Automation Blueprint & Template Pack (SYS-
       <label>Customer Email (for Automated Digital Product Receipt)</label>
       <input type="email" id="custEmailIn" placeholder="your.email@gmail.com" value="{py_html.escape(customer_email)}" required />
     </div>
-    <div id="paypal-button-container" style="margin-top:14px;"></div>
+    <div class="paypal-surface">
+      <div class="paypal-surface-hdr">
+        <span>🔒 Official PayPal &amp; Card Checkout</span>
+        <span class="paypal-surface-badge">High-Contrast Form</span>
+      </div>
+      <div id="paypal-button-container"></div>
+    </div>
     <button type="button" class="btn-instant" id="instantSandboxBtn" onclick="runDirectPayPalOrderAndEmail()">
       ⚡ 1-Click Test PayPal Order + Send Automated Receipt Email
     </button>
@@ -4679,6 +4774,51 @@ product_name: str = "GlennBot Digital Automation Blueprint & Template Pack (SYS-
   <script>
     var prodName = {json.dumps(product_name)};
     var prodAmt = {json.dumps(amount)};
+    var explicitQueryTheme = {json.dumps(initial_theme_attr)};
+
+    function applyWidgetTheme(nextTheme) {{
+      var norm = String(nextTheme || '').toLowerCase() === 'light' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', norm);
+      var iconEl = document.getElementById('widgetThemeIcon');
+      var lblEl = document.getElementById('widgetThemeLbl');
+      if (iconEl) iconEl.textContent = norm === 'light' ? '🌙' : '☀️';
+      if (lblEl) lblEl.textContent = norm === 'light' ? 'Dark' : 'Light';
+    }}
+
+    function toggleWidgetTheme() {{
+      var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+      applyWidgetTheme(cur === 'light' ? 'dark' : 'light');
+    }}
+
+    // Auto-adapt theme on load: URL ?theme= -> system prefers-color-scheme -> live parent postMessage
+    (function initWidgetTheme() {{
+      if (explicitQueryTheme === 'light' || explicitQueryTheme === 'dark') {{
+        applyWidgetTheme(explicitQueryTheme);
+      }} else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {{
+        applyWidgetTheme('light');
+      }} else {{
+        applyWidgetTheme('dark');
+      }}
+      window.addEventListener('message', function(ev) {{
+        var msg = ev && ev.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (
+          msg.type === 'GLENNBOT_THEME_CHANGE' ||
+          msg.type === 'PORTFOLIO_THEME_CHANGE' ||
+          msg.type === 'THEME_CHANGE'
+        ) {{
+          if (msg.theme === 'light' || msg.theme === 'dark') {{
+            applyWidgetTheme(msg.theme);
+          }}
+        }}
+      }});
+      try {{
+        if (window.parent && window.parent !== window) {{
+          window.parent.postMessage({{ type: 'GLENNBOT_PAYPAL_WIDGET_READY' }}, '*');
+        }}
+      }} catch (_e) {{}}
+    }})();
+
     function showStatus(msg, isErr) {{
       var sb = document.getElementById('statusBox');
       sb.className = 'status-box ' + (isErr ? 'status-err' : 'status-ok');
