@@ -146,7 +146,8 @@ def _default_n8n_events_dict(default_val: bool = False) -> Dict[str, bool]:
  "calendar.rescheduled": bool(default_val),
  "calendar.cancelled": bool(default_val),
  "contact.saved": bool(default_val),
- "post.scheduled": bool(default_val)
+ "post.scheduled": bool(default_val),
+ "payment.completed": bool(default_val)
  }
 def _get_active_internal_api_key_token() -> str:
  with INTERNAL_API_LOCK:
@@ -602,7 +603,9 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
     explicit_trigger_events["sms.sent"] = True
    if "sms" in p_low and not explicit_trigger_events["sms.sent"]:
     explicit_trigger_events["sms.received"] = True
-   if any(w in p_low for w in ("email", "gmail")) and "calendar" not in p_low and "appoint" not in p_low and "portfolio" not in p_low and "sys03" not in p_low and "compose" not in p_low:
+   if any(w in p_low for w in ("paypal", "paid-customer", "paid_customer", "payment", "sys04")):
+    explicit_trigger_events["payment.completed"] = True
+   if any(w in p_low for w in ("email", "gmail")) and "calendar" not in p_low and "appoint" not in p_low and "portfolio" not in p_low and "sys03" not in p_low and "compose" not in p_low and "paypal" not in p_low and "paid" not in p_low:
     explicit_trigger_events["email.received"] = True
    if any(w in p_low for w in ("message", "dm", "inbox")):
     explicit_trigger_events["message.received"] = True
@@ -681,7 +684,12 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
     except Exception:
      pass
  # 4. Auto-detect Events to Forward to n8n by prioritizing explicit trigger event signatures over downstream action endpoints
- raw_dump_low = json.dumps(wf_json, ensure_ascii=False).lower()
+ explicit_top_events = wf_json.get("events") if isinstance(wf_json.get("events"), dict) else {}
+ for ev_k, ev_v in explicit_top_events.items():
+  if ev_k in explicit_trigger_events and bool(ev_v):
+   explicit_trigger_events[ev_k] = True
+ wf_for_scan = {k: v for k, v in wf_json.items() if k != "events"}
+ raw_dump_low = json.dumps(wf_for_scan, ensure_ascii=False).lower()
  for ev_key in explicit_trigger_events.keys():
   if f'"{ev_key}"' in raw_dump_low or f"'{ev_key}'" in raw_dump_low:
    explicit_trigger_events[ev_key] = True
@@ -698,7 +706,9 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
    explicit_trigger_events["sms.sent"] = True
   if "body.sender_phone" in raw_dump_low:
    explicit_trigger_events["sms.received"] = True
-  if any(f"body.{k}" in raw_dump_low for k in ("thread_id", "account_email", "sender_email")):
+  if any(k in raw_dump_low for k in ("paid customer.xlsx", "portfolio_sys04_paypal_paid_customer", "body.order_id", "body.capture_id", "paypal_order_id")):
+   explicit_trigger_events["payment.completed"] = True
+  if not explicit_trigger_events["payment.completed"] and any(f"body.{k}" in raw_dump_low for k in ("thread_id", "account_email", "sender_email")):
    explicit_trigger_events["email.received"] = True
   if any(f"body.{k}" in raw_dump_low for k in ("conversation_id", "participant_id")) and not explicit_trigger_events["sms.sent"] and not explicit_trigger_events["sms.received"]:
    explicit_trigger_events["message.received"] = True

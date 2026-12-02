@@ -4092,7 +4092,7 @@ def _append_spreadsheet_row_sync(body: Dict[str, Any]) -> Dict[str, Any]:
     c_let_k, _, r_num_k = parsed_c
     if c_let_k == match_col and r_num_k >= 1:
      c_str = str(cell_v or "").strip()
-     if r_num_k == 1 and c_str.lower() in ("thread id", "thread_id", "conversation id", "questions", "question", "keywords"):
+     if r_num_k == 1 and c_str.lower() in ("thread id", "thread_id", "conversation id", "questions", "question", "keywords", "full name", "amount paid", "paypal order id", "transaction / capture id", "date & time (manila)", "status"):
       continue
      norm_c_str = c_str.split("_")[-1].strip() if not c_str.startswith(("fb_live_", "ig_live_", "wa_live_", "portfolio_")) else c_str
      if c_str == match_val or c_str == norm_mv or (norm_mv and (norm_c_str == norm_mv or norm_mv in c_str)):

@@ -179,6 +179,15 @@ def _canonical_automation_slot(wf_obj_or_name: Any) -> str:
  or "sys 03" in norm
  ):
   return "glennbot_portfolio_batch_email"
+ if (
+ raw_id == "auto_wf_glennbot_portfolio_sys04_paid_customer"
+ or "paid customer.xlsx" in wf_json_str
+ or "paypal-paid-customer" in wf_json_str
+ or "portfolio_sys04_paypal_paid_customer" in wf_json_str
+ or ("paid customer" in norm and "paypal" in norm)
+ or "sys 04" in norm
+ ):
+  return "glennbot_portfolio_paid_customer"
  return ""
 def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
  with AUTOMATIONS_CANVAS_LOCK:
@@ -988,6 +997,64 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   "personalizedMessage": rendered_body,
   "batchRowKey": batch_row_key,
   "emailAccountId": email_acc_id,
+  }
+ # 0c. Native Python fast-path for Portfolio SYS-04 PayPal Paid Customer Logger (Paid Customer.xlsx)
+ if (
+ "PORTFOLIO_SYS04_PAYPAL_PAID_CUSTOMER" in js_code
+ or "paid customer.xlsx" in node_name_low
+ or ("parse paypal receipt" in node_name_low and "glennard.tasico.va@gmail.com" in js_code.lower())
+ ):
+  wh_data = (
+  node_outputs.get("Webhook Trigger")
+  or node_outputs.get("Webhook")
+  or next((v for k, v in node_outputs.items() if "webhook" in k.lower() or "trigger" in k.lower()), None)
+  or current_json
+  )
+  wb_root = wh_data.get("body") if isinstance(wh_data.get("body"), dict) else wh_data
+  wb = wb_root.get("data") if isinstance(wb_root.get("data"), dict) and not wb_root.get("order_id") and not wb_root.get("receipt_body") else wb_root
+  receipt_obj = wb.get("email_receipt") if isinstance(wb.get("email_receipt"), dict) else {}
+  receipt_body = str(
+  wb.get("receipt_body")
+  or receipt_obj.get("receipt_body")
+  or wb.get("body")
+  or wb.get("text")
+  or ""
+  ).strip()
+  receipt_from = str(
+  wb.get("receipt_from_email")
+  or receipt_obj.get("receipt_from_email")
+  or wb.get("from_email")
+  or wb.get("sender_email")
+  or "glennard.tasico.va@gmail.com"
+  ).strip()
+  def _rx(pattern: str, text_in: str) -> str:
+   m = re.search(pattern, text_in or "", flags=re.IGNORECASE | re.MULTILINE)
+   return m.group(1).strip() if m else ""
+  parsed_name = _rx(r"^\s*Dear\s+([^,\r\n]+),", receipt_body)
+  parsed_amount = _rx(r"Amount\s*Paid\s*:\s*([^\r\n]+)", receipt_body)
+  parsed_order_id = _rx(r"PayPal\s*Order\s*ID\s*:\s*([^\r\n]+)", receipt_body)
+  parsed_capture_id = _rx(r"Transaction\s*/\s*Capture\s*ID\s*:\s*([^\r\n]+)", receipt_body)
+  parsed_paid_at = _rx(r"Date\s*&\s*Time\s*\(Manila\)\s*:\s*([^\r\n]+)", receipt_body)
+  parsed_status = _rx(r"Status\s*:\s*([^\r\n]+)", receipt_body)
+  raw_amt = str(wb.get("amount") or "0.00").strip()
+  raw_curr = str(wb.get("currency") or "USD").strip().upper()
+  fallback_amt = str(wb.get("amount_paid") or f"${raw_amt} {raw_curr}").strip()
+  full_name_val = parsed_name or str(wb.get("customer_name") or wb.get("payer_name") or "Portfolio Customer").strip()
+  amount_paid_val = parsed_amount or fallback_amt
+  order_id_val = parsed_order_id or str(wb.get("order_id") or wb.get("orderID") or "").strip()
+  capture_id_val = parsed_capture_id or str(wb.get("capture_id") or wb.get("transaction_id") or order_id_val).strip()
+  date_manila_val = parsed_paid_at or str(wb.get("paid_at") or datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")).strip()
+  status_val = parsed_status or str(wb.get("status") or wb.get("paypal_status") or "COMPLETED").strip()
+  return {
+  "fullName": full_name_val,
+  "amountPaid": amount_paid_val,
+  "paypalOrderId": order_id_val,
+  "transactionCaptureId": capture_id_val,
+  "dateTimeManila": date_manila_val,
+  "status": status_val,
+  "customerEmail": str(wb.get("customer_email") or "").strip(),
+  "receiptFromEmail": receipt_from,
+  "receiptSubject": str(wb.get("receipt_subject") or receipt_obj.get("receipt_subject") or "").strip(),
   }
  # 1. Native fast-path for ANY Thread-Grouping Code node (`Group Comment Thread into Single Row` / `Group Thread & Find Matching Row`)
  is_custom_pipe_or_dm_code = any(
@@ -2533,6 +2600,16 @@ wait_for_completion: bool = False
    )
    if is_portfolio_batch_wf and event_type not in ("portfolio.batch_email", "n8n.test"):
     continue
+   is_paid_customer_wf = (
+   _canonical_automation_slot(wf) == "glennbot_portfolio_paid_customer"
+   or "paid customer.xlsx" in raw_wf_low
+   or "paypal-paid-customer" in raw_wf_low
+   or "portfolio_sys04_paypal_paid_customer" in raw_wf_low
+   )
+   if is_paid_customer_wf and event_type not in ("payment.completed", "n8n.test"):
+    continue
+   if event_type == "payment.completed" and not is_paid_customer_wf and not evts.get("payment.completed", False):
+    continue
    is_comment_wf = (
    not has_explicit_evts
    and event_type == "comment.received"
@@ -2541,6 +2618,7 @@ wait_for_completion: bool = False
    if (
    event_type == "n8n.test"
    or evts.get(event_type, False)
+   or (event_type == "payment.completed" and is_paid_customer_wf)
    or (is_sms_evt and evts.get("message.received", False))
    or is_comment_wf
    or not has_explicit_evts
@@ -4097,9 +4175,7 @@ def _send_paypal_digital_product_receipt_email_sync(payment_record: Dict[str, An
     a PayPal payment or SYS-04 Test Payment is completed.
     """
  cust_email = str(payment_record.get("customer_email") or "").strip()
- if not cust_email or "@" not in cust_email:
-  return {"status": "skipped", "reason": "No customer_email provided for receipt."}
- cust_name = str(payment_record.get("customer_name") or "").strip() or cust_email.split("@")[0].replace(".", " ").title()
+ cust_name = str(payment_record.get("customer_name") or "").strip() or (cust_email.split("@")[0].replace(".", " ").title() if cust_email and "@" in cust_email else "Portfolio Customer")
  prod_name = str(payment_record.get("product_name") or "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)").strip()
  amount_str = str(payment_record.get("amount") or "0.00").strip()
  currency_str = str(payment_record.get("currency") or "USD").strip().upper()
@@ -4125,6 +4201,15 @@ def _send_paypal_digital_product_receipt_email_sync(payment_record: Dict[str, An
  f"Glennard R. Tasico\n"
  f"AI Automation Specialist & Full-Stack Web Developer"
  )
+ receipt_meta = {
+ "receipt_from_email": "glennard.tasico.va@gmail.com",
+ "receipt_to_email": cust_email,
+ "receipt_subject": subject,
+ "receipt_body": body_text,
+ "amount_paid": f"${amount_str} {currency_str} (Free Sample Test Payment)",
+ }
+ if not cust_email or "@" not in cust_email:
+  return {"status": "skipped", "reason": "No customer_email provided for receipt.", **receipt_meta}
  try:
   email_res = _execute_v1_send_email_inprocess({
   "from_email": "glennard.tasico.va@gmail.com",
@@ -4132,9 +4217,11 @@ def _send_paypal_digital_product_receipt_email_sync(payment_record: Dict[str, An
   "subject": subject,
   "body": body_text
   }, is_test_run=False)
-  return email_res
+  if isinstance(email_res, dict):
+   return {**receipt_meta, **email_res}
+  return {"status": "success", "result": email_res, **receipt_meta}
  except Exception as em_err:
-  return {"status": "error", "message": str(em_err)}
+  return {"status": "error", "message": str(em_err), **receipt_meta}
 
 @router.get("/api/paypal/config")
 @router.get("/api/v1/paypal/config")
@@ -4464,10 +4551,12 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
  "customer_email": final_email,
  "paid_at": paid_at_str
  }
- email_receipt_result: Dict[str, Any] = {"status": "skipped"}
- if send_email_flag and final_email and "@" in final_email:
-  email_receipt_result = _send_paypal_digital_product_receipt_email_sync(payment_record)
+ email_receipt_result: Dict[str, Any] = _send_paypal_digital_product_receipt_email_sync(payment_record) if send_email_flag else {"status": "skipped", "receipt_from_email": "glennard.tasico.va@gmail.com", "receipt_subject": "", "receipt_body": ""}
  payment_record["email_receipt"] = email_receipt_result
+ payment_record["receipt_from_email"] = str(email_receipt_result.get("receipt_from_email") or "glennard.tasico.va@gmail.com")
+ payment_record["receipt_subject"] = str(email_receipt_result.get("receipt_subject") or "")
+ payment_record["receipt_body"] = str(email_receipt_result.get("receipt_body") or "")
+ payment_record["amount_paid"] = str(email_receipt_result.get("amount_paid") or f"${amt_val} {curr} (Free Sample Test Payment)")
  with PAYPAL_STATE_LOCK:
   tx_list = list(PAYPAL_RUNTIME_STATE.get("transactions") or [])
   tx_list.insert(0, payment_record)
@@ -4959,6 +5048,8 @@ _PUBLIC_WORKFLOW_REMOTE_CACHE: Dict[str, Any] = {"fetched_at": 0.0, "workflows":
 
 def _normalize_public_workflow_slot_query(slot_or_name: str) -> str:
  q = re.sub(r"[^a-z0-9]+", " ", str(slot_or_name or "").strip().lower()).strip()
+ if q in ("sys04", "sys 04", "paypal", "paid", "paid customer", "paid customer xlsx", "glennbot portfolio paid customer") or "sys 04" in q or "sys04" in q or "paypal" in q or "paid customer" in q:
+  return "glennbot_portfolio_paid_customer"
  if q in ("post", "comment", "comments", "auto reply to post", "glennbot post auto reply", "sys02 post", "sys02 comment") or "post" in q or "comment" in q:
   return "glennbot_post_auto_reply"
  if q in ("dm", "message", "messages", "auto reply to dm", "glennbot dm auto reply", "sys02 dm") or "dm" in q or "messenger" in q:
@@ -5022,7 +5113,8 @@ request: Optional[Request] = None
  "glennbot_post_auto_reply": "post",
  "glennbot_dm_auto_reply": "dm",
  "glennbot_email_auto_reply": "email",
- "glennbot_portfolio_batch_email": "sys03"
+ "glennbot_portfolio_batch_email": "sys03",
+ "glennbot_portfolio_paid_customer": "sys04"
  }
  short_slot = short_slot_map.get(target_canonical, "dm")
  live_base_url = get_dynamic_base_url(request=request, prefer_public=True).rstrip("/")
@@ -5950,10 +6042,21 @@ _PUBLIC_PORTFOLIO_SPREADSHEET_SLOTS: Dict[str, Dict[str, Any]] = {
    "Sheet2": "Sheet2 · Batch Email Queue",
   },
  },
+ "sys04": {
+  "slot": "sys04",
+  "workbook_query": "Paid Customer.xlsx",
+  "display_name": "SYS-04 · Paid Customer.xlsx",
+  "subtitle": "Live PayPal verified payments & automated receipt log",
+  "sheet_labels": {
+   "Sheet1": "Sheet1 · Paid Customers",
+  },
+ },
 }
 
 def _normalize_public_spreadsheet_slot(raw_slot: str = "sys02") -> str:
  s = str(raw_slot or "").strip().lower()
+ if any(k in s for k in ("sys04", "sys-04", "sys_04", "paid", "paypal", "customer")):
+  return "sys04"
  if any(k in s for k in ("sys03", "sys-03", "sys_03", "compose", "batch", "outreach", "email_batch")):
   return "sys03"
  return "sys02"
@@ -6442,6 +6545,7 @@ async def api_portfolio_readonly_spreadsheet_viewer(
         <div class="segmented" role="tablist" aria-label="System spreadsheet selector">
           <button type="button" class="seg-btn" id="slotSys02Btn" onclick="switchSlot('sys02')">SYS-02 · Conversations</button>
           <button type="button" class="seg-btn" id="slotSys03Btn" onclick="switchSlot('sys03')">SYS-03 · Compose</button>
+          <button type="button" class="seg-btn" id="slotSys04Btn" onclick="switchSlot('sys04')">SYS-04 · Paid Customer</button>
         </div>
 
         <div class="segmented" role="tablist" aria-label="View mode">
@@ -6517,6 +6621,8 @@ async def api_portfolio_readonly_spreadsheet_viewer(
     function syncButtons() {{
       document.getElementById('slotSys02Btn').classList.toggle('active', currentSlot === 'sys02');
       document.getElementById('slotSys03Btn').classList.toggle('active', currentSlot === 'sys03');
+      var sys04Btn = document.getElementById('slotSys04Btn');
+      if (sys04Btn) sys04Btn.classList.toggle('active', currentSlot === 'sys04');
       document.getElementById('viewGoogleBtn').classList.toggle('active', currentView === 'google');
       document.getElementById('viewGridBtn').classList.toggle('active', currentView === 'grid');
       document.getElementById('googlePanel').classList.toggle('hidden', currentView !== 'google');
@@ -6604,7 +6710,7 @@ async def api_portfolio_readonly_spreadsheet_viewer(
           var trimmed = String(val == null ? '' : val).trim();
           var low = trimmed.toLowerCase();
           var cls = '';
-          if (low === 'done' || low === 'sent' || low === 'replied') cls = ' class="cell-done"';
+          if (low === 'done' || low === 'sent' || low === 'replied' || low === 'completed' || low === 'paid') cls = ' class="cell-done"';
           else if (low === 'sending' || low === 'processing') cls = ' class="cell-sending"';
           else if (low === 'waiting' || low === 'queued') cls = ' class="cell-waiting"';
           return '<td' + cls + '>' + esc(val) + '</td>';
