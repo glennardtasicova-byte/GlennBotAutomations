@@ -2530,17 +2530,19 @@ wait_for_completion: bool = False
  futures = []
  try:
   from routers.internal_api_routes import _load_internal_api_state
-  # Deduplicate identical incoming message/comment events within a 45s window so the same message never runs twice
-  if isinstance(data, dict) and event_type in ("message.received", "comment.received", "sms.received"):
+  # Deduplicate identical incoming message/comment/payment events within a 45s window so the same event never runs twice
+  if isinstance(data, dict) and event_type in ("message.received", "comment.received", "sms.received", "payment.completed"):
    msg_sub = data.get("message") if isinstance(data.get("message"), dict) else {}
    dedup_id = str(
     msg_sub.get("id")
     or msg_sub.get("platform_message_id")
     or data.get("comment_id")
     or data.get("message_id")
+    or data.get("order_id")
+    or data.get("capture_id")
     or ""
    ).strip()
-   conv_or_rec = str(data.get("conversation_id") or data.get("record_id") or "").strip()
+   conv_or_rec = str(data.get("conversation_id") or data.get("record_id") or data.get("transaction_id") or "").strip()
    txt_sig = str(data.get("text") or data.get("message_text") or data.get("comment_text") or "").strip()[:120]
    dedup_key = f"{event_type}:{conv_or_rec}:{dedup_id or txt_sig}"
    if dedup_key and (dedup_id or txt_sig):
@@ -4563,10 +4565,14 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
   PAYPAL_RUNTIME_STATE["transactions"] = tx_list[:50]
  threading.Thread(target=_save_paypal_backend_config, kwargs={"sync_cloud": True}, daemon=True).start()
  try:
-  _execute_matching_automations_canvas_workflows_bg("payment.completed", payment_record)
-  _dispatch_outbound_n8n_webhook_async("payment.completed", payment_record)
- except Exception:
-  pass
+  from routers.internal_api_routes import _dispatch_outbound_n8n_webhook_async as _dispatch_paypal_evt_async
+  _dispatch_paypal_evt_async("payment.completed", payment_record)
+ except Exception as exc:
+  print(f"[PayPal payment.completed] Outbound webhook/automation dispatch warning: {exc}")
+  try:
+   _execute_active_dashboard_automations_for_event("payment.completed", payment_record, wait_for_completion=False)
+  except Exception as exc2:
+   print(f"[PayPal payment.completed] Fallback dashboard automation warning: {exc2}")
  return {
  "status": "success",
  "message": (
