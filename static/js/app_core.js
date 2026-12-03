@@ -1494,13 +1494,16 @@
   function switchTab(tabName, skipAutoFetch = false) {
    activeTab = tabName;
    hidePostTooltip();
-   const tabs = ['scheduler', 'calendar', 'queue', 'messages', 'comments', 'analytics', 'email', 'contacts', 'files', 'spreadsheet', 'automations'];
+   const tabs = ['scheduler', 'calendar', 'queue', 'messages', 'comments', 'analytics', 'email', 'contacts', 'files', 'spreadsheet', 'automations', 'logs'];
    tabs.forEach(t => {
     const viewEl = document.getElementById(`view-${t}`);
     const btnEl = document.getElementById(`tab-btn-${t}`);
     if (viewEl) viewEl.classList.toggle('hidden', t !== tabName);
     if (btnEl) btnEl.classList.toggle('active', t === tabName);
    });
+   if (typeof syncPythonLogsPollerState === 'function') {
+    syncPythonLogsPollerState(tabName === 'logs');
+   }
    if (skipAutoFetch) return;
    if (tabName === 'calendar' || tabName === 'queue') {
     fetchScheduledPosts();
@@ -1525,6 +1528,8 @@
     initSpreadsheetView();
    } else if (tabName === 'automations') {
     initAutomationsCanvasView();
+   } else if (tabName === 'logs') {
+    initPythonLogsView();
    }
   }
   // --- FORMAT HELPERS ---
@@ -2386,6 +2391,13 @@
     icon: 'fa-envelope',
     width: 1260,
     height: 860
+   },
+   'logs': {
+    title: 'Python Runtime Logs — Expanded View',
+    subtitle: 'Real-Time Python stdout/stderr, FastAPI, Webhooks & systemd Journal Stream',
+    icon: 'fa-terminal',
+    width: 1260,
+    height: 860
    }
   };
   function captureElementFormControlsSnapshot(rootEl) {
@@ -3138,6 +3150,222 @@
     }
    });
   }
+  // =========================================================================
+  // --- VIEW 12: LIVE PYTHON RUNTIME LOGS VIEWER CONTROLLER ---
+  // =========================================================================
+  let pythonLogsBuffer = [];
+  let pythonLogsActiveFilter = 'ALL';
+  let pythonLogsAutoRefreshEnabled = true;
+  let pythonLogsPollerInterval = null;
+  let isPythonLogsFetching = false;
+
+  function initPythonLogsView() {
+   fetchPythonLogs(true);
+   syncPythonLogsPollerState(true);
+  }
+
+  function syncPythonLogsPollerState(isLogsTabActive) {
+   if (pythonLogsPollerInterval) {
+    clearInterval(pythonLogsPollerInterval);
+    pythonLogsPollerInterval = null;
+   }
+   if (isLogsTabActive && pythonLogsAutoRefreshEnabled) {
+    pythonLogsPollerInterval = setInterval(() => {
+     if (activeTab === 'logs' && pythonLogsAutoRefreshEnabled && !document.hidden) {
+      fetchPythonLogs(false);
+     }
+    }, 2500);
+   }
+  }
+
+  function togglePythonLogsAutoRefresh() {
+   pythonLogsAutoRefreshEnabled = !pythonLogsAutoRefreshEnabled;
+   const btn = document.getElementById('py-logs-autPOLL-btn');
+   const icon = document.getElementById('py-logs-autopoll-icon');
+   const lbl = document.getElementById('py-logs-autopoll-label');
+   const livePill = document.getElementById('py-logs-live-indicator');
+   if (pythonLogsAutoRefreshEnabled) {
+    if (btn) {
+     btn.className = 'px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-emerald-300 text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer';
+    }
+    if (icon) icon.className = 'fas fa-pause text-[10px]';
+    if (lbl) lbl.textContent = 'Auto-Refresh: ON';
+    if (livePill) {
+     livePill.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1.5';
+     livePill.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span><span>Live Stream Active</span>';
+    }
+    fetchPythonLogs(false);
+   } else {
+    if (btn) {
+     btn.className = 'px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer';
+    }
+    if (icon) icon.className = 'fas fa-play text-[10px]';
+    if (lbl) lbl.textContent = 'Auto-Refresh: PAUSED';
+    if (livePill) {
+     livePill.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1.5';
+     livePill.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span><span>Stream Paused</span>';
+    }
+   }
+   syncPythonLogsPollerState(activeTab === 'logs');
+  }
+
+  function setPythonLogsLevelFilter(level) {
+   pythonLogsActiveFilter = String(level || 'ALL').toUpperCase();
+   document.querySelectorAll('.py-log-filter-btn').forEach(btn => {
+    const f = btn.getAttribute('data-py-log-filter');
+    const isActive = f === pythonLogsActiveFilter;
+    btn.classList.toggle('bg-gb-cyan/20', isActive);
+    btn.classList.toggle('border-gb-cyan/50', isActive);
+    btn.classList.toggle('bg-slate-900', !isActive);
+    btn.classList.toggle('border-slate-700', !isActive);
+   });
+   renderPythonLogsTerminal();
+  }
+
+  async function fetchPythonLogs(manualSpin = false) {
+   if (isPythonLogsFetching) return;
+   isPythonLogsFetching = true;
+   const refIcon = document.getElementById('py-logs-refresh-icon');
+   if (manualSpin && refIcon) refIcon.classList.add('fa-spin');
+   try {
+    const includeJournal = document.getElementById('py-logs-journal-toggle')?.checked !== false;
+    const resp = await fetch(`/api/python-logs?limit=500&include_journal=${includeJournal ? 'true' : 'false'}`);
+    if (resp && resp.ok) {
+     const data = await resp.json();
+     if (data && Array.isArray(data.logs)) {
+      pythonLogsBuffer = data.logs;
+      const badge = document.getElementById('logs-total-badge');
+      if (badge) badge.textContent = String(pythonLogsBuffer.length || 'LIVE');
+      const hostPill = document.getElementById('py-logs-host-pill');
+      if (hostPill && data.python_version) {
+       hostPill.textContent = `Python ${data.python_version} • PID ${data.pid || '--'} • ${data.platform || 'Linux'}`;
+      }
+      const syncMeta = document.getElementById('py-logs-last-sync-meta');
+      if (syncMeta && data.synced_at) {
+       syncMeta.textContent = `Last synced: ${data.synced_at}`;
+      }
+      const counts = data.counts || {};
+      const setCnt = (id, val) => {
+       const el = document.getElementById(id);
+       if (el) el.textContent = String(val ?? 0);
+      };
+      setCnt('py-log-count-all', counts.ALL ?? pythonLogsBuffer.length);
+      setCnt('py-log-count-info', counts.INFO ?? 0);
+      setCnt('py-log-count-warn', counts.WARN ?? 0);
+      setCnt('py-log-count-error', counts.ERROR ?? 0);
+      setCnt('py-log-count-webhook', counts.WEBHOOK ?? 0);
+      renderPythonLogsTerminal();
+     }
+    }
+   } catch (err) {
+    console.warn('fetchPythonLogs warning:', err);
+   } finally {
+    isPythonLogsFetching = false;
+    if (refIcon) refIcon.classList.remove('fa-spin');
+   }
+  }
+
+  function getFilteredPythonLogsList() {
+   const q = (document.getElementById('py-logs-search-input')?.value || '').trim().toLowerCase();
+   return pythonLogsBuffer.filter(item => {
+    const lvl = String(item.level || 'INFO').toUpperCase();
+    const msg = String(item.message || '');
+    const src = String(item.source || '');
+    if (pythonLogsActiveFilter !== 'ALL') {
+     if (pythonLogsActiveFilter === 'WEBHOOK') {
+      const low = msg.toLowerCase();
+      const isWh = lvl === 'WEBHOOK' || /webhook|n8n|zernio|composio|paypal|automationscanvas|payment\.completed|comment\.received|message\.received|email\.received/i.test(low);
+      if (!isWh) return false;
+     } else if (lvl !== pythonLogsActiveFilter) {
+      return false;
+     }
+    }
+    if (q) {
+     const hay = `${item.timestamp || ''} ${lvl} ${src} ${msg}`.toLowerCase();
+     if (!hay.includes(q)) return false;
+    }
+    return true;
+   });
+  }
+
+  function renderPythonLogsTerminal() {
+   const viewport = document.getElementById('py-logs-terminal-viewport');
+   if (!viewport) return;
+   const filtered = getFilteredPythonLogsList();
+   const showingMeta = document.getElementById('py-logs-showing-meta');
+   if (showingMeta) {
+    showingMeta.textContent = `Showing ${filtered.length} of ${pythonLogsBuffer.length} lines`;
+   }
+   if (filtered.length === 0) {
+    viewport.innerHTML = `<div class="text-slate-500 py-12 text-center">No Python log lines match the current filter.</div>`;
+    return;
+   }
+   const autoScroll = document.getElementById('py-logs-autoscroll-toggle')?.checked !== false;
+   const htmlRows = filtered.map(item => {
+    const lvl = String(item.level || 'INFO').toUpperCase();
+    let badgeClass = 'bg-sky-500/15 text-sky-300 border-sky-500/40';
+    let msgClass = 'text-slate-200';
+    if (lvl === 'ERROR') {
+     badgeClass = 'bg-rose-500/20 text-rose-300 border-rose-500/50';
+     msgClass = 'text-rose-200 font-semibold';
+    } else if (lvl === 'WARN') {
+     badgeClass = 'bg-amber-500/20 text-amber-300 border-amber-500/50';
+     msgClass = 'text-amber-100';
+    } else if (lvl === 'WEBHOOK') {
+     badgeClass = 'bg-purple-500/20 text-purple-300 border-purple-500/50';
+     msgClass = 'text-purple-100';
+    }
+    const ts = escapeHTML(item.timestamp || '');
+    const src = escapeHTML(item.source || 'python');
+    const msg = escapeHTML(item.message || '');
+    return `<div class="py-1 px-2 rounded-lg hover:bg-slate-900/80 flex items-start gap-2 border-b border-slate-900/60">
+     <span class="text-slate-500 shrink-0 select-none text-[11px]">${ts}</span>
+     <span class="px-1.5 py-0.2 rounded border text-[10px] font-bold shrink-0 ${badgeClass}">${escapeHTML(lvl)}</span>
+     <span class="text-gb-cyan/80 shrink-0 text-[11px]">[${src}]</span>
+     <span class="${msgClass} break-all whitespace-pre-wrap flex-1">${msg}</span>
+    </div>`;
+   }).join('');
+   viewport.innerHTML = htmlRows;
+   if (autoScroll) {
+    viewport.scrollTop = viewport.scrollHeight;
+   }
+  }
+
+  async function clearPythonLogsBuffer() {
+   try {
+    const resp = await fetch('/api/python-logs/clear', { method: 'POST' });
+    if (resp && resp.ok) {
+     await fetchPythonLogs(true);
+     if (typeof showToast === 'function') showToast('🧹 Python runtime log buffer cleared.');
+    }
+   } catch (err) {
+    console.warn('clearPythonLogsBuffer error:', err);
+   }
+  }
+
+  async function copyFilteredPythonLogs() {
+   const filtered = getFilteredPythonLogsList();
+   const text = filtered.map(i => `[${i.timestamp || ''}] [${i.level || 'INFO'}] [${i.source || 'python'}] ${i.message || ''}`).join('\n');
+   try {
+    await navigator.clipboard.writeText(text || 'No logs');
+    if (typeof showToast === 'function') showToast(`📋 Copied ${filtered.length} Python log lines to clipboard!`);
+   } catch (_) {}
+  }
+
+  function downloadFilteredPythonLogs() {
+   const filtered = getFilteredPythonLogsList();
+   const text = filtered.map(i => `[${i.timestamp || ''}] [${i.level || 'INFO'}] [${i.source || 'python'}] ${i.message || ''}`).join('\n');
+   const blob = new Blob([text || 'No logs'], { type: 'text/plain;charset=utf-8' });
+   const url = URL.createObjectURL(blob);
+   const a = document.createElement('a');
+   a.href = url;
+   a.download = `glennbot-python-logs-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.log`;
+   document.body.appendChild(a);
+   a.click();
+   document.body.removeChild(a);
+   URL.revokeObjectURL(url);
+  }
+
   if (document.readyState === 'loading') {
    document.addEventListener('DOMContentLoaded', () => {
     populateAllGlobalTimezoneSelects();
