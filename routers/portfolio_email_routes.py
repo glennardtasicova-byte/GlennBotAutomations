@@ -37,12 +37,16 @@ PORTFOLIO_VISITOR_ENTITY_PREFIX = "portfolio_visitor_email_"
 PORTFOLIO_TOKEN_TTL_SECONDS = 24 * 60 * 60  # 24 hours
 PORTFOLIO_SEND_RATE_WINDOW_SECONDS = 10 * 60  # 10 minutes
 PORTFOLIO_SEND_RATE_MAX = 5
+PORTFOLIO_BATCH_RATE_WINDOW_SECONDS = 15 * 60  # 15 minutes
+PORTFOLIO_BATCH_RATE_MAX = 25
 
 _EPHEMERAL_SIGNING_FALLBACK = secrets.token_hex(32)
 _PENDING_OAUTH_LOCK = threading.RLock()
 _PENDING_VISITOR_OAUTH: Dict[str, Dict[str, Any]] = {}
 _RATE_LIMIT_LOCK = threading.RLock()
 _SEND_RATE_BUCKETS: Dict[str, List[float]] = {}
+_BATCH_RATE_BUCKETS: Dict[str, List[float]] = {}
+_EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
 def _get_portfolio_inquiry_recipient() -> str:
@@ -761,6 +765,156 @@ async def api_portfolio_email_send(request: Request):
         "from_email": sess["email_address"],
         "to_email": recipient_email,
     }
+
+
+def _check_and_record_batch_rate_limit(keys: List[str], now_ts: Optional[float] = None) -> Tuple[bool, int]:
+    now = float(now_ts if now_ts is not None else time.time())
+    cutoff = now - PORTFOLIO_BATCH_RATE_WINDOW_SECONDS
+    with _RATE_LIMIT_LOCK:
+        for k in keys:
+            if not k:
+                continue
+            bucket = [ts for ts in _BATCH_RATE_BUCKETS.get(k, []) if ts > cutoff]
+            _BATCH_RATE_BUCKETS[k] = bucket
+            if len(bucket) >= PORTFOLIO_BATCH_RATE_MAX:
+                retry_after = max(1, int(PORTFOLIO_BATCH_RATE_WINDOW_SECONDS - (now - bucket[0])))
+                return False, retry_after
+        for k in keys:
+            if not k:
+                continue
+            _BATCH_RATE_BUCKETS.setdefault(k, []).append(now)
+        if len(_BATCH_RATE_BUCKETS) > 1000:
+            stale_keys = [
+                bk for bk, arr in _BATCH_RATE_BUCKETS.items()
+                if not arr or max(arr) <= cutoff
+            ]
+            for sk in stale_keys:
+                _BATCH_RATE_BUCKETS.pop(sk, None)
+    return True, 0
+
+
+def send_email_via_visitor_token_sync(
+    token: str,
+    to_email: str,
+    subject: str,
+    body_text: str,
+    cc_list: Optional[List[str]] = None,
+    extra_recipients: Optional[List[str]] = None,
+    client_ip: str = "",
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    Validates an HMAC-signed browser-only visitor OAuth token (Google Gmail or Microsoft Outlook)
+    and dispatches a personalized SYS-03 outreach email strictly from the visitor's own authenticated inbox.
+    Never accesses or falls back to GlennBot's admin email accounts.
+    """
+    sess = verify_portfolio_email_token(token)
+    if not sess:
+        return 401, {
+            "status": "error",
+            "message": "Your Gmail/Outlook OAuth session has expired or is invalid. Please reconnect your email account.",
+        }
+
+    clean_to = str(to_email or "").strip()
+    if not clean_to or not _EMAIL_RE.match(clean_to):
+        return 400, {"status": "error", "message": "A valid recipient email address is required."}
+
+    clean_subject = re.sub(r"[\r\n]+", " ", str(subject or "")).strip() or "(No Subject)"
+    clean_body = str(body_text or "").strip()
+    if not clean_body:
+        return 400, {"status": "error", "message": "Email message body cannot be empty."}
+    if len(clean_subject) > 200:
+        return 400, {"status": "error", "message": "Subject must be 200 characters or fewer."}
+    if len(clean_body) > 12000:
+        return 400, {"status": "error", "message": "Message body must be 12,000 characters or fewer."}
+
+    rl_keys = [f"batch_eid:{sess['entity_id']}"]
+    if client_ip:
+        rl_keys.append(f"batch_ip:{client_ip}")
+    allowed, retry_after = _check_and_record_batch_rate_limit(rl_keys)
+    if not allowed:
+        return 429, {
+            "status": "error",
+            "message": f"Batch demo rate limit reached ({PORTFOLIO_BATCH_RATE_MAX} emails / 15 min). Please wait {retry_after}s.",
+        }
+
+    _load_email_hub_state()
+    prv = sess["provider"]
+    cid = sess["connected_account_id"]
+    eid = sess["entity_id"]
+    clean_cc = [c.strip() for c in (cc_list or []) if c and _EMAIL_RE.match(c.strip())]
+    clean_extra = [e.strip() for e in (extra_recipients or []) if e and _EMAIL_RE.match(e.strip())]
+
+    if prv == "gmail":
+        tool_args: Dict[str, Any] = {
+            "user_id": "me",
+            "recipient_email": clean_to,
+            "subject": clean_subject,
+            "body": clean_body,
+            "is_html": False,
+        }
+        if clean_extra:
+            tool_args["extra_recipients"] = clean_extra
+        if clean_cc:
+            tool_args["cc"] = clean_cc
+        res = _composio_execute_tool("GMAIL_SEND_EMAIL", cid, eid, tool_args)
+    else:
+        tool_args = {
+            "user_id": "me",
+            "to_email": clean_to,
+            "subject": clean_subject,
+            "body": clean_body,
+            "is_html": False,
+        }
+        if clean_cc or clean_extra:
+            tool_args["cc_emails"] = clean_extra + clean_cc
+        res = _composio_execute_tool("OUTLOOK_OUTLOOK_SEND_EMAIL", cid, eid, tool_args)
+
+    if not res.get("successful", True) or res.get("error"):
+        err_detail = str(res.get("error") or "Failed to send email via connected account.")
+        return 400, {"status": "error", "message": f"Email delivery failed: {err_detail}"}
+
+    return 200, {
+        "status": "success",
+        "message": f"Sent to {clean_to} from {sess['email_address']} ({prv}).",
+        "provider": prv,
+        "from_email": sess["email_address"],
+        "to_email": clean_to,
+        "sender_mode": "visitor_oauth",
+    }
+
+
+@router.post("/api/public/portfolio-email/batch-send")
+async def api_portfolio_email_batch_send(request: Request):
+    """
+    Public SYS-03 batch outreach dispatch endpoint allowing a Portfolio visitor
+    to send personalized emails to their imported contacts using their own
+    browser-cached Google Gmail or Microsoft Outlook Composio OAuth session.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"status": "error", "message": "Invalid JSON request body."}, status_code=400)
+
+    token = _extract_bearer_or_body_token(request, body)
+    to_email = str(body.get("to") or body.get("recipient_email") or body.get("email") or "").strip()
+    subject = str(body.get("subject") or "").strip()
+    body_text = str(body.get("body") or body.get("message") or "").strip()
+    client_ip = (
+        str(request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        or (request.client.host if request.client else "")
+    )
+    status_code, payload = await run_in_threadpool(
+        lambda: send_email_via_visitor_token_sync(
+            token=token,
+            to_email=to_email,
+            subject=subject,
+            body_text=body_text,
+            client_ip=client_ip,
+        )
+    )
+    if status_code != 200:
+        return JSONResponse(payload, status_code=status_code)
+    return payload
 
 
 @router.post("/api/public/portfolio-email/disconnect")

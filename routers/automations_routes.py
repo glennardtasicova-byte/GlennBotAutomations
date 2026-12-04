@@ -984,6 +984,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   rendered_subj = _replace_merge_tags(raw_subj_template) or str(wb.get("personalizedSubject") or "Custom Outreach Message").strip()
   batch_row_key = str(wb.get("batchRowKey") or wb.get("batch_row_key") or f"portfolio_row_{email_a or int(time.time())}").strip()
   email_acc_id = str(wb.get("emailAccountId") or wb.get("account_id") or "email_gmail_ca_58qp11H0JD4J").strip()
+  visitor_tok = str(wb.get("visitorSessionToken") or wb.get("visitor_session_token") or "").strip()
   return {
   "actionMode": action_mode,
   "composedMessageRaw": raw_template,
@@ -997,6 +998,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   "personalizedMessage": rendered_body,
   "batchRowKey": batch_row_key,
   "emailAccountId": email_acc_id,
+  "visitorSessionToken": visitor_tok,
   }
  # 0c. Native Python fast-path for Portfolio SYS-04 PayPal Paid Customer Logger (Paid Customer.xlsx)
  if (

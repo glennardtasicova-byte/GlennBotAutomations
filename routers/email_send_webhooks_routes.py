@@ -346,7 +346,6 @@ async def api_send_single_account_email(request: Request):
  return await run_in_threadpool(lambda: _send_single_account_email_sync(body))
 def _send_single_account_email_sync(body: Dict[str, Any]):
  _load_email_hub_state()
- account_id = str(body.get("account_id") or "").strip()
  raw_to = body.get("to") or body.get("recipient_email") or ""
  raw_cc = body.get("cc") or ""
  to_list = _parse_email_address_list(raw_to)
@@ -358,6 +357,21 @@ def _send_single_account_email_sync(body: Dict[str, Any]):
  raw_attachments = body.get("attachments") or []
  if not message_body and raw_attachments:
   message_body = "(Please see attached file)"
+ visitor_token = str(body.get("visitor_session_token") or body.get("visitorSessionToken") or "").strip()
+ if visitor_token:
+  from routers.portfolio_email_routes import send_email_via_visitor_token_sync
+  status_code, payload = send_email_via_visitor_token_sync(
+   token=visitor_token,
+   to_email=primary_recipient,
+   subject=subject,
+   body_text=message_body,
+   cc_list=cc_list,
+   extra_recipients=extra_recipients,
+  )
+  if status_code != 200:
+   return JSONResponse(payload, status_code=status_code)
+  return payload
+ account_id = str(body.get("account_id") or "").strip()
  if not EMAIL_HUB_STATE.get("accounts"):
   try:
    _discover_composio_email_accounts()
