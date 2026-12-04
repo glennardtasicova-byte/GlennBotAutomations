@@ -6200,12 +6200,10 @@ async def api_portfolio_readonly_spreadsheet_viewer(
  initial_data = await run_in_threadpool(lambda: _resolve_public_portfolio_spreadsheet_sync(slot=slot, refresh=False))
  norm_slot = _normalize_public_spreadsheet_slot(slot)
  raw_view = str(view or "").strip().lower()
- if raw_view == "grid":
-  initial_view = "grid"
- elif raw_view == "google":
+ if raw_view == "google":
   initial_view = "google"
  else:
-  initial_view = "grid" if norm_slot == "sys04" else "google"
+  initial_view = "grid"
  raw_theme = str(theme or "").strip().lower()
  initial_theme = "light" if raw_theme == "light" else ("dark" if raw_theme == "dark" else "auto")
  safe_initial_data = json.dumps(initial_data, ensure_ascii=False).replace("</", "<\\/")
@@ -6608,8 +6606,8 @@ async def api_portfolio_readonly_spreadsheet_viewer(
         </div>
 
         <div class="segmented" role="tablist" aria-label="View mode">
+          <button type="button" class="seg-btn active" id="viewGridBtn" onclick="switchViewMode('grid')">Live Sync Grid</button>
           <button type="button" class="seg-btn" id="viewGoogleBtn" onclick="switchViewMode('google')">Google Sheet</button>
-          <button type="button" class="seg-btn" id="viewGridBtn" onclick="switchViewMode('grid')">Live Sync Grid</button>
         </div>
 
         <button type="button" class="action-btn" id="refreshBtn" onclick="refreshSpreadsheet(true)" aria-label="Refresh spreadsheet">Refresh</button>
@@ -6624,7 +6622,7 @@ async def api_portfolio_readonly_spreadsheet_viewer(
     </div>
 
     <main class="stage">
-      <section class="google-wrap" id="googlePanel" aria-label="Google Sheets read-only preview">
+      <section class="google-wrap hidden" id="googlePanel" aria-label="Google Sheets read-only preview">
         <div class="google-frame-surface">
           <iframe
             id="googleSheetIframe"
@@ -6635,7 +6633,7 @@ async def api_portfolio_readonly_spreadsheet_viewer(
         </div>
       </section>
 
-      <section class="grid-wrap hidden" id="gridPanel" aria-label="Live synced read-only grid">
+      <section class="grid-wrap" id="gridPanel" aria-label="Live synced read-only grid">
         <div id="gridContainer"></div>
       </section>
     </main>
