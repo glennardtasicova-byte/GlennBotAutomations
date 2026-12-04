@@ -30,6 +30,7 @@ def bind_all_router_globals(app_instance: Any = None, templates_instance: Any = 
  calendar_sync_routes,
  calendar_booking_routes,
  ai_routes,
+ portfolio_email_routes,
  )
  router_modules = [
  health,
@@ -52,6 +53,7 @@ def bind_all_router_globals(app_instance: Any = None, templates_instance: Any = 
  calendar_sync_routes,
  calendar_booking_routes,
  ai_routes,
+ portfolio_email_routes,
  ]
  shared_symbols = {
  "io": io,

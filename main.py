@@ -221,6 +221,7 @@ from routers.spreadsheet_routes import router as spreadsheet_router
 from routers.calendar_sync_routes import router as calendar_sync_router
 from routers.calendar_booking_routes import router as calendar_booking_router
 from routers.ai_routes import router as ai_router
+from routers.portfolio_email_routes import router as portfolio_email_router
 # Re-export APScheduler target callables explicitly on module `main`
 __all__ = [
 "app",
@@ -357,6 +358,7 @@ app.include_router(spreadsheet_router)
 app.include_router(calendar_sync_router)
 app.include_router(calendar_booking_router)
 app.include_router(ai_router)
+app.include_router(portfolio_email_router)
 # Ensure APScheduler and continuous background poller start non-blockingly once server binds
 def _start_scheduler_and_recovery_bg():
  try:

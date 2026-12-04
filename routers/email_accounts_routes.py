@@ -810,7 +810,7 @@ def _discover_composio_email_accounts() -> list:
    continue
   provider = "gmail" if tk_slug == "gmail" else "microsoft"
   entity_id = str(item.get("user_id") or item.get("entity_id") or item.get("clientUniqueUserId") or "glennbot_email_user").strip()
-  if entity_id.startswith(("glennbot_admin_oauth_", "glennbot_gcontacts_")):
+  if entity_id.startswith(("glennbot_admin_oauth_", "glennbot_gcontacts_", "portfolio_visitor_email_")):
    continue
   # 1. Extract email directly from Composio item metadata (`item["data"]["displayName"]`) FIRST!
   meta_email, meta_display = _extract_email_from_composio_item(item)
