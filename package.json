@@ -1,0 +1,13 @@
+{
+  "name": "glennbot-automations",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "preinstall": "python3 main.py --bootstrap-pip",
+    "dev": "python3 main.py",
+    "start": "python3 main.py",
+    "build": "python3 -m py_compile main.py",
+    "lint": "python3 -m py_compile main.py"
+  }
+}

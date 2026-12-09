@@ -208,10 +208,9 @@ now_manila: datetime
  if cur_status == "processing_payload":
   now_epoch = time.time()
   last_hb = float(LAST_UPLOAD_HEARTBEAT_TS.get(rec_id_str) or 0.0)
-  has_active_session = (
-  rec_id_str in CHUNKED_SCHEDULE_SESSIONS
-  or ("ACTIVE_BACKGROUND_SCHEDULE_JOBS" in globals() and rec_id_str in ACTIVE_BACKGROUND_SCHEDULE_JOBS)
-  )
+  has_server_bg_job = ("ACTIVE_BACKGROUND_SCHEDULE_JOBS" in globals() and rec_id_str in ACTIVE_BACKGROUND_SCHEDULE_JOBS)
+  has_chunked_session = (rec_id_str in CHUNKED_SCHEDULE_SESSIONS)
+  has_active_session = has_server_bg_job or has_chunked_session
   created_dt = _coerce_db_datetime(r_dict.get("created_at"), manila_tz)
   age_seconds = 0.0
   if created_dt:
@@ -219,9 +218,20 @@ now_manila: datetime
     age_seconds = max(0.0, (now_manila - created_dt).total_seconds())
    except Exception:
     age_seconds = 0.0
-  is_orphaned_after_restart = (not has_active_session and last_hb == 0.0 and age_seconds > 600.0)
-  is_stalled_upload = (not has_active_session and last_hb > 0.0 and (now_epoch - last_hb) > 600.0)
-  if is_orphaned_after_restart or is_stalled_upload:
+  # Browser-driven chunked uploads send heartbeats every ~6s (90s client stall timeout).
+  # If the user closes the popup window mid-upload, CHUNKED_SCHEDULE_SESSIONS stays populated
+  # in memory while heartbeats stop; expire those cleanly after 180s so rows never stick forever.
+  is_stalled_browser_chunk = (
+   has_chunked_session
+   and not has_server_bg_job
+   and (
+    (last_hb > 0.0 and (now_epoch - last_hb) > 180.0)
+    or (last_hb == 0.0 and age_seconds > 180.0)
+   )
+  )
+  is_orphaned_after_restart = (not has_active_session and last_hb == 0.0 and age_seconds > 240.0)
+  is_stalled_upload = (not has_active_session and last_hb > 0.0 and (now_epoch - last_hb) > 240.0)
+  if is_stalled_browser_chunk or is_orphaned_after_restart or is_stalled_upload:
    # Verify live DB status is STILL 'processing_payload' so we NEVER overwrite a completed 'waiting'/'published' row!
    still_processing_payload = False
    try:
@@ -244,7 +254,14 @@ now_manila: datetime
    except Exception:
     pass
    if still_processing_payload:
-    fail_msg = "Upload interrupted (connection reset or server restarted during transfer). Please remove and re-upload."
+    LAST_UPLOAD_HEARTBEAT_TS.pop(rec_id_str, None)
+    with CHUNKED_SCHEDULE_LOCK:
+     CHUNKED_SCHEDULE_SESSIONS.pop(rec_id_str, None)
+    fail_msg = (
+     "Upload interrupted (window closed or connection dropped before reaching 100%). Please remove and re-upload."
+     if is_stalled_browser_chunk
+     else "Upload interrupted (connection reset or server restarted during transfer). Please remove and re-upload."
+    )
     update_post_status(rec_id_str, "failed", fail_msg)
     return {
     "status": "failed",

@@ -12,7 +12,8 @@ except Exception:
 # so container process supervisors that probe the port within 1.5s immediately detect the bound port.
 _EARLY_SERVER_SOCKET = None
 _EXTRA_SERVER_SOCKETS = []
-if __name__ == "__main__":
+_BOOTSTRAP_PIP_ONLY = ("--bootstrap-pip" in sys.argv)
+if __name__ == "__main__" and not _BOOTSTRAP_PIP_ONLY:
  try:
   from dotenv import load_dotenv as _early_load_dotenv
   _early_load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), override=True)
@@ -43,24 +44,44 @@ if __name__ == "__main__":
   _EARLY_SERVER_SOCKET = None
 try:
  import uvicorn
+ import fastapi
+ import cloudinary
+ import sqlalchemy
+ import apscheduler
+ import dotenv
+ import jinja2
+ import requests
+ import pytz
+ import openpyxl
+ import xlrd
 except ImportError:
  import glob
  import select
  import shutil
  import subprocess
+ import time as _boot_time
  import urllib.request
  _boot_installing = True
  def _early_http_health_responder():
   _socks = [s for s in ([_EARLY_SERVER_SOCKET] + _EXTRA_SERVER_SOCKETS) if s is not None]
   if not _socks:
    return
-  _resp = (
-  b"HTTP/1.1 200 OK\r\n"
-  b"Content-Type: text/html; charset=utf-8\r\n"
-  b"Content-Length: 49\r\n"
-  b"Connection: close\r\n\r\n"
-  b"<html><body>GlennBot starting up...</body></html>"
+  _body_bytes = (
+   b"<!doctype html><html><head><meta charset=\"utf-8\">"
+   b"<meta http-equiv=\"refresh\" content=\"3\">"
+   b"<title>GlennBot Starting...</title></head>"
+   b"<body style=\"margin:0;background:#0a0f1d;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;\">"
+   b"<div>GlennBot starting up...</div></body></html>"
   )
+  _headers = (
+   b"HTTP/1.1 200 OK\r\n"
+   b"Content-Type: text/html; charset=utf-8\r\n"
+   b"Cache-Control: no-store, no-cache, must-revalidate\r\n"
+   b"Content-Length: " + str(len(_body_bytes)).encode("ascii") + b"\r\n"
+   b"Connection: close\r\n\r\n"
+  )
+  _resp_get = _headers + _body_bytes
+  _resp_head = _headers
   while _boot_installing:
    try:
     r_ready, _, _ = select.select(_socks, [], [], 0.1)
@@ -70,17 +91,21 @@ except ImportError:
      try:
       conn, _ = r_sock.accept()
       conn.settimeout(0.2)
+      _req_head = b""
       try:
-       conn.recv(1024)
+       _req_head = conn.recv(1024)
       except Exception:
        pass
-      conn.sendall(_resp)
+      conn.sendall(_resp_head if _req_head.startswith(b"HEAD ") else _resp_get)
       conn.close()
      except Exception:
       pass
    except Exception:
     pass
- threading.Thread(target=_early_http_health_responder, daemon=True).start()
+ _boot_health_thread = None
+ if not _BOOTSTRAP_PIP_ONLY:
+  _boot_health_thread = threading.Thread(target=_early_http_health_responder, daemon=True)
+  _boot_health_thread.start()
  os.environ["PIP_BREAK_SYSTEM_PACKAGES"] = "1"
  os.environ["PIP_ROOT_USER_ACTION"] = "ignore"
  for _em_file in glob.glob("/usr/lib/python*/EXTERNALLY-MANAGED"):
@@ -95,13 +120,23 @@ except ImportError:
  except ImportError:
   _has_pip = False
  if not _has_pip or not shutil.which("pip3"):
-  urllib.request.urlretrieve("https://bootstrap.pypa.io/get-pip.py", "/tmp/get-pip.py")
-  subprocess.run(
-  [sys.executable, "/tmp/get-pip.py", "-q", "--no-cache-dir", "--root-user-action=ignore", "--break-system-packages"],
-  stdout=subprocess.DEVNULL,
-  stderr=subprocess.DEVNULL,
-  check=False
-  )
+  _get_pip_ok = False
+  for _attempt in range(3):
+   try:
+    with urllib.request.urlopen("https://bootstrap.pypa.io/get-pip.py", timeout=20) as _resp:
+     with open("/tmp/get-pip.py", "wb") as _gp_f:
+      _gp_f.write(_resp.read())
+    _get_pip_ok = True
+    break
+   except Exception:
+    _boot_time.sleep(2 * (_attempt + 1))
+  if _get_pip_ok:
+   subprocess.run(
+   [sys.executable, "/tmp/get-pip.py", "-q", "--no-cache-dir", "--root-user-action=ignore", "--break-system-packages"],
+   stdout=subprocess.DEVNULL,
+   stderr=subprocess.DEVNULL,
+   check=False
+   )
   for _pip_bin in ("/usr/bin/pip3", "/usr/bin/pip", "/usr/local/bin/pip3", "/usr/local/bin/pip"):
    try:
     with open(_pip_bin, "w", encoding="utf-8") as _pf:
@@ -133,7 +168,11 @@ except ImportError:
   check=False
   )
  _boot_installing = False
+ if _boot_health_thread is not None:
+  _boot_health_thread.join(timeout=0.5)
  import uvicorn
+if _BOOTSTRAP_PIP_ONLY:
+ sys.exit(0)
 import cloudinary
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, FileResponse, PlainTextResponse

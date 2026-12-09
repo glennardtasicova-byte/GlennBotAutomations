@@ -1193,6 +1193,24 @@
      : 'Processing Payload • Uploading media & queueing in background...'
    };
   }
+  // Global Active Local Upload Tracker + Close-Window Protection (always available on page load)
+  if (typeof window.__gbActiveLocalUploadsCount !== 'number') {
+   window.__gbActiveLocalUploadsCount = 0;
+  }
+  window.hasActiveLocalUploads = function() {
+   return Number(window.__gbActiveLocalUploadsCount || 0) > 0;
+  };
+  if (!window.__gbBeforeUnloadUploadGuardInstalled) {
+   window.__gbBeforeUnloadUploadGuardInstalled = true;
+   window.addEventListener('beforeunload', function(e) {
+    if (window.hasActiveLocalUploads && window.hasActiveLocalUploads()) {
+     const msg = 'Local media upload is still in progress. Closing this window now will interrupt your scheduled posts.';
+     e.preventDefault();
+     e.returnValue = msg;
+     return msg;
+    }
+   });
+  }
   async function submitPost() {
    captureCurrentDraftState();
    const checkedBoxes = Array.from(document.querySelectorAll('input[name="platform"]:checked'));
@@ -1351,249 +1369,162 @@
    // Expose helpers globally so the Files Vault modal can also use resilient JSON parsing & SHA-1
    window.glennbotSafeParseServerJson = safeParseServerJson;
    window.glennbotComputeBlobSha1Hex = computeBlobSha1Hex;
-   // Helper: Transmits a scheduled post using Direct Browser-to-Zernio Media Cloud or Google Drive Chunked Upload
-   async function transmitScheduledJobResilient(job) {
-    const isVideoPost = (job.postType === 'reels' || job.postType === 'video169') && job.videoFile;
-    if (!isVideoPost) {
-     try {
-      const response = await fetch('/api/schedule', { method: 'POST', body: job.formData });
-      const result = await safeParseServerJson(response, 'Schedule API');
-      if (!response.ok || result.status === 'error') {
-       throw new Error(result.message || `Server returned ${response.status}`);
-      }
-      optimisticProcessingPosts = optimisticProcessingPosts.filter(item => item.id !== job.tempId);
-      await fetchScheduledPosts();
-     } catch (err) {
-      console.error("Schedule Transmission Error:", err);
-      const optItem = optimisticProcessingPosts.find(item => item.id === job.tempId);
-      if (optItem) {
-       optItem.status = 'failed';
-       optItem.status_message = `Upload Failed: ${err.message || err}`;
-       renderCalendar();
-       renderQueue();
-      }
-      showToast(`⚠️ Failed to schedule ${job.platform.toUpperCase()}: ${err.message || err}`);
+   // Global Active Local Upload Tracker + Close-Window Protection (for both main app & Portfolio popout)
+   if (typeof window.__gbActiveLocalUploadsCount !== 'number') {
+    window.__gbActiveLocalUploadsCount = 0;
+   }
+   window.hasActiveLocalUploads = function() {
+    return Number(window.__gbActiveLocalUploadsCount || 0) > 0;
+   };
+   if (!window.__gbBeforeUnloadUploadGuardInstalled) {
+    window.__gbBeforeUnloadUploadGuardInstalled = true;
+    window.addEventListener('beforeunload', function(e) {
+     if (window.hasActiveLocalUploads && window.hasActiveLocalUploads()) {
+      const msg = 'Local media upload is still in progress. Closing this window now will interrupt your scheduled posts.';
+      e.preventDefault();
+      e.returnValue = msg;
+      return msg;
      }
+    });
+   }
+   let gbUploadBannerHideTimer = null;
+   function renderLocalUploadGuardBanner(bannerState) {
+    let el = document.getElementById('gb-local-upload-guard-banner');
+    if (!bannerState) {
+     if (el) el.remove();
      return;
     }
-    // Direct Browser-to-Zernio / Google Drive Chunked Upload Pipeline (15 MB parts)
-    const CHUNK_SIZE = 15 * 1024 * 1024; // 15 MB per part
-    const MULTIPART_THRESHOLD = 20 * 1024 * 1024; // Files > 20 MB always have >= 2 parts
+    if (gbUploadBannerHideTimer) {
+     clearTimeout(gbUploadBannerHideTimer);
+     gbUploadBannerHideTimer = null;
+    }
+    if (!el) {
+     el = document.createElement('div');
+     el.id = 'gb-local-upload-guard-banner';
+     el.className = 'fixed bottom-4 left-1/2 -translate-x-1/2 z-[9999] w-[min(560px,calc(100vw-24px))] rounded-2xl border bg-slate-950/95 backdrop-blur-md shadow-[0_12px_40px_rgba(0,0,0,0.65)] p-3.5 transition-all';
+     document.body.appendChild(el);
+    }
+    const isDone = !!bannerState.done;
+    const hasErr = !!bannerState.hasError;
+    const pct = Math.max(0, Math.min(100, Math.round(Number(bannerState.pct || 0))));
+    el.style.borderColor = isDone
+     ? (hasErr ? 'rgba(251, 146, 60, 0.7)' : 'rgba(16, 185, 129, 0.7)')
+     : 'rgba(0, 240, 255, 0.65)';
+    const chipsHtml = (bannerState.platforms || []).map(item => {
+     const st = item.status || 'uploading';
+     const badgeCls = st === 'done'
+      ? 'bg-emerald-950/90 border-emerald-500/60 text-emerald-300'
+      : (st === 'failed'
+       ? 'bg-rose-950/90 border-rose-500/60 text-rose-300'
+       : 'bg-slate-900 border-gb-cyan/50 text-gb-cyan');
+     const icon = st === 'done' ? '✓' : (st === 'failed' ? '✕' : '↻');
+     return `<span class="px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wide ${badgeCls}">${icon} ${escapeHTML(item.platform)}</span>`;
+    }).join('');
+    el.innerHTML = `
+     <div class="flex items-start justify-between gap-3">
+      <div class="min-w-0 flex-1">
+       <div class="flex items-center gap-2 text-xs font-extrabold ${isDone ? (hasErr ? 'text-amber-300' : 'text-emerald-300') : 'text-gb-cyan'}">
+        <i class="fas ${isDone ? (hasErr ? 'fa-exclamation-triangle' : 'fa-check-circle') : 'fa-cloud-upload-alt fa-pulse'}"></i>
+        <span class="truncate">${escapeHTML(bannerState.title || 'Uploading media...')}</span>
+       </div>
+       <p class="text-[11px] text-slate-300 mt-0.5">${escapeHTML(bannerState.subtitle || '')}</p>
+      </div>
+      ${isDone
+       ? `<button type="button" onclick="document.getElementById('gb-local-upload-guard-banner')?.remove()" class="text-slate-400 hover:text-white text-xs px-1.5 py-0.5 rounded-lg bg-slate-800/80">✕</button>`
+       : `<span class="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/50 text-amber-300 text-[10px] font-bold shrink-0">Do Not Close Window</span>`}
+     </div>
+     <div class="mt-2.5 w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+      <div class="h-full rounded-full transition-all duration-200 ${isDone ? (hasErr ? 'bg-amber-400' : 'bg-emerald-400') : 'bg-gradient-to-r from-gb-cyan to-blue-500'}" style="width:${pct}%"></div>
+     </div>
+     <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-1.5">${chipsHtml}</div>
+      <span class="text-[11px] font-mono font-bold text-slate-200">${pct}%</span>
+     </div>
+    `;
+    if (isDone) {
+     gbUploadBannerHideTimer = setTimeout(() => {
+      const curr = document.getElementById('gb-local-upload-guard-banner');
+      if (curr) curr.remove();
+     }, 9000);
+    }
+   }
+   // Helper: Transmits a non-video scheduled post (Text, Image, or Files Vault video)
+   async function transmitNonVideoScheduledJob(job, platformTracker, onBannerUpdate) {
+    try {
+     const response = await fetch('/api/schedule', { method: 'POST', body: job.formData });
+     const result = await safeParseServerJson(response, 'Schedule API');
+     if (!response.ok || result.status === 'error') {
+      throw new Error(result.message || `Server returned ${response.status}`);
+     }
+     optimisticProcessingPosts = optimisticProcessingPosts.filter(item => item.id !== job.tempId);
+     if (platformTracker) platformTracker.status = 'done';
+     if (onBannerUpdate) onBannerUpdate();
+     await fetchScheduledPosts();
+    } catch (err) {
+     console.error("Schedule Transmission Error:", err);
+     const optItem = optimisticProcessingPosts.find(item => item.id === job.tempId);
+     if (optItem) {
+      optItem.status = 'failed';
+      optItem.status_message = `Upload Failed: ${err.message || err}`;
+      renderCalendar();
+      renderQueue();
+     }
+     if (platformTracker) platformTracker.status = 'failed';
+     if (onBannerUpdate) onBannerUpdate();
+     showToast(`⚠️ Failed to schedule ${job.platform.toUpperCase()}: ${err.message || err}`);
+    }
+   }
+   // Helper: Initializes a single video job row in PostgreSQL + gets Zernio presigned upload target
+   async function initChunkedVideoJob(job, chunkSize, multipartThreshold) {
     const file = job.videoFile;
     const totalSize = file.size || 0;
-    const totalParts = totalSize > MULTIPART_THRESHOLD ? Math.ceil(totalSize / CHUNK_SIZE) : 1;
-    let dbRecordId = '';
+    const totalParts = totalSize > multipartThreshold ? Math.ceil(totalSize / chunkSize) : 1;
+    const initForm = new FormData();
+    initForm.append('platform', job.platform);
+    initForm.append('post_type', job.postType);
+    if (job.pageId) initForm.append('pageId', job.pageId);
+    initForm.append('accountName', job.accountName || job.platform);
+    initForm.append('timezone', job.timezone || 'Asia/Manila');
+    initForm.append('date', job.dateVal || '');
+    initForm.append('time', job.timeVal || '');
+    initForm.append('title', job.title || '');
+    initForm.append('caption', job.caption || '');
+    initForm.append('media_filename', file.name || 'video.mp4');
+    initForm.append('media_total_size', String(totalSize));
+    initForm.append('total_parts', String(totalParts));
+    if (job.thumbFile) {
+     initForm.append('thumbnail', job.thumbFile);
+    } else if (job.vaultThumbFileId) {
+     initForm.append('vault_thumb_file_id', job.vaultThumbFileId);
+    }
+    const initRes = await fetch('/api/schedule/chunked/init', { method: 'POST', body: initForm });
+    const initData = await safeParseServerJson(initRes, 'Upload Init');
+    if (!initRes.ok || initData.status !== 'success' || !initData.id) {
+     throw new Error(initData.message || `Failed to initialize upload (${initRes.status})`);
+    }
+    optimisticProcessingPosts = optimisticProcessingPosts.filter(item => item.id !== job.tempId);
+    return {
+     job,
+     file,
+     totalSize,
+     totalParts,
+     dbRecordId: initData.id,
+     zernioUploadUrl: initData.zernio_upload_url || '',
+     zernioPublicUrl: initData.zernio_public_url || '',
+     mediaContentType: initData.content_type || 'video/mp4'
+    };
+   }
+   // Helper: Finalizes an initialized video job once its cloud media URL (or chunked parts) is ready
+   async function finalizeChunkedVideoJob(entry, sharedZernioPublicUrl, collectedPartSha1s, platformTracker, onBannerUpdate) {
+    const { job, dbRecordId } = entry;
     try {
-     const initForm = new FormData();
-     initForm.append('platform', job.platform);
-     initForm.append('post_type', job.postType);
-     if (job.pageId) initForm.append('pageId', job.pageId);
-     initForm.append('accountName', job.accountName || job.platform);
-     initForm.append('timezone', job.timezone || 'Asia/Manila');
-     initForm.append('date', job.dateVal || '');
-     initForm.append('time', job.timeVal || '');
-     initForm.append('title', job.title || '');
-     initForm.append('caption', job.caption || '');
-     initForm.append('media_filename', file.name || 'video.mp4');
-     initForm.append('media_total_size', String(totalSize));
-     initForm.append('total_parts', String(totalParts));
-     if (job.thumbFile) {
-      initForm.append('thumbnail', job.thumbFile);
-     } else if (job.vaultThumbFileId) {
-      initForm.append('vault_thumb_file_id', job.vaultThumbFileId);
-     }
-     const initRes = await fetch('/api/schedule/chunked/init', { method: 'POST', body: initForm });
-     const initData = await safeParseServerJson(initRes, 'Upload Init');
-     if (!initRes.ok || initData.status !== 'success' || !initData.id) {
-      throw new Error(initData.message || `Failed to initialize upload (${initRes.status})`);
-     }
-     dbRecordId = initData.id;
-     let zernioUploadUrl = initData.zernio_upload_url || '';
-     let zernioPublicUrl = initData.zernio_public_url || '';
-     let mediaContentType = initData.content_type || 'video/mp4';
-     let uploadedDirectlyToZernio = false;
-     let cancelledDuringDirectZernio = false;
-     const collectedPartSha1s = [];
-     // Remove temporary local item ONLY AFTER real database row is saved, so it NEVER vanishes!
-     optimisticProcessingPosts = optimisticProcessingPosts.filter(item => item.id !== job.tempId);
-     await fetchScheduledPosts();
-     // TIER 1 (FASTEST & ZERO RENDER TRAFFIC): Direct Browser-to-Zernio Media Cloud PUT (supports up to 5GB / 4GB FB)
-     // Retries up to 3 times with a fresh presigned URL so a 1.4GB video never gets stuck at 11% or falls back to Render!
-     if (zernioUploadUrl && zernioPublicUrl) {
-      for (let zAttempt = 1; zAttempt <= 3; zAttempt++) {
-       try {
-        if (zAttempt > 1) {
-         const pForm = new FormData();
-         pForm.append('record_id', dbRecordId);
-         pForm.append('platform', job.platform || '');
-         pForm.append('pageId', job.pageId || '');
-         pForm.append('media_filename', file.name || 'video.mp4');
-         pForm.append('media_total_size', String(totalSize));
-         pForm.append('content_type', mediaContentType);
-         const pRes = await fetch('/api/schedule/chunked/zernio-presign', { method: 'POST', body: pForm });
-         const pData = await safeParseServerJson(pRes, 'Refresh Zernio Presign');
-         if (pRes.ok && pData.zernio_upload_url && pData.zernio_public_url) {
-          zernioUploadUrl = pData.zernio_upload_url;
-          zernioPublicUrl = pData.zernio_public_url;
-          if (pData.content_type) mediaContentType = pData.content_type;
-         }
-        }
-        await new Promise((resolveZernio, rejectZernio) => {
-         const xhr = new XMLHttpRequest();
-         xhr.open('PUT', zernioUploadUrl, true);
-         xhr.setRequestHeader('Content-Type', mediaContentType);
-         let lastReportedPct = 0;
-         let lastReportTs = 0;
-         let pingInFlight = false;
-         let stallTimer = null;
-         const resetStallTimer = () => {
-          if (stallTimer) clearTimeout(stallTimer);
-          stallTimer = setTimeout(() => {
-           try { xhr.abort(); } catch (_) {}
-           rejectZernio(new Error('Direct Cloud PUT stalled for 90s'));
-          }, 90000);
-         };
-         resetStallTimer();
-         xhr.upload.onprogress = (evt) => {
-          resetStallTimer();
-          if (!evt.lengthComputable || evt.total <= 0) return;
-          const pct = Math.min(99, Math.max(1, Math.round((evt.loaded / evt.total) * 100)));
-          const nowTs = Date.now();
-          const gbLabel = totalSize >= 1073741824
-           ? `${(totalSize / 1073741824).toFixed(2)} GB`
-           : `${(totalSize / 1048576).toFixed(1)} MB`;
-          const retryTag = zAttempt > 1 ? ` • Retry ${zAttempt}/3` : '';
-          const liveMsg = `Processing Payload • Direct-Uploading ${gbLabel} to External API Media Cloud (${pct}%${retryTag})...`;
-          window.activeBrowserUploadProgress[dbRecordId] = {
-           pct,
-           status_message: liveMsg,
-           ts: nowTs
-          };
-          const tracked = scheduledPostsList.find(p => p.id === dbRecordId);
-          if (tracked) {
-           tracked.status_message = liveMsg;
-           renderQueue();
-          }
-          // Throttle backend heartbeat pings to every 5% or 6 seconds so Render.com stays completely idle
-          if (!pingInFlight && (pct - lastReportedPct >= 5 || nowTs - lastReportTs >= 6000)) {
-           lastReportedPct = pct;
-           lastReportTs = nowTs;
-           pingInFlight = true;
-           const confForm = new FormData();
-           confForm.append('record_id', dbRecordId);
-           confForm.append('part_number', String(pct));
-           confForm.append('total_parts', '100');
-           confForm.append('media_total_size', String(totalSize));
-           confForm.append('storage_target', 'zernio');
-           fetch('/api/schedule/chunked/part-confirm', { method: 'POST', body: confForm })
-            .then(r => safeParseServerJson(r, 'Zernio Progress'))
-            .then(d => {
-             if (d && d.status === 'cancelled') {
-              cancelledDuringDirectZernio = true;
-              try { xhr.abort(); } catch (_) {}
-             }
-            })
-            .catch(() => {})
-            .finally(() => { pingInFlight = false; });
-          }
-         };
-         xhr.onload = () => {
-          if (stallTimer) clearTimeout(stallTimer);
-          if (xhr.status >= 200 && xhr.status < 300) {
-           uploadedDirectlyToZernio = true;
-           resolveZernio(true);
-          } else {
-           rejectZernio(new Error(`Direct Cloud PUT HTTP ${xhr.status}`));
-          }
-         };
-         xhr.onerror = () => {
-          if (stallTimer) clearTimeout(stallTimer);
-          rejectZernio(new Error('Direct Cloud PUT network interruption'));
-         };
-         xhr.onabort = () => {
-          if (stallTimer) clearTimeout(stallTimer);
-          if (cancelledDuringDirectZernio) {
-           resolveZernio(false);
-          } else {
-           rejectZernio(new Error('Direct Cloud PUT aborted'));
-          }
-         };
-         xhr.send(file);
-        });
-        if (uploadedDirectlyToZernio || cancelledDuringDirectZernio) {
-         break;
-        }
-       } catch (zernioDirectErr) {
-        console.warn(`Direct Browser-to-Zernio PUT attempt ${zAttempt}/3 warning:`, zernioDirectErr);
-        uploadedDirectlyToZernio = false;
-        if (cancelledDuringDirectZernio) break;
-        if (zAttempt < 3) {
-         await new Promise(r => setTimeout(r, 2500 * zAttempt));
-        } else if (totalSize > 100 * 1024 * 1024) {
-         // Never route >100MB (e.g. 1.4GB) video bytes through Render.com's 512MB instance!
-         throw new Error(`Direct upload of ${(totalSize / 1073741824).toFixed(2)} GB video to External API Media Cloud was interrupted after 3 attempts (${zernioDirectErr.message || zernioDirectErr}). Please check your internet connection and try again.`);
-        }
-       }
-      }
-     }
-     if (cancelledDuringDirectZernio) {
-      delete window.activeBrowserUploadProgress[dbRecordId];
-      await fetchScheduledPosts();
-      return;
-     }
-     if (!uploadedDirectlyToZernio) {
-      for (let partNum = 1; partNum <= totalParts; partNum++) {
-       const startByte = (partNum - 1) * CHUNK_SIZE;
-       const endByte = partNum === totalParts ? totalSize : Math.min(totalSize, startByte + CHUNK_SIZE);
-       const chunkBlob = file.slice(startByte, endByte);
-       let partSuccess = false;
-       let lastPartErr = '';
-       // AUTOMATIC FALLBACK (Only for videos <= 100 MB): 15 MB Chunk Stream Pipe via Python to Google Drive / Zernio
-       if (!partSuccess) {
-        for (let attempt = 1; attempt <= 3; attempt++) {
-         try {
-          const partForm = new FormData();
-          partForm.append('record_id', dbRecordId);
-          partForm.append('part_number', String(partNum));
-          partForm.append('total_parts', String(totalParts));
-          partForm.append('chunk', chunkBlob, file.name || `part_${partNum}.bin`);
-          const partRes = await fetch('/api/schedule/chunked/part', { method: 'POST', body: partForm });
-          const partData = await safeParseServerJson(partRes, `Upload Part ${partNum}`);
-          if (partData && partData.status === 'cancelled') {
-           delete window.activeBrowserUploadProgress[dbRecordId];
-           await fetchScheduledPosts();
-           return;
-          }
-          if (partRes.ok && partData.status === 'success') {
-           partSuccess = true;
-           const tracked = scheduledPostsList.find(p => p.id === dbRecordId);
-           if (tracked && partData.status_message) {
-            tracked.status_message = partData.status_message;
-            renderQueue();
-           }
-           break;
-          }
-          lastPartErr = partData.message || `HTTP ${partRes.status}`;
-         } catch (chunkErr) {
-          lastPartErr = chunkErr.message || String(chunkErr);
-         }
-         if (attempt < 3) {
-          await new Promise(r => setTimeout(r, 2000 * attempt));
-         }
-        }
-       }
-       if (!partSuccess) {
-        throw new Error(`Part ${partNum}/${totalParts} failed after retries: ${lastPartErr}`);
-       }
-      }
-     }
      delete window.activeBrowserUploadProgress[dbRecordId];
      const compForm = new FormData();
      compForm.append('record_id', dbRecordId);
-     if (uploadedDirectlyToZernio && zernioPublicUrl) {
-      compForm.append('zernio_public_url', zernioPublicUrl);
+     if (sharedZernioPublicUrl) {
+      compForm.append('zernio_public_url', sharedZernioPublicUrl);
      }
-     if (collectedPartSha1s.length > 0) {
+     if (Array.isArray(collectedPartSha1s) && collectedPartSha1s.length > 0) {
       compForm.append('part_sha1_json', JSON.stringify(collectedPartSha1s));
      }
      const compRes = await fetch('/api/schedule/chunked/complete', { method: 'POST', body: compForm });
@@ -1601,28 +1532,336 @@
      if (!compRes.ok || (compData.status !== 'success' && compData.status !== 'cancelled')) {
       throw new Error(compData.message || `Failed to finalize upload (${compRes.status})`);
      }
-     await fetchScheduledPosts();
+     if (platformTracker) platformTracker.status = 'done';
+     if (onBannerUpdate) onBannerUpdate();
     } catch (err) {
-     console.error("Direct Video Upload Error:", err);
-     if (dbRecordId) {
-      delete window.activeBrowserUploadProgress[dbRecordId];
-      try {
-       const failForm = new FormData();
-       failForm.append('record_id', dbRecordId);
-       failForm.append('error_message', err.message || String(err));
-       await fetch('/api/schedule/chunked/fail', { method: 'POST', body: failForm });
-      } catch (_) {}
-      await fetchScheduledPosts();
-     } else {
-      const optItem = optimisticProcessingPosts.find(item => item.id === job.tempId);
-      if (optItem) {
-       optItem.status = 'failed';
-       optItem.status_message = `Upload Failed: ${err.message || err}`;
-       renderCalendar();
-       renderQueue();
+     console.error(`Finalize Video Error (${job.platform}):`, err);
+     delete window.activeBrowserUploadProgress[dbRecordId];
+     try {
+      const failForm = new FormData();
+      failForm.append('record_id', dbRecordId);
+      failForm.append('error_message', err.message || String(err));
+      await fetch('/api/schedule/chunked/fail', { method: 'POST', body: failForm });
+     } catch (_) {}
+     if (platformTracker) platformTracker.status = 'failed';
+     if (onBannerUpdate) onBannerUpdate();
+     showToast(`⚠️ Video Finalize Error (${job.platform.toUpperCase()}): ${err.message || err}`);
+    }
+   }
+   // Helper: Fallback chunked server pipe for <=100MB videos when direct browser PUT is blocked
+   async function uploadChunkedFallbackForEntry(entry, chunkSize, platformTracker, onBannerUpdate) {
+    const { job, file, totalSize, totalParts, dbRecordId } = entry;
+    try {
+     for (let partNum = 1; partNum <= totalParts; partNum++) {
+      const startByte = (partNum - 1) * chunkSize;
+      const endByte = partNum === totalParts ? totalSize : Math.min(totalSize, startByte + chunkSize);
+      const chunkBlob = file.slice(startByte, endByte);
+      let partSuccess = false;
+      let lastPartErr = '';
+      for (let attempt = 1; attempt <= 3; attempt++) {
+       try {
+        const partForm = new FormData();
+        partForm.append('record_id', dbRecordId);
+        partForm.append('part_number', String(partNum));
+        partForm.append('total_parts', String(totalParts));
+        partForm.append('chunk', chunkBlob, file.name || `part_${partNum}.bin`);
+        const partRes = await fetch('/api/schedule/chunked/part', { method: 'POST', body: partForm });
+        const partData = await safeParseServerJson(partRes, `Upload Part ${partNum}`);
+        if (partData && partData.status === 'cancelled') {
+         delete window.activeBrowserUploadProgress[dbRecordId];
+         if (platformTracker) platformTracker.status = 'done';
+         if (onBannerUpdate) onBannerUpdate();
+         return;
+        }
+        if (partRes.ok && partData.status === 'success') {
+         partSuccess = true;
+         const tracked = scheduledPostsList.find(p => p.id === dbRecordId);
+         if (tracked && partData.status_message) {
+          tracked.status_message = partData.status_message;
+          renderQueue();
+         }
+         break;
+        }
+        lastPartErr = partData.message || `HTTP ${partRes.status}`;
+       } catch (chunkErr) {
+        lastPartErr = chunkErr.message || String(chunkErr);
+       }
+       if (attempt < 3) {
+        await new Promise(r => setTimeout(r, 2000 * attempt));
+       }
+      }
+      if (!partSuccess) {
+       throw new Error(`Part ${partNum}/${totalParts} failed after retries: ${lastPartErr}`);
       }
      }
+     await finalizeChunkedVideoJob(entry, '', [], platformTracker, onBannerUpdate);
+    } catch (err) {
+     console.error(`Fallback Chunked Video Upload Error (${job.platform}):`, err);
+     delete window.activeBrowserUploadProgress[dbRecordId];
+     try {
+      const failForm = new FormData();
+      failForm.append('record_id', dbRecordId);
+      failForm.append('error_message', err.message || String(err));
+      await fetch('/api/schedule/chunked/fail', { method: 'POST', body: failForm });
+     } catch (_) {}
+     if (platformTracker) platformTracker.status = 'failed';
+     if (onBannerUpdate) onBannerUpdate();
      showToast(`⚠️ Video Upload Error (${job.platform.toUpperCase()}): ${err.message || err}`);
+    }
+   }
+   // Helper: Uploads an entire batch cleanly — pre-inits all selected platforms immediately,
+   // deduplicates identical local video files (1 cloud upload shared across FB/IG/TikTok/YouTube),
+   // displays a live progress banner, and prevents accidental mid-upload window closure.
+   async function transmitBatchJobsResilient(batchJobs) {
+    const CHUNK_SIZE = 15 * 1024 * 1024;
+    const MULTIPART_THRESHOLD = 20 * 1024 * 1024;
+    const videoJobs = batchJobs.filter(j => (j.postType === 'reels' || j.postType === 'video169') && j.videoFile);
+    const nonVideoJobs = batchJobs.filter(j => !((j.postType === 'reels' || j.postType === 'video169') && j.videoFile));
+    const hasLocalMediaUpload = videoJobs.length > 0 || nonVideoJobs.some(j => (j.thumbFile || (j.formData && j.formData.has('media_files'))));
+    const trackerByTempId = {};
+    const platformTrackers = batchJobs.map(j => {
+     const t = { tempId: j.tempId, platform: j.platform, status: 'uploading', pct: 0 };
+     trackerByTempId[j.tempId] = t;
+     return t;
+    });
+    const updateBanner = (customTitle, customSubtitle, forceDone = false) => {
+     if (!hasLocalMediaUpload && videoJobs.length === 0) return;
+     const total = Math.max(1, platformTrackers.length);
+     const avgPct = forceDone
+      ? 100
+      : Math.round(platformTrackers.reduce((sum, item) => sum + (item.status === 'done' || item.status === 'failed' ? 100 : (item.pct || 0)), 0) / total);
+     const failedCount = platformTrackers.filter(p => p.status === 'failed').length;
+     const doneCount = platformTrackers.filter(p => p.status === 'done').length;
+     renderLocalUploadGuardBanner({
+      title: customTitle || (forceDone
+       ? (failedCount > 0
+        ? `Finished with ${doneCount}/${total} scheduled (${failedCount} failed)`
+        : `All ${doneCount} platform(s) scheduled successfully!`)
+       : `Uploading media for ${total} platform(s)...`),
+      subtitle: customSubtitle || (forceDone
+       ? 'You can now safely view Queue/Calendar or close this window.'
+       : 'Keep this window open until upload reaches 100%.'),
+      pct: avgPct,
+      platforms: platformTrackers,
+      done: forceDone,
+      hasError: failedCount > 0
+     });
+    };
+    window.__gbActiveLocalUploadsCount = Number(window.__gbActiveLocalUploadsCount || 0) + 1;
+    updateBanner(`Initializing ${batchJobs.length} platform(s)...`, 'Creating Queue & Calendar slots for all selected platforms...');
+    try {
+     const nonVideoPromise = Promise.all(
+      nonVideoJobs.map(j => transmitNonVideoScheduledJob(j, trackerByTempId[j.tempId], () => updateBanner()))
+     );
+     // Step 1: Eagerly initialize ALL video platforms in parallel so FB, IG, TikTok & YouTube appear in Queue immediately!
+     const initializedEntries = [];
+     if (videoJobs.length > 0) {
+      const initResults = await Promise.allSettled(
+       videoJobs.map(j => initChunkedVideoJob(j, CHUNK_SIZE, MULTIPART_THRESHOLD))
+      );
+      initResults.forEach((res, idx) => {
+       const j = videoJobs[idx];
+       const tr = trackerByTempId[j.tempId];
+       if (res.status === 'fulfilled' && res.value) {
+        if (tr) tr.pct = 5;
+        initializedEntries.push(res.value);
+       } else {
+        const err = res.reason || new Error('Upload initialization failed');
+        console.error(`Init Video Error (${j.platform}):`, err);
+        const optItem = optimisticProcessingPosts.find(item => item.id === j.tempId);
+        if (optItem) {
+         optItem.status = 'failed';
+         optItem.status_message = `Upload Failed: ${err.message || err}`;
+        }
+        if (tr) tr.status = 'failed';
+        showToast(`⚠️ Failed to initialize ${j.platform.toUpperCase()}: ${err.message || err}`);
+       }
+      });
+      await fetchScheduledPosts();
+      renderCalendar();
+      renderQueue();
+      updateBanner();
+     }
+     // Step 2: Deduplicate identical local video files (e.g. "Use Same Media to All Platforms")
+     // so the video bytes upload ONCE to Zernio Cloud and all sibling platforms finalize in parallel!
+     const groupsByFileKey = new Map();
+     for (const entry of initializedEntries) {
+      const f = entry.file;
+      const key = `${f.name || 'video.mp4'}::${f.size || 0}::${f.lastModified || 0}`;
+      if (!groupsByFileKey.has(key)) groupsByFileKey.set(key, []);
+      groupsByFileKey.get(key).push(entry);
+     }
+     for (const [, groupEntries] of groupsByFileKey.entries()) {
+      const primary = groupEntries[0];
+      const file = primary.file;
+      const totalSize = primary.totalSize;
+      let zernioUploadUrl = primary.zernioUploadUrl;
+      let zernioPublicUrl = primary.zernioPublicUrl;
+      let mediaContentType = primary.mediaContentType;
+      let uploadedDirectlyToZernio = false;
+      let cancelledDuringDirectZernio = false;
+      const platformLabels = groupEntries.map(e => e.job.platform.toUpperCase()).join(', ');
+      const gbLabel = totalSize >= 1073741824
+       ? `${(totalSize / 1073741824).toFixed(2)} GB`
+       : `${(totalSize / 1048576).toFixed(1)} MB`;
+      if (zernioUploadUrl && zernioPublicUrl) {
+       for (let zAttempt = 1; zAttempt <= 3; zAttempt++) {
+        try {
+         if (zAttempt > 1) {
+          const pForm = new FormData();
+          pForm.append('record_id', primary.dbRecordId);
+          pForm.append('platform', primary.job.platform || '');
+          pForm.append('pageId', primary.job.pageId || '');
+          pForm.append('media_filename', file.name || 'video.mp4');
+          pForm.append('media_total_size', String(totalSize));
+          pForm.append('content_type', mediaContentType);
+          const pRes = await fetch('/api/schedule/chunked/zernio-presign', { method: 'POST', body: pForm });
+          const pData = await safeParseServerJson(pRes, 'Refresh Zernio Presign');
+          if (pRes.ok && pData.zernio_upload_url && pData.zernio_public_url) {
+           zernioUploadUrl = pData.zernio_upload_url;
+           zernioPublicUrl = pData.zernio_public_url;
+           if (pData.content_type) mediaContentType = pData.content_type;
+          }
+         }
+         await new Promise((resolveZernio, rejectZernio) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('PUT', zernioUploadUrl, true);
+          xhr.setRequestHeader('Content-Type', mediaContentType);
+          let lastReportedPct = 0;
+          let lastReportTs = 0;
+          let pingInFlight = false;
+          let stallTimer = null;
+          const resetStallTimer = () => {
+           if (stallTimer) clearTimeout(stallTimer);
+           stallTimer = setTimeout(() => {
+            try { xhr.abort(); } catch (_) {}
+            rejectZernio(new Error('Direct Cloud PUT stalled for 90s'));
+           }, 90000);
+          };
+          resetStallTimer();
+          xhr.upload.onprogress = (evt) => {
+           resetStallTimer();
+           if (!evt.lengthComputable || evt.total <= 0) return;
+           const pct = Math.min(95, Math.max(5, Math.round((evt.loaded / evt.total) * 95)));
+           const nowTs = Date.now();
+           const retryTag = zAttempt > 1 ? ` • Retry ${zAttempt}/3` : '';
+           const liveMsg = `Processing Payload • Direct-Uploading ${gbLabel} to External API Media Cloud (${pct}%${retryTag})...`;
+           for (const entry of groupEntries) {
+            const tr = trackerByTempId[entry.job.tempId];
+            if (tr) tr.pct = pct;
+            window.activeBrowserUploadProgress[entry.dbRecordId] = {
+             pct,
+             status_message: liveMsg,
+             ts: nowTs
+            };
+            const tracked = scheduledPostsList.find(p => p.id === entry.dbRecordId);
+            if (tracked) tracked.status_message = liveMsg;
+           }
+           renderQueue();
+           updateBanner(
+            `Uploading ${gbLabel} (${pct}%) → ${platformLabels}`,
+            groupEntries.length > 1
+             ? `Single shared cloud upload for ${groupEntries.length} platforms — keep window open until 100%.`
+             : 'Keep this window open until upload reaches 100%.'
+           );
+           if (!pingInFlight && (pct - lastReportedPct >= 5 || nowTs - lastReportTs >= 6000)) {
+            lastReportedPct = pct;
+            lastReportTs = nowTs;
+            pingInFlight = true;
+            Promise.all(groupEntries.map(entry => {
+             const confForm = new FormData();
+             confForm.append('record_id', entry.dbRecordId);
+             confForm.append('part_number', String(pct));
+             confForm.append('total_parts', '100');
+             confForm.append('media_total_size', String(totalSize));
+             confForm.append('storage_target', 'zernio');
+             return fetch('/api/schedule/chunked/part-confirm', { method: 'POST', body: confForm })
+              .then(r => safeParseServerJson(r, 'Zernio Progress'))
+              .catch(() => null);
+            })).then(results => {
+             const allCancelled = results.length > 0 && results.every(d => d && d.status === 'cancelled');
+             if (allCancelled) {
+              cancelledDuringDirectZernio = true;
+              try { xhr.abort(); } catch (_) {}
+             }
+            }).finally(() => { pingInFlight = false; });
+           }
+          };
+          xhr.onload = () => {
+           if (stallTimer) clearTimeout(stallTimer);
+           if (xhr.status >= 200 && xhr.status < 300) {
+            uploadedDirectlyToZernio = true;
+            resolveZernio(true);
+           } else {
+            rejectZernio(new Error(`Direct Cloud PUT HTTP ${xhr.status}`));
+           }
+          };
+          xhr.onerror = () => {
+           if (stallTimer) clearTimeout(stallTimer);
+           rejectZernio(new Error('Direct Cloud PUT network interruption'));
+          };
+          xhr.onabort = () => {
+           if (stallTimer) clearTimeout(stallTimer);
+           if (cancelledDuringDirectZernio) {
+            resolveZernio(false);
+           } else {
+            rejectZernio(new Error('Direct Cloud PUT aborted'));
+           }
+          };
+          xhr.send(file);
+         });
+         if (uploadedDirectlyToZernio || cancelledDuringDirectZernio) {
+          break;
+         }
+        } catch (zernioDirectErr) {
+         console.warn(`Direct Browser-to-Zernio PUT attempt ${zAttempt}/3 warning:`, zernioDirectErr);
+         uploadedDirectlyToZernio = false;
+         if (cancelledDuringDirectZernio) break;
+         if (zAttempt < 3) {
+          await new Promise(r => setTimeout(r, 2500 * zAttempt));
+         } else if (totalSize > 100 * 1024 * 1024) {
+          const bigErr = `Direct upload of ${(totalSize / 1073741824).toFixed(2)} GB video to External API Media Cloud was interrupted after 3 attempts (${zernioDirectErr.message || zernioDirectErr}).`;
+          for (const entry of groupEntries) {
+           delete window.activeBrowserUploadProgress[entry.dbRecordId];
+           const tr = trackerByTempId[entry.job.tempId];
+           if (tr) tr.status = 'failed';
+           try {
+            const failForm = new FormData();
+            failForm.append('record_id', entry.dbRecordId);
+            failForm.append('error_message', bigErr);
+            await fetch('/api/schedule/chunked/fail', { method: 'POST', body: failForm });
+           } catch (_) {}
+          }
+          showToast(`⚠️ ${bigErr}`);
+          cancelledDuringDirectZernio = true;
+         }
+        }
+       }
+      }
+      if (cancelledDuringDirectZernio) {
+       for (const entry of groupEntries) {
+        delete window.activeBrowserUploadProgress[entry.dbRecordId];
+       }
+       await fetchScheduledPosts();
+       continue;
+      }
+      if (uploadedDirectlyToZernio && zernioPublicUrl) {
+       updateBanner(`Finalizing ${groupEntries.length} platform(s)...`, `Registering scheduled posts & thumbnails for ${platformLabels}...`);
+       await Promise.all(
+        groupEntries.map(entry => finalizeChunkedVideoJob(entry, zernioPublicUrl, [], trackerByTempId[entry.job.tempId], () => updateBanner()))
+       );
+      } else {
+       for (const entry of groupEntries) {
+        await uploadChunkedFallbackForEntry(entry, CHUNK_SIZE, trackerByTempId[entry.job.tempId], () => updateBanner());
+       }
+      }
+      await fetchScheduledPosts();
+     }
+     await nonVideoPromise;
+     await fetchScheduledPosts();
+     updateBanner(null, null, true);
+    } finally {
+     window.__gbActiveLocalUploadsCount = Math.max(0, Number(window.__gbActiveLocalUploadsCount || 1) - 1);
     }
    }
    // NON-BLOCKING INSTANT BACKGROUND QUEUE MODE (Default ON in Settings)
@@ -1636,12 +1875,10 @@
     if (userSettings.autoClearAfterLaunch) {
      clearCurrentBatchInputsAfterLaunch(batchJobs.map(j => j.platform));
     }
-    showToast(`🚀 ${batchJobs.length} post(s) sent to Queue & Calendar ("Processing Payload")! Direct-Uploading to External API Media Cloud.`);
-    // Transmit each payload in the background without locking the Create Post button
+    showToast(`🚀 ${batchJobs.length} post(s) queued! Keep this window open until local upload finishes.`);
+    // Transmit batch with eager multi-platform init + deduplicated shared video upload
     (async () => {
-     for (const job of batchJobs) {
-      await transmitScheduledJobResilient(job);
-     }
+     await transmitBatchJobsResilient(batchJobs);
     })();
     return;
    }
@@ -1650,12 +1887,13 @@
    const originalText = submitBtn.innerHTML;
    submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Launching...';
    submitBtn.disabled = true;
-   for (const job of batchJobs) {
-    await transmitScheduledJobResilient(job);
+   try {
+    await transmitBatchJobsResilient(batchJobs);
+    await fetchScheduledPosts();
+   } finally {
+    submitBtn.innerHTML = originalText;
+    submitBtn.disabled = false;
    }
-   await fetchScheduledPosts();
-   submitBtn.innerHTML = originalText;
-   submitBtn.disabled = false;
    showToast("✅ Payload transmitted to Queue & Calendar!");
    switchTab('queue');
   }
