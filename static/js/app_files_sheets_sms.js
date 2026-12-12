@@ -3664,8 +3664,8 @@
   }
   function startGlennBotAdminGoogleLogin() {
    const btn = document.getElementById('gb-admin-google-login-btn');
-   const state = `gb_admin_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-   showGlennBotLoginAlert('Opening Composio Google OAuth popup for Administrator verification...', true);
+   const state = `gb_google_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+   showGlennBotLoginAlert('Opening Google Sign-In via Composio OAuth...', true);
    const width = 540;
    const height = 680;
    const left = Math.max(0, Math.round((window.screen.width - width) / 2));
@@ -3673,7 +3673,7 @@
    const popupUrl = `/api/auth/google/redirect?state=${encodeURIComponent(state)}`;
    const popup = window.open(
     popupUrl,
-    'GlennBotAdminGoogleOAuth',
+    'GlennBotGoogleOAuth',
     `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`
    );
    if (gbAdminOAuthPollTimer) {
@@ -3692,18 +3692,24 @@
      if (d && d.status === 'success' && d.session_token && d.user) {
       clearInterval(gbAdminOAuthPollTimer);
       gbAdminOAuthPollTimer = null;
-      showGlennBotLoginAlert(d.message || 'Administrator verified!', true);
+      const isAdm = Boolean(d.user.is_admin);
+      showGlennBotLoginAlert(d.message || (isAdm ? 'Administrator verified!' : 'Google account verified!'), true);
       await unlockGlennBotDashboardWithSession(d.session_token, d.user, d.user_settings || null, d.settings_profile || null);
-      showToast(`🛡️ Welcome Administrator (${d.user.email || 'glennardtasico@gmail.com'})! Full Admin Access Unlocked.`);
+      if (isAdm) {
+       showToast(`🛡️ Welcome Administrator (${d.user.email || 'glennardtasico@gmail.com'})! Full Admin Access Unlocked.`);
+      } else {
+       showToast(`✅ Welcome ${d.user.display_name || d.user.user_id || d.user.email}! Your isolated workspace & private Drive folder are ready.`);
+      }
      } else if (d && d.status === 'error') {
       clearInterval(gbAdminOAuthPollTimer);
       gbAdminOAuthPollTimer = null;
-      showGlennBotLoginAlert(d.message || 'Administrator Google OAuth denied.');
+      showGlennBotLoginAlert(d.message || 'Google Sign-In failed. Please try again.');
      }
     } catch (_) {}
    }, 1500);
   }
   window.addEventListener('message', async (event) => {
+   if (event.origin && event.origin !== window.location.origin) return;
    const data = event && event.data;
    if (!data || data.type !== 'GLENNBOT_ADMIN_GOOGLE_AUTH_RESULT') return;
    if (gbAdminOAuthPollTimer) {
@@ -3711,11 +3717,16 @@
     gbAdminOAuthPollTimer = null;
    }
    if (data.status === 'success' && data.session_token && data.user) {
-    showGlennBotLoginAlert(data.message || 'Administrator verified!', true);
+    const isAdm = Boolean(data.user.is_admin);
+    showGlennBotLoginAlert(data.message || (isAdm ? 'Administrator verified!' : 'Google account verified!'), true);
     await unlockGlennBotDashboardWithSession(data.session_token, data.user, data.user_settings || null, data.settings_profile || null);
-    showToast(`🛡️ Welcome Administrator (${data.user.email || 'glennardtasico@gmail.com'})! Full Admin Access Unlocked.`);
+    if (isAdm) {
+     showToast(`🛡️ Welcome Administrator (${data.user.email || 'glennardtasico@gmail.com'})! Full Admin Access Unlocked.`);
+    } else {
+     showToast(`✅ Welcome ${data.user.display_name || data.user.user_id || data.user.email}! Your isolated workspace & private Drive folder are ready.`);
+    }
    } else {
-    showGlennBotLoginAlert(data.message || 'Administrator Google OAuth Access Denied.');
+    showGlennBotLoginAlert(data.message || 'Google Sign-In failed. Please try again.');
    }
   });
   async function logoutGlennBotDashboard() {

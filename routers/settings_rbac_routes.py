@@ -287,6 +287,8 @@ def _verify_account_password(raw_password: str, stored_value: str) -> bool:
  cand = str(raw_password or "")
  if not stored or not cand:
   return False
+ if stored.startswith("google_oauth$"):
+  return False
  if stored.startswith("scrypt$"):
   parts = stored.split("$")
   if len(parts) != 3:
@@ -521,6 +523,88 @@ def _register_account_in_accounts_xlsx(
     print(f"[⚠️ USER DRIVE SUBFOLDER INIT WARNING] ({clean_uname}): {e}")
   threading.Thread(target=_bg_create_user_drive_folder, daemon=True).start()
  return new_account, None
+def _get_or_provision_google_oauth_account(email: str, display_name: str = "") -> Dict[str, str]:
+ """
+ Finds an existing Accounts.xlsx record by Google email, or provisions a new isolated
+ registered account row (marked 'google_oauth$composio') so any Google user signing in
+ via Composio OAuth gets a stable username, private Drive folder, and isolated workspace.
+ """
+ cfg = _get_live_env_auth_config()
+ em = str(email or "").strip().lower()[:160]
+ existing = _find_registered_account(em, force_sync=True)
+ if existing:
+  return existing
+ local_part = (em.split("@", 1)[0] if "@" in em else em).strip()
+ clean_disp = str(display_name or "").strip()
+ if clean_disp and "@" not in clean_disp:
+  parts = [p for p in re.split(r"\s+", clean_disp) if p]
+  fn = (parts[0] if parts else "Google")[:80]
+  ln = (" ".join(parts[1:]) if len(parts) > 1 else "User")[:80]
+ else:
+  name_parts = [p for p in re.split(r"[._\-]+", local_part) if p]
+  fn = (name_parts[0].capitalize() if name_parts else "Google")[:80]
+  ln = (name_parts[1].capitalize() if len(name_parts) > 1 else "User")[:80]
+ base_slug = re.sub(r"[^a-zA-Z0-9._\-]", "", local_part).strip("._-")
+ if len(base_slug) < 3:
+  base_slug = f"user_{hashlib.sha256(em.encode('utf-8')).hexdigest()[:6]}"
+ base_slug = base_slug[:24]
+ existing_accounts = _load_registered_accounts(force_sync=False)
+ taken_usernames = {str(a.get("username") or "").strip().lower() for a in existing_accounts}
+ taken_usernames.add(str(cfg.get("user_id") or "").strip().lower())
+ taken_usernames.update(_RESERVED_ACCOUNT_USERNAMES)
+ candidate = base_slug
+ clean_uname, uname_err = _validate_and_normalize_username(candidate, env_user_id=cfg["user_id"])
+ if uname_err or clean_uname.lower() in taken_usernames:
+  suffix = hashlib.sha256(em.encode("utf-8")).hexdigest()[:5]
+  candidate = f"{base_slug[:22]}_{suffix}"
+  clean_uname, uname_err = _validate_and_normalize_username(candidate, env_user_id=cfg["user_id"])
+  if uname_err or clean_uname.lower() in taken_usernames:
+   clean_uname = f"guser_{hashlib.sha256((em + str(time.time())).encode('utf-8')).hexdigest()[:8]}"
+ new_account = {
+ "first_name": fn,
+ "last_name": ln,
+ "username": clean_uname,
+ "email": em,
+ "password": "google_oauth$composio",
+ "created_at": datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")
+ }
+ skip_gdrive = str(os.getenv("GLENNBOT_SKIP_GDRIVE_ACCOUNT_SYNC", "")).strip() in ("1", "true", "yes")
+ if not skip_gdrive:
+  try:
+   import routers.spreadsheet_routes as _sp_mod
+   append_res = _sp_mod._append_spreadsheet_row_sync({
+   "workbook_id": ACCOUNTS_WORKBOOK_TITLE,
+   "sheet_name": "Sheet1",
+   "sync_gdrive": False,
+   "row": {
+    "A": fn,
+    "B": ln,
+    "C": clean_uname,
+    "D": em,
+    "E": "google_oauth$composio"
+   }
+   })
+   if isinstance(append_res, dict) and append_res.get("status") == "success":
+    new_account["row_number"] = int(append_res.get("appended_row_number") or 0)
+  except Exception as e:
+   print(f"[⚠️ ACCOUNTS.XLSX GOOGLE OAUTH APPEND WARNING]: {e}")
+ with REGISTERED_ACCOUNTS_LOCK:
+  cur = [
+  a for a in (REGISTERED_ACCOUNTS_MEMORY.get("accounts") or [])
+  if str(a.get("email") or "").strip().lower() != em
+  ]
+  cur.append(new_account)
+  REGISTERED_ACCOUNTS_MEMORY["accounts"] = cur
+  REGISTERED_ACCOUNTS_MEMORY["loaded_ts"] = time.time()
+  _write_local_registered_accounts_cache(cur)
+ if not skip_gdrive and is_gdrive_authorized():
+  def _bg_create_google_user_drive_folder():
+   try:
+    gdrive_ensure_user_subfolder(clean_uname)
+   except Exception as e:
+    print(f"[⚠️ USER DRIVE SUBFOLDER INIT WARNING] ({clean_uname}): {e}")
+  threading.Thread(target=_bg_create_google_user_drive_folder, daemon=True).start()
+ return new_account
 def _get_live_env_auth_config() -> Dict[str, str]:
  """
     Reads DASHBOARD_USER_ID and DASHBOARD_PASSWORD dynamically from .env (for Client access),
@@ -1182,14 +1266,15 @@ async def api_dashboard_logout(request: Request):
  return resp
 def _create_composio_admin_google_oauth_link(request: Request, state: str = "") -> Dict[str, Any]:
  """
-    Creates a Composio Managed Google OAuth2 authorization URL for Administrator sign-in.
+    Creates a Composio Managed Google OAuth2 authorization URL for Google Sign-In
+    (supports both Administrator and standard isolated Google users).
     """
  _load_email_hub_state()
- clean_state = re.sub(r"[^a-zA-Z0-9_.-]", "", str(state or f"admin_{int(time.time())}"))
+ clean_state = re.sub(r"[^a-zA-Z0-9_.-]", "", str(state or f"google_{int(time.time())}"))
  host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:5001"
  proto = request.headers.get("x-forwarded-proto") or ("https" if ("ngrok" in host or "onrender" in host or "run.app" in host) else "http")
  base_url = f"{proto}://{host}"
- entity_id = f"glennbot_admin_oauth_{int(time.time())}"
+ entity_id = f"glennbot_google_oauth_{int(time.time())}_{secrets.token_hex(3)}"
  callback_url = f"{base_url}/api/auth/google/callback?state={urllib.parse.quote(clean_state)}&entity_id={urllib.parse.quote(entity_id)}"
  headers = _get_composio_headers()
  for force_flag in (False, True):
@@ -1233,17 +1318,18 @@ def _create_composio_admin_google_oauth_link(request: Request, state: str = "") 
 @router.get("/api/auth/google/redirect", response_class=HTMLResponse)
 async def api_redirect_admin_google_oauth(request: Request, state: str = ""):
  """
-    Opens in a popup window when the user clicks 'Sign in with Google (Administrator via Composio)'.
+    Opens in a popup window when the user clicks 'Sign in with Google (Composio)'.
     Immediately redirects to Composio's Google OAuth consent screen.
     """
  res = _create_composio_admin_google_oauth_link(request, state=state)
  if res.get("status") == "success" and res.get("auth_url"):
   auth_url = res["auth_url"]
+  safe_auth_url = py_html.escape(auth_url, quote=True)
   html = f"""<!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
-    <title>GlennBot Administrator Google Sign-In...</title>
+    <title>GlennBot Google Sign-In...</title>
     <style>
         body {{
             background: #050b14;
@@ -1282,9 +1368,9 @@ async def api_redirect_admin_google_oauth(request: Request, state: str = ""):
 <body>
     <div class="card">
         <div class="spinner"></div>
-        <div class="title">Administrator Google OAuth (Composio)</div>
-        <p class="sub">Redirecting to Google Sign-In to verify Administrator account...</p>
-        <a href="{auth_url}">Click here if not redirected automatically</a>
+        <div class="title">Google Sign-In (Composio OAuth)</div>
+        <p class="sub">Redirecting to Google Sign-In to verify your account...</p>
+        <a href="{safe_auth_url}">Click here if not redirected automatically</a>
     </div>
     <script>
         window.location.replace({json.dumps(auth_url)});
@@ -1292,20 +1378,36 @@ async def api_redirect_admin_google_oauth(request: Request, state: str = ""):
 </body>
 </html>"""
   return HTMLResponse(content=html)
- err_msg = res.get("message") or "Could not start Composio Google OAuth."
+ err_msg = py_html.escape(str(res.get("message") or "Could not start Composio Google OAuth."))
  return HTMLResponse(
  content=f"<html><body style='background:#050b14;color:#f43f5e;font-family:sans-serif;padding:40px;text-align:center;'><h3>Google OAuth Error</h3><p>{err_msg}</p></body></html>",
  status_code=400
  )
-def _resolve_composio_google_email_for_login(conn_id: str = "", entity_id: str = "") -> str:
+def _cleanup_temp_non_admin_composio_connection(conn_id: str) -> None:
+ """Removes temporary non-admin login connections from Composio so Admin's Email Hub stays clean."""
+ clean_cid = str(conn_id or "").strip()
+ if not clean_cid:
+  return
+ try:
+  headers = _get_composio_headers()
+  HTTP_SESSION.delete(
+  f"{COMPOSIO_BASE_URL}/connected_accounts/{urllib.parse.quote(clean_cid)}",
+  headers=headers,
+  timeout=12
+  )
+ except Exception as e:
+  print(f"[AuthGoogle] Temp non-admin Composio cleanup warning ({clean_cid}): {e}")
+def _resolve_composio_google_identity_for_login(conn_id: str = "", entity_id: str = "") -> Tuple[str, str, str]:
  """
-    Resolves the exact Google email address from Composio after OAuth callback.
-    Checks `item["data"]["displayName"]` metadata first before falling back to GMAIL_GET_PROFILE.
+    Resolves (email, matched_conn_id, display_name) strictly for the specific Composio OAuth
+    connection initiated for this login attempt. Never falls back to unrelated active Gmail accounts.
     """
+ clean_conn = str(conn_id or "").strip()
+ clean_ent = str(entity_id or "").strip()
+ if not clean_conn and not clean_ent:
+  return "", "", ""
  headers = _get_composio_headers()
- candidate_conns: List[Tuple[str, str]] = []
- if conn_id:
-  candidate_conns.append((conn_id, entity_id or "glennbot_email_user"))
+ candidate_conns: List[Tuple[str, str, str]] = []
  try:
   r = HTTP_SESSION.get(f"{COMPOSIO_BASE_URL}/connected_accounts", headers=headers, timeout=15)
   if r.status_code == 200:
@@ -1316,80 +1418,111 @@ def _resolve_composio_google_email_for_login(conn_id: str = "", entity_id: str =
     cid = str(item.get("id") or "").strip()
     uid = str(item.get("user_id") or item.get("entity_id") or item.get("clientUniqueUserId") or "").strip()
     if st == "ACTIVE" and tk == "gmail" and cid:
-     if (entity_id and uid == entity_id) or (conn_id and cid == conn_id):
-      meta_em, _ = _extract_email_from_composio_item(item)
+     if (clean_ent and uid == clean_ent) or (clean_conn and cid == clean_conn):
+      meta_em, meta_disp = _extract_email_from_composio_item(item)
       if meta_em:
-       return meta_em
-      if (cid, uid) not in candidate_conns:
-       candidate_conns.insert(0, (cid, uid or entity_id or "glennbot_email_user"))
-   if not candidate_conns:
-    for item in items:
-     st = str(item.get("status") or "").upper()
-     tk = str((item.get("toolkit") or {}).get("slug") or "").lower()
-     cid = str(item.get("id") or "").strip()
-     uid = str(item.get("user_id") or item.get("entity_id") or item.get("clientUniqueUserId") or "glennbot_email_user").strip()
-     if st == "ACTIVE" and tk == "gmail" and cid:
-      meta_em, _ = _extract_email_from_composio_item(item)
-      if meta_em:
-       return meta_em
-      candidate_conns.append((cid, uid))
-      break
+       return meta_em.strip().lower(), cid, str(meta_disp or "").strip()
+      candidate_conns.insert(0, (cid, uid or clean_ent, str(meta_disp or "").strip()))
  except Exception as e:
   print(f"[AuthGoogle] Composio connected_accounts lookup warning: {e}")
- for cid, uid in candidate_conns[:3]:
+ if clean_conn and not any(c[0] == clean_conn for c in candidate_conns):
+  candidate_conns.append((clean_conn, clean_ent or "glennbot_google_user", ""))
+ for cid, uid, meta_disp in candidate_conns[:3]:
   try:
-   prof_res = _composio_execute_tool("GMAIL_GET_PROFILE", cid, uid, {"user_id": "me"})
+   prof_res = _composio_execute_tool("GMAIL_GET_PROFILE", cid, uid or "glennbot_google_user", {"user_id": "me"})
    data_obj = prof_res.get("data") or {}
    if isinstance(data_obj, dict):
     resp_data = data_obj.get("response_data") or data_obj
     if isinstance(resp_data, dict):
      em = str(resp_data.get("emailAddress") or resp_data.get("email") or "").strip().lower()
      if em and "@" in em:
-      return em
+      return em, cid, meta_disp
   except Exception as e:
    print(f"[AuthGoogle] GMAIL_GET_PROFILE warning ({cid}): {e}")
- return ""
+ return "", "", ""
+def _resolve_composio_google_email_for_login(conn_id: str = "", entity_id: str = "") -> str:
+ em, _, _ = _resolve_composio_google_identity_for_login(conn_id=conn_id, entity_id=entity_id)
+ return em
 @router.get("/api/auth/google/callback", response_class=HTMLResponse)
 async def api_admin_google_oauth_callback(request: Request):
  """
     Callback endpoint after Composio Google OAuth completes.
-    Verifies if the authenticated Google email is strictly ADMIN_GOOGLE_EMAIL ('glennardtasico@gmail.com').
+    - ADMIN_GOOGLE_EMAIL ('glennardtasico@gmail.com') -> Full Administrator session.
+    - Any other verified Google email -> Isolated standard ('registered') user session
+      with private Drive subfolder, read-only Automations, and clean Accounts.xlsx record.
     """
  qp = request.query_params
  state = re.sub(r"[^a-zA-Z0-9_.-]", "", str(qp.get("state") or ""))
- entity_id = str(qp.get("entity_id") or "").strip()
- conn_id = str(qp.get("connectedAccountId") or qp.get("connected_account_id") or qp.get("connectionId") or "").strip()
+ qp_entity_id = str(qp.get("entity_id") or "").strip()
+ qp_conn_id = str(qp.get("connectedAccountId") or qp.get("connected_account_id") or qp.get("connectionId") or "").strip()
  with PENDING_ADMIN_OAUTH_LOCK:
-  st_info = PENDING_ADMIN_OAUTH_STATES.get(state) or {}
-  if not entity_id:
-   entity_id = str(st_info.get("entity_id") or "")
-  if not conn_id:
-   conn_id = str(st_info.get("connected_account_id") or "")
+  st_info = PENDING_ADMIN_OAUTH_STATES.get(state) if state else None
+ if not st_info or st_info.get("status") != "pending" or (time.time() - float(st_info.get("created_at") or 0)) > 900:
+  denied_reason = "Google Sign-In session expired or invalid. Please click 'Sign in with Google' again."
+  err_payload = {
+  "type": "GLENNBOT_ADMIN_GOOGLE_AUTH_RESULT",
+  "status": "error",
+  "message": denied_reason
+  }
+  return HTMLResponse(
+  content=f"<html><body style='background:#050b14;color:#fb7185;font-family:sans-serif;padding:40px;text-align:center;'><h3>Google Sign-In Expired</h3><p>{py_html.escape(denied_reason)}</p></body></html>",
+  status_code=403
+  )
+ entity_id = str(st_info.get("entity_id") or qp_entity_id).strip()
+ conn_id = str(st_info.get("connected_account_id") or qp_conn_id).strip()
  cfg = _get_live_env_auth_config()
  admin_target_email = cfg["admin_email"].lower().strip()
- resolved_email = await run_in_threadpool(lambda: _resolve_composio_google_email_for_login(conn_id=conn_id, entity_id=entity_id))
- # Also sync Email Hub accounts in background so if glennardtasico@gmail.com logged in, it's kept in sync
- try:
-  threading.Thread(target=_discover_composio_email_accounts, daemon=True).start()
- except Exception:
-  pass
- if resolved_email and resolved_email.lower() == admin_target_email:
-  token = _create_dashboard_session_token(
-  role="admin",
-  user_id="administrator",
-  email=resolved_email,
-  display_name=f"Administrator ({resolved_email})"
-  )
+ resolved_email, matched_conn_id, display_name = await run_in_threadpool(
+ lambda: _resolve_composio_google_identity_for_login(conn_id=conn_id, entity_id=entity_id)
+ )
+ if resolved_email and "@" in resolved_email:
+  is_admin_login = (resolved_email.lower() == admin_target_email)
+  if is_admin_login:
+   # Only sync Admin Email Hub when Administrator signs in
+   try:
+    threading.Thread(target=_discover_composio_email_accounts, daemon=True).start()
+   except Exception:
+    pass
+   token = _create_dashboard_session_token(
+   role="admin",
+   user_id="administrator",
+   email=resolved_email,
+   display_name=f"Administrator ({resolved_email})"
+   )
+   popup_title = "✅ Administrator Verified!"
+   popup_subtitle = f"Authenticated as <strong style=\"color:#fff;\">{py_html.escape(resolved_email)}</strong> via Composio Google OAuth.<br>Logs, Internal API (n8n), and full Automations are unlocked. Closing window..."
+   welcome_msg = f"Welcome Administrator ({resolved_email})! Full Admin access unlocked."
+  else:
+   # Clean up temporary non-admin Composio connection so Admin's Email Hub stays 100% isolated
+   cleanup_cid = matched_conn_id or conn_id
+   if cleanup_cid:
+    try:
+     threading.Thread(target=_cleanup_temp_non_admin_composio_connection, args=(cleanup_cid,), daemon=True).start()
+    except Exception:
+     pass
+   acc = await run_in_threadpool(lambda: _get_or_provision_google_oauth_account(resolved_email, display_name))
+   full_disp = f"{acc.get('first_name', '')} {acc.get('last_name', '')}".strip() or acc.get("username") or resolved_email
+   token = _create_dashboard_session_token(
+   role="registered",
+   user_id=str(acc.get("username") or resolved_email),
+   email=resolved_email,
+   display_name=full_disp,
+   first_name=str(acc.get("first_name") or ""),
+   last_name=str(acc.get("last_name") or "")
+   )
+   popup_title = "✅ Google Account Verified!"
+   popup_subtitle = f"Signed in as <strong style=\"color:#fff;\">{py_html.escape(resolved_email)}</strong>.<br>Your isolated workspace &amp; private folder (<strong style=\"color:#00f0ff;\">{py_html.escape(str(acc.get('username') or ''))}</strong>) are ready. Closing window..."
+   welcome_msg = f"Welcome {full_disp} ({resolved_email})! Your isolated workspace is ready."
   user_obj = _verify_dashboard_session_token(token)
-  admin_settings_info = await run_in_threadpool(lambda: _get_user_settings_for_session(user_obj, force_cloud=False))
+  user_settings_info = await run_in_threadpool(lambda: _get_user_settings_for_session(user_obj, force_cloud=False))
   result_payload = {
   "type": "GLENNBOT_ADMIN_GOOGLE_AUTH_RESULT",
   "status": "success",
   "session_token": token,
   "user": user_obj,
-  "user_settings": admin_settings_info.get("settings"),
-  "settings_profile": admin_settings_info,
-  "message": f"Welcome Administrator ({resolved_email})! Full Internal API (n8n) access unlocked."
+  "user_settings": user_settings_info.get("settings"),
+  "settings_profile": user_settings_info,
+  "message": welcome_msg
   }
   if state:
    with PENDING_ADMIN_OAUTH_LOCK:
@@ -1398,7 +1531,7 @@ async def api_admin_google_oauth_callback(request: Request):
 <html>
 <head>
     <meta charset="UTF-8">
-    <title>Administrator Verified — GlennBot Automations</title>
+    <title>Google Sign-In Verified — GlennBot Automations</title>
     <style>
         body {{
             background: #050b14;
@@ -1416,7 +1549,7 @@ async def api_admin_google_oauth_callback(request: Request):
             border: 1px solid rgba(16, 185, 129, 0.65);
             border-radius: 16px;
             padding: 32px 28px;
-            max-width: 410px;
+            max-width: 420px;
             box-shadow: 0 0 35px rgba(16, 185, 129, 0.25);
         }}
         .title {{ color: #34d399; font-size: 18px; font-weight: 700; margin-bottom: 8px; }}
@@ -1425,8 +1558,8 @@ async def api_admin_google_oauth_callback(request: Request):
 </head>
 <body>
     <div class="card">
-        <div class="title">✅ Administrator Verified!</div>
-        <p class="sub">Authenticated as <strong style="color:#fff;">{resolved_email}</strong> via Composio Google OAuth.<br>Internal API (n8n) is now unlocked. Closing window...</p>
+        <div class="title">{popup_title}</div>
+        <p class="sub">{popup_subtitle}</p>
     </div>
     <script>
         try {{
@@ -1434,7 +1567,7 @@ async def api_admin_google_oauth_callback(request: Request):
         }} catch (e) {{}}
         try {{
             if (window.opener) {{
-                window.opener.postMessage({json.dumps(result_payload)}, '*');
+                window.opener.postMessage({json.dumps(result_payload)}, window.location.origin);
             }}
         }} catch (e) {{}}
         setTimeout(function() {{ window.close(); }}, 800);
@@ -1451,12 +1584,8 @@ async def api_admin_google_oauth_callback(request: Request):
   path="/"
   )
   return resp
- # Unauthorized Google Account
- denied_reason = (
- f"Access Denied: Google account '{resolved_email}' is not authorized for Administrator access. Only '{admin_target_email}' is permitted."
- if resolved_email
- else f"Access Denied: Could not verify Administrator Google account ('{admin_target_email}') via Composio OAuth."
- )
+ # Failed / Cancelled Google OAuth verification
+ denied_reason = "Could not verify your Google account via Composio OAuth. Please complete Google Sign-In and try again."
  err_payload = {
  "type": "GLENNBOT_ADMIN_GOOGLE_AUTH_RESULT",
  "status": "error",
@@ -1469,7 +1598,7 @@ async def api_admin_google_oauth_callback(request: Request):
 <html>
 <head>
     <meta charset="UTF-8">
-    <title>Access Denied — GlennBot Automations</title>
+    <title>Google Sign-In Failed — GlennBot Automations</title>
     <style>
         body {{
             background: #050b14;
@@ -1496,13 +1625,13 @@ async def api_admin_google_oauth_callback(request: Request):
 </head>
 <body>
     <div class="card">
-        <div class="title">⛔ Administrator Access Denied</div>
-        <p class="sub">{denied_reason}</p>
+        <div class="title">⛔ Google Sign-In Failed</div>
+        <p class="sub">{py_html.escape(denied_reason)}</p>
     </div>
     <script>
         try {{
             if (window.opener) {{
-                window.opener.postMessage({json.dumps(err_payload)}, '*');
+                window.opener.postMessage({json.dumps(err_payload)}, window.location.origin);
             }}
         }} catch (e) {{}}
         setTimeout(function() {{ window.close(); }}, 2200);
