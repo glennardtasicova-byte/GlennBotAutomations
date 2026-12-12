@@ -1492,6 +1492,12 @@
   }
   // --- TAB NAVIGATION ---
   function switchTab(tabName, skipAutoFetch = false) {
+   if (tabName === 'logs' && !(window.gbCurrentAuthUser && window.gbCurrentAuthUser.is_admin)) {
+    if (typeof showToast === 'function') {
+     showToast('🔒 Administrator access required to view system Logs.');
+    }
+    tabName = 'scheduler';
+   }
    activeTab = tabName;
    hidePostTooltip();
    const tabs = ['scheduler', 'calendar', 'queue', 'messages', 'comments', 'analytics', 'email', 'contacts', 'files', 'spreadsheet', 'automations', 'logs'];

@@ -2422,11 +2422,12 @@ filename: str,
 existing_gdrive_file_id: str = "",
 py_file_id: str = "",
 sheets: Optional[List[Dict[str, Any]]] = None,
-wb_ref: Optional[Dict[str, Any]] = None
+wb_ref: Optional[Dict[str, Any]] = None,
+parent_folder_id: str = ""
 ) -> Dict[str, Any]:
  """
-    Uploads a new .xlsx file OR updates an existing file in-place on Google Drive ('GlennBot_Media_Vault')
-    so that client edits in Google Drive / Google Sheets and GlennBot dashboard edits share the exact same Google Drive file!
+    Uploads a new .xlsx file OR updates an existing file in-place on Google Drive (Admin root or user's private subfolder)
+    so that edits in Google Drive / Google Sheets and GlennBot dashboard edits share the exact same Google Drive file!
     """
  if not is_gdrive_authorized():
   raise RuntimeError("Google Drive is not connected yet. Please click 'Connect Google Drive' in the Files modal first.")
@@ -2485,14 +2486,15 @@ wb_ref: Optional[Dict[str, Any]] = None
     }
   except Exception as patch_err:
    print(f"[⚠️ GDRIVE SPREADSHEET IN-PLACE PATCH WARNING] ({clean_gd_id}): {patch_err}")
- # 2. Otherwise upload a new .xlsx file into the Google Drive Vault folder
+ # 2. Otherwise upload a new .xlsx file into the target Google Drive Vault folder (root or user subfolder)
  up_res = upload_media_to_gdrive(
  file_bytes=xlsx_bytes,
  original_filename=safe_orig,
  media_type="file",
  is_thumb=False,
  custom_subfolder="spreadsheets",
- custom_file_prefix=py_file_id
+ custom_file_prefix=py_file_id,
+ parent_folder_id=parent_folder_id
  )
  new_gd_id = str(up_res.get("gdrive_file_id") or "").strip()
  mod_time = ""
@@ -2532,20 +2534,24 @@ py_file_id: str,
 filename: str,
 size_bytes: int,
 gdrive_info: Dict[str, Any],
-workbook_id: str = ""
+workbook_id: str = "",
+owner_scope: str = ""
 ) -> Dict[str, Any]:
  """
     Ensures every saved spreadsheet in the Spread Sheet modal also exists in the 'Files' modal (FILES_VAULT_STORE)
-    with its own unique Python-generated File ID (`file_...`) and Google Drive link.
+    with its own unique Python-generated File ID (`file_...`), owner_scope, and Google Drive link.
     """
+ clean_scope = str(owner_scope or "").strip()
+ folder_label = _get_folder_label_for_scope(clean_scope)
  v_store = _load_files_vault_store(force_cloud=False)
  existing_files: List[Dict[str, Any]] = list(v_store.get("files") or [])
  existing_ids = {str(x.get("file_id") or "") for x in existing_files}
  clean_fid = (py_file_id or "").strip()
  gd_id = str(gdrive_info.get("gdrive_file_id") or "").strip()
- # Check if an entry already exists by file_id or gdrive_file_id
  target_idx = -1
  for idx, f_entry in enumerate(existing_files):
+  if _record_owner_scope(f_entry) != clean_scope:
+   continue
   if clean_fid and str(f_entry.get("file_id") or "") == clean_fid:
    target_idx = idx
    break
@@ -2561,13 +2567,14 @@ workbook_id: str = ""
  mime_str = XLS_MIME_TYPE if lower_fn.endswith(".xls") else XLSX_MIME_TYPE
  record = {
  "file_id": clean_fid,
+ "owner_scope": clean_scope,
  "workbook_id": workbook_id,
  "filename": filename,
  "content_type": mime_str,
  "size_bytes": int(size_bytes or 0),
  "size_formatted": _format_file_size_human(int(size_bytes or 0)),
  "storage_provider": "google_drive",
- "bucket_name": GOOGLE_DRIVE_FOLDER_NAME,
+ "bucket_name": folder_label,
  "gdrive_file_id": gd_id,
  "gdrive_file_name": str(gdrive_info.get("gdrive_file_name") or filename),
  "gdrive_modified_time": str(gdrive_info.get("gdrive_modified_time") or ""),
@@ -2667,23 +2674,27 @@ prefer_live_sheets_export: bool = True
 def _sync_spreadsheets_with_gdrive_and_vault(
 force_gdrive_check: bool = False,
 target_id: str = "",
-force_live_download: bool = False
+force_live_download: bool = False,
+owner_scope: str = ""
 ) -> Tuple[List[Dict[str, Any]], bool]:
  """
     Two-Way Live Auto-Sync Engine between:
       1) 'Files' Modal (FILES_VAULT_STORE)
-      2) Client's Google Drive / Google Sheets ('GlennBot_Media_Vault' folder & tracked gdrive_file_ids)
+      2) Google Drive / Google Sheets (Admin root OR user's private subfolder '<root>/<username>')
       3) 'Spread Sheet' Modal (SPREADSHEETS_STORE)
-    Returns (workbooks_list, any_changed).
+    Strictly preserves workbooks & vault entries belonging to OTHER owner_scope values!
+    Returns (scoped_workbooks_list, any_changed).
     """
+ clean_scope = str(owner_scope or "").strip()
+ if clean_scope == "__unauthenticated__":
+  return [], False
  now_fast_ts = time.time()
  target_fast_clean = (target_id or "").strip()
- # Fast lock-free read path for concurrent workflow executions:
- # When 4+ simultaneous comment/DM workflows read Conversations.xlsx or Script.xlsx at the same millisecond,
- # if the target workbook is already loaded in memory with cells and was checked/saved within the last 8.0 seconds,
- # return immediately (<0.1ms) without serializing on SPREADSHEETS_SYNC_LOCK or re-downloading from Google Drive!
  if target_fast_clean and not force_live_download and SPREADSHEETS_STORE.get("loaded"):
-  cached_wbs = list(SPREADSHEETS_STORE.get("workbooks") or [])
+  cached_wbs = [
+   w for w in list(SPREADSHEETS_STORE.get("workbooks") or [])
+   if isinstance(w, dict) and _record_owner_scope(w) == clean_scope
+  ]
   fast_wb = _find_workbook_by_query(cached_wbs, target_fast_clean)
   if isinstance(fast_wb, dict):
    fast_cells_cnt = sum(
@@ -2701,22 +2712,25 @@ force_live_download: bool = False
  with SPREADSHEETS_SYNC_LOCK:
   sp_store = _load_spreadsheets_store(force_cloud=False)
   v_store = _load_files_vault_store(force_cloud=False)
-  workbooks: List[Dict[str, Any]] = [
+  all_workbooks: List[Dict[str, Any]] = [
   w for w in list(sp_store.get("workbooks") or [])
   if isinstance(w, dict) and not _is_unsaved_legacy_default_workbook(w)
   ]
+  other_scope_workbooks: List[Dict[str, Any]] = [w for w in all_workbooks if _record_owner_scope(w) != clean_scope]
+  workbooks: List[Dict[str, Any]] = [w for w in all_workbooks if _record_owner_scope(w) == clean_scope]
   for w in workbooks:
    if _sanitize_workbook_sheets_cells(w):
     pass
-  vault_files: List[Dict[str, Any]] = list(v_store.get("files") or [])
+  all_vault_files: List[Dict[str, Any]] = [vf for vf in list(v_store.get("files") or []) if isinstance(vf, dict)]
+  other_scope_vault: List[Dict[str, Any]] = [vf for vf in all_vault_files if _record_owner_scope(vf) != clean_scope]
+  vault_files: List[Dict[str, Any]] = [vf for vf in all_vault_files if _record_owner_scope(vf) == clean_scope]
   target_clean = (target_id or "").strip()
   any_changed = False
   vault_changed = False
-  # Ensure 'Files' modal (FILES_VAULT_STORE) is synced with Google Drive if empty or if target spreadsheet is missing from vault
   if is_gdrive_authorized():
    target_in_vault = bool(
    target_clean and any(
-   isinstance(vf, dict) and (
+   (
    str(vf.get("file_id") or "") == target_clean
    or str(vf.get("gdrive_file_id") or "") == target_clean
    or str(vf.get("filename") or "").strip().lower() == target_clean.lower()
@@ -2727,15 +2741,15 @@ force_live_download: bool = False
    )
    if not vault_files or (target_clean and not target_in_vault):
     try:
-     _sync_files_vault_with_gdrive(force=bool(force_gdrive_check))
+     _sync_files_vault_with_gdrive(force=bool(force_gdrive_check), owner_scope=clean_scope)
      v_store = _load_files_vault_store(force_cloud=False)
-     vault_files = list(v_store.get("files") or [])
+     all_vault_files = [vf for vf in list(v_store.get("files") or []) if isinstance(vf, dict)]
+     other_scope_vault = [vf for vf in all_vault_files if _record_owner_scope(vf) != clean_scope]
+     vault_files = [vf for vf in all_vault_files if _record_owner_scope(vf) == clean_scope]
     except Exception:
      pass
-  # 1. Link any spreadsheet (.xlsx / .xls) uploaded in the 'Files' modal into SPREADSHEETS_STORE
+  # 1. Link any spreadsheet (.xlsx / .xls) uploaded in the 'Files' modal for this owner_scope into SPREADSHEETS_STORE
   for vf in vault_files:
-   if not isinstance(vf, dict):
-    continue
    v_fid = str(vf.get("file_id") or "").strip()
    v_fname = str(vf.get("filename") or "").strip()
    v_mime = str(vf.get("content_type") or "").strip()
@@ -2758,6 +2772,7 @@ force_live_download: bool = False
      parsed_sheets = [{"id": "sheet_1", "name": "Sheet1", "row_count": 25, "col_count": 10, "cells": {}}]
     new_wb = {
     "workbook_id": wb_id,
+    "owner_scope": clean_scope,
     "file_id": v_fid,
     "gdrive_file_id": v_gd_id,
     "gdrive_file_name": str(vf.get("gdrive_file_name") or v_fname),
@@ -2992,7 +3007,7 @@ force_live_download: bool = False
     )
     )
     if force_gdrive_check or (target_clean and not target_has_gdrive_wb):
-     folder_id = gdrive_ensure_vault_folder()
+     folder_id = _ensure_drive_folder_for_scope(clean_scope)
      if folder_id:
       q_str = (
       f"'{folder_id}' in parents and trashed=false and ("
@@ -3012,7 +3027,7 @@ force_live_download: bool = False
       if list_r.status_code == 200:
        remote_files = (list_r.json() or {}).get("files") or []
        known_gd_ids = {str(w.get("gdrive_file_id") or "") for w in workbooks if w.get("gdrive_file_id")}
-       existing_vault_ids = {str(x.get("file_id") or "") for x in vault_files}
+       existing_vault_ids = {str(x.get("file_id") or "") for x in (vault_files + other_scope_vault)}
        for rf in remote_files:
         r_id = str(rf.get("id") or "").strip()
         r_name = str(rf.get("name") or "Spreadsheet.xlsx").strip()
@@ -3038,16 +3053,19 @@ force_live_download: bool = False
         "gdrive_md5": str(rf.get("md5Checksum") or ""),
         "web_view_link": str(rf.get("webViewLink") or f"https://drive.google.com/file/d/{r_id}/view")
         }
-        _register_or_update_spreadsheet_in_files_vault(
+        v_rec = _register_or_update_spreadsheet_in_files_vault(
         py_file_id=new_fid,
         filename=display_title,
         size_bytes=sz_b,
         gdrive_info=gd_info,
-        workbook_id=new_wb_id
+        workbook_id=new_wb_id,
+        owner_scope=clean_scope
         )
+        vault_files.insert(0, v_rec)
         vault_changed = True
         workbooks.insert(0, {
         "workbook_id": new_wb_id,
+        "owner_scope": clean_scope,
         "file_id": new_fid,
         "gdrive_file_id": r_id,
         "gdrive_file_name": r_name,
@@ -3066,75 +3084,88 @@ force_live_download: bool = False
         any_changed = True
    except Exception as gd_sync_err:
     print(f"[⚠️ SPREADSHEET GDRIVE FOLDER SYNC WARNING]: {gd_sync_err}")
-  for wb_check in workbooks:
-   if _ensure_script_xlsx_all_english(wb_check):
-    any_changed = True
-    try:
-     _schedule_debounced_workbook_cloud_sync(wb_check, delay_seconds=0.25)
-    except Exception:
-     pass
-   wb_title_low = str(wb_check.get("title") or "").strip().lower()
-   if "conversation" in wb_title_low:
-    wb_sh_list = list(wb_check.get("sheets") or [])
-    existing_sh_names = {str(s.get("name") or "").strip().lower() for s in wb_sh_list if isinstance(s, dict)}
-    added_conv_sheet = False
-    for req_sh_idx, req_sh_name in enumerate(("Sheet1", "Sheet2", "Sheet3"), start=1):
-     if req_sh_name.lower() not in existing_sh_names:
-      wb_sh_list.append({
-      "id": f"sheet_{req_sh_idx}_{uuid.uuid4().hex[:4]}",
-      "name": req_sh_name,
-      "row_count": 25,
-      "col_count": 10,
-      "cells": {"A1": "Thread ID", "B1": "Conversations"},
-      })
-      existing_sh_names.add(req_sh_name.lower())
-      added_conv_sheet = True
-    if added_conv_sheet:
-     wb_check["sheets"] = wb_sh_list
-     wb_check["sheet_count"] = len(wb_sh_list)
-     wb_check["last_local_save_ts"] = time.time()
-     wb_check["last_edit_source"] = "glennbot"
+  if not clean_scope:
+   for wb_check in workbooks:
+    if _ensure_script_xlsx_all_english(wb_check):
      any_changed = True
      try:
-      _schedule_debounced_workbook_cloud_sync(wb_check, delay_seconds=0.35)
+      _schedule_debounced_workbook_cloud_sync(wb_check, delay_seconds=0.25)
      except Exception:
       pass
+    wb_title_low = str(wb_check.get("title") or "").strip().lower()
+    if "conversation" in wb_title_low:
+     wb_sh_list = list(wb_check.get("sheets") or [])
+     existing_sh_names = {str(s.get("name") or "").strip().lower() for s in wb_sh_list if isinstance(s, dict)}
+     added_conv_sheet = False
+     for req_sh_idx, req_sh_name in enumerate(("Sheet1", "Sheet2", "Sheet3"), start=1):
+      if req_sh_name.lower() not in existing_sh_names:
+       wb_sh_list.append({
+       "id": f"sheet_{req_sh_idx}_{uuid.uuid4().hex[:4]}",
+       "name": req_sh_name,
+       "row_count": 25,
+       "col_count": 10,
+       "cells": {"A1": "Thread ID", "B1": "Conversations"},
+       })
+       existing_sh_names.add(req_sh_name.lower())
+       added_conv_sheet = True
+     if added_conv_sheet:
+      wb_check["sheets"] = wb_sh_list
+      wb_check["sheet_count"] = len(wb_sh_list)
+      wb_check["last_local_save_ts"] = time.time()
+      wb_check["last_edit_source"] = "glennbot"
+      any_changed = True
+      try:
+       _schedule_debounced_workbook_cloud_sync(wb_check, delay_seconds=0.35)
+      except Exception:
+       pass
   if vault_changed:
    with FILES_VAULT_LOCK:
-    FILES_VAULT_STORE["files"] = vault_files
+    FILES_VAULT_STORE["files"] = vault_files + other_scope_vault
    _save_files_vault_store()
   with SPREADSHEETS_LOCK:
-   SPREADSHEETS_STORE["workbooks"] = workbooks
+   SPREADSHEETS_STORE["workbooks"] = workbooks + other_scope_workbooks
   if any_changed:
    _save_spreadsheets_store()
   return workbooks, (any_changed or vault_changed)
 @router.get("/api/spreadsheets")
-async def api_list_spreadsheets(force: bool = False, sync_gdrive: bool = True):
+async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdrive: bool = True):
+ owner_scope, is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  def _sync_list():
   _load_spreadsheets_store(force_cloud=False)
   _load_files_vault_store(force_cloud=False)
-  workbooks, changed = _sync_spreadsheets_with_gdrive_and_vault(force_gdrive_check=bool(force or sync_gdrive))
+  workbooks, changed = _sync_spreadsheets_with_gdrive_and_vault(
+   force_gdrive_check=bool(force or sync_gdrive),
+   owner_scope=owner_scope
+  )
   return {
   "status": "success",
   "count": len(workbooks),
   "synced_with_gdrive": is_gdrive_authorized(),
+  "gdrive_folder_name": _get_folder_label_for_scope(owner_scope),
+  "drive_subfolder": owner_scope,
   "changed": changed,
   "workbooks": workbooks
   }
  return await run_in_threadpool(_sync_list)
 @router.get("/api/spreadsheets/{workbook_id}/sync")
-async def api_sync_single_spreadsheet(workbook_id: str, force: bool = True):
+async def api_sync_single_spreadsheet(workbook_id: str, request: Request, force: bool = True):
  """
     Live Two-Way Auto-Sync endpoint polled by the Spread Sheet modal when a spreadsheet is selected.
-    Checks Google Sheets / Google Drive for any external edits made by the client and returns the latest workbook & cells.
+    Scoped to the caller's Drive folder (Admin root or user subfolder).
     """
+ owner_scope, _is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  clean_id = (workbook_id or "").strip()
  if not clean_id:
   return JSONResponse({"status": "error", "message": "Missing workbook_id."}, status_code=400)
  def _do_single_sync():
   workbooks, changed = _sync_spreadsheets_with_gdrive_and_vault(
   force_gdrive_check=bool(force),
-  target_id=clean_id
+  target_id=clean_id,
+  owner_scope=owner_scope
   )
   target = next(
   (
@@ -3164,11 +3195,12 @@ async def api_sync_single_spreadsheet(workbook_id: str, force: bool = True):
 @router.post("/api/spreadsheets/save")
 async def api_save_spreadsheet_to_gdrive(request: Request):
  """
-    Saves the custom spreadsheet (Columns A, B, C, D..., Rows 1, 2, 3, 4..., and renamed bottom sheet tabs)
-    as a real .xlsx file directly to the connected Google Drive ('GlennBot_Media_Vault'),
-    registers/updates it in the 'Files' modal (FILES_VAULT_STORE) with its own unique `file_id`,
-    and updates SPREADSHEETS_STORE for two-way live auto-sync!
+    Saves the custom spreadsheet (.xlsx) directly to Google Drive (Admin root OR user's private subfolder),
+    registers/updates it in the 'Files' modal with its owner_scope, and updates SPREADSHEETS_STORE.
     """
+ owner_scope, is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  try:
   body = await request.json()
  except Exception:
@@ -3190,7 +3222,6 @@ async def api_save_spreadsheet_to_gdrive(request: Request):
  raw_title = str(body.get("title") or "GlennBot_Spreadsheet.xlsx").strip()
  if not raw_title.lower().endswith((".xlsx", ".xls")):
   raw_title = f"{raw_title}.xlsx"
- # Always save as standard OpenXML .xlsx binary
  save_filename = f"{os.path.splitext(raw_title)[0]}.xlsx" if raw_title.lower().endswith(".xls") else raw_title
  raw_sheets = body.get("sheets") or []
  if not isinstance(raw_sheets, list) or not raw_sheets:
@@ -3225,12 +3256,13 @@ async def api_save_spreadsheet_to_gdrive(request: Request):
     existing_idx = i
     existing_wb = w
     break
+  if existing_wb and not is_admin and _record_owner_scope(existing_wb) != owner_scope:
+   raise PermissionError("Access denied: You cannot overwrite another user's spreadsheet.")
   py_file_id = req_file_id or (str(existing_wb.get("file_id") or "") if existing_wb else "")
   if not py_file_id:
    py_file_id = _generate_python_automation_file_id(existing_fids)
   final_wb_id = wb_id or (str(existing_wb.get("workbook_id") or "") if existing_wb else "") or f"wb_{py_file_id}"
   existing_gd_id = req_gdrive_id or (str(existing_wb.get("gdrive_file_id") or "") if existing_wb else "")
-  # Track previous signature so stale Google Docs export cache never reverts this save
   now_save_ts = time.time()
   obsolete_sigs: Dict[str, float] = {}
   if existing_wb and isinstance(existing_wb.get("obsolete_replaced_sigs"), dict):
@@ -3245,34 +3277,36 @@ async def api_save_spreadsheet_to_gdrive(request: Request):
   if prev_sig and prev_sig != new_save_sig:
    obsolete_sigs[prev_sig] = now_save_ts
   obsolete_sigs.pop(new_save_sig, None)
-  # 1. Build genuine .xlsx binary in Python
   xlsx_bytes = build_xlsx_bytes_from_sheets(normalized_sheets)
   wb_record: Dict[str, Any] = {
   "workbook_id": final_wb_id,
+  "owner_scope": owner_scope,
   "last_local_save_ts": now_save_ts,
   "last_edit_source": "glennbot",
   "obsolete_replaced_sigs": obsolete_sigs
   }
-  # 2. Upload or update in-place in Google Drive ('GlennBot_Media_Vault') + push live cells via Google Sheets API v4
+  parent_folder_id = _ensure_drive_folder_for_scope(owner_scope) if owner_scope else ""
   gd_info = _upload_or_update_spreadsheet_on_gdrive(
   xlsx_bytes=xlsx_bytes,
   filename=save_filename,
   existing_gdrive_file_id=existing_gd_id,
   py_file_id=py_file_id,
   sheets=normalized_sheets,
-  wb_ref=wb_record
+  wb_ref=wb_record,
+  parent_folder_id=parent_folder_id
   )
-  # 3. Register or update in 'Files' modal (FILES_VAULT_STORE) with its own file_id
   vault_rec = _register_or_update_spreadsheet_in_files_vault(
   py_file_id=py_file_id,
   filename=save_filename,
   size_bytes=len(xlsx_bytes),
   gdrive_info=gd_info,
-  workbook_id=final_wb_id
+  workbook_id=final_wb_id,
+  owner_scope=owner_scope
   )
   now_str = datetime.now(manila_tz).strftime("%b %d, %Y %I:%M %p")
   wb_record.update({
   "workbook_id": final_wb_id,
+  "owner_scope": owner_scope,
   "file_id": vault_rec["file_id"],
   "gdrive_file_id": gd_info["gdrive_file_id"],
   "gdrive_file_name": gd_info["gdrive_file_name"],
@@ -3298,18 +3332,25 @@ async def api_save_spreadsheet_to_gdrive(request: Request):
   with SPREADSHEETS_LOCK:
    SPREADSHEETS_STORE["workbooks"] = workbooks
   _save_spreadsheets_store()
-  refreshed_vault = [_refresh_vault_file_entry_urls(f) for f in (FILES_VAULT_STORE.get("files") or [])]
-  return wb_record, workbooks, vault_rec, refreshed_vault
+  scoped_wbs = [w for w in workbooks if _record_owner_scope(w) == owner_scope]
+  refreshed_vault = [
+   _refresh_vault_file_entry_urls(f)
+   for f in (FILES_VAULT_STORE.get("files") or [])
+   if _record_owner_scope(f) == owner_scope
+  ]
+  return wb_record, scoped_wbs, vault_rec, refreshed_vault
  try:
   wb_record, workbooks, vault_rec, refreshed_vault = await run_in_threadpool(_sync_save_to_gdrive)
   return {
   "status": "success",
-  "message": f"Saved '{wb_record['title']}' to Google Drive ({GOOGLE_DRIVE_FOLDER_NAME}) with File ID {wb_record['file_id']}!",
+  "message": f"Saved '{wb_record['title']}' to Google Drive ({_get_folder_label_for_scope(owner_scope)}) with File ID {wb_record['file_id']}!",
   "workbook": wb_record,
   "workbooks": workbooks,
   "vault_file": vault_rec,
   "files": refreshed_vault
   }
+ except PermissionError as pe:
+  return JSONResponse({"status": "error", "message": str(pe)}, status_code=403)
  except Exception as e:
   return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 @router.post("/api/spreadsheets/import")
@@ -3326,9 +3367,12 @@ async def api_import_local_xlsx_spreadsheet(file: UploadFile = File(...)):
   return JSONResponse(validation_res, status_code=400)
  return validation_res
 @router.get("/api/spreadsheets/{workbook_id}/download")
-async def api_download_spreadsheet_xlsx(workbook_id: str):
- return await run_in_threadpool(lambda: _download_spreadsheet_xlsx_sync(workbook_id))
-def _download_spreadsheet_xlsx_sync(workbook_id: str):
+async def api_download_spreadsheet_xlsx(workbook_id: str, request: Request):
+ owner_scope, is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
+ return await run_in_threadpool(lambda: _download_spreadsheet_xlsx_sync(workbook_id, owner_scope=owner_scope, is_admin=is_admin))
+def _download_spreadsheet_xlsx_sync(workbook_id: str, owner_scope: str = "", is_admin: bool = True):
  clean_id = (workbook_id or "").strip()
  store = _load_spreadsheets_store(force_cloud=False)
  target = next(
@@ -3341,6 +3385,8 @@ def _download_spreadsheet_xlsx_sync(workbook_id: str):
  )
  if not target:
   return JSONResponse({"status": "error", "message": f"Workbook '{clean_id}' not found."}, status_code=404)
+ if not is_admin and _record_owner_scope(target) != owner_scope:
+  return JSONResponse({"status": "error", "message": "Access denied: This spreadsheet belongs to another user folder."}, status_code=403)
  xlsx_bytes = build_xlsx_bytes_from_sheets(target.get("sheets") or [])
  dl_name = str(target.get("title") or f"{clean_id}.xlsx")
  if not dl_name.lower().endswith(".xlsx"):
@@ -3378,6 +3424,9 @@ async def api_save_spreadsheet_layout_state(request: Request):
     Persists custom column widths, row heights, and per-cell wrap text into SPREADSHEETS_STORE
     (and local/cloud cache) immediately when the user resizes a row/column or toggles Wrap Text.
     """
+ owner_scope, is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  try:
   body = await request.json()
  except Exception:
@@ -3393,6 +3442,8 @@ async def api_save_spreadsheet_layout_state(request: Request):
   workbooks: List[Dict[str, Any]] = list(store.get("workbooks") or [])
   target_wb = None
   for w in workbooks:
+   if not is_admin and _record_owner_scope(w) != owner_scope:
+    continue
    if (wb_id and str(w.get("workbook_id") or "") == wb_id) or (file_id and str(w.get("file_id") or "") == file_id):
     target_wb = w
     break
@@ -3423,9 +3474,12 @@ async def api_save_spreadsheet_layout_state(request: Request):
  updated = await run_in_threadpool(_sync_update_layout)
  return {"status": "success", "updated_in_store": updated}
 @router.delete("/api/spreadsheets/{workbook_id}")
-async def api_delete_spreadsheet_workbook(workbook_id: str):
- return await run_in_threadpool(lambda: _delete_spreadsheet_workbook_sync(workbook_id))
-def _delete_spreadsheet_workbook_sync(workbook_id: str):
+async def api_delete_spreadsheet_workbook(workbook_id: str, request: Request):
+ owner_scope, is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
+ return await run_in_threadpool(lambda: _delete_spreadsheet_workbook_sync(workbook_id, owner_scope=owner_scope, is_admin=is_admin))
+def _delete_spreadsheet_workbook_sync(workbook_id: str, owner_scope: str = "", is_admin: bool = True):
  clean_id = (workbook_id or "").strip()
  store = _load_spreadsheets_store(force_cloud=False)
  workbooks: List[Dict[str, Any]] = list(store.get("workbooks") or [])
@@ -3439,6 +3493,8 @@ def _delete_spreadsheet_workbook_sync(workbook_id: str):
  )
  if not target:
   return JSONResponse({"status": "error", "message": f"Workbook '{clean_id}' not found."}, status_code=404)
+ if not is_admin and _record_owner_scope(target) != owner_scope:
+  return JSONResponse({"status": "error", "message": "Access denied: You can only delete spreadsheets in your own folder."}, status_code=403)
  target_wb_id = str(target.get("workbook_id") or "")
  target_fid = str(target.get("file_id") or "").strip()
  target_gd_id = str(target.get("gdrive_file_id") or "").strip()
@@ -3462,7 +3518,6 @@ def _delete_spreadsheet_workbook_sync(workbook_id: str):
  with SPREADSHEETS_LOCK:
   SPREADSHEETS_STORE["workbooks"] = remaining
  _save_spreadsheets_store()
- # Also remove from FILES_VAULT_STORE so 'Files' modal stays in sync
  refreshed_vault = []
  try:
   v_store = _load_files_vault_store(force_cloud=False)
@@ -3476,15 +3531,16 @@ def _delete_spreadsheet_workbook_sync(workbook_id: str):
    with FILES_VAULT_LOCK:
     FILES_VAULT_STORE["files"] = rem_vault
    _save_files_vault_store()
-  refreshed_vault = [_refresh_vault_file_entry_urls(f) for f in rem_vault]
+  refreshed_vault = [_refresh_vault_file_entry_urls(f) for f in rem_vault if _record_owner_scope(f) == owner_scope]
  except Exception:
   pass
+ scoped_remaining = [w for w in remaining if _record_owner_scope(w) == owner_scope]
  return {
  "status": "success",
  "deleted_workbook_id": target_wb_id,
  "deleted_file_id": target_fid,
- "message": f"Deleted '{target.get('title')}' from Google Drive & Files Vault!",
- "workbooks": remaining,
+ "message": f"Deleted '{target.get('title')}' from Google Drive ({_get_folder_label_for_scope(owner_scope)})!",
+ "workbooks": scoped_remaining,
  "files": refreshed_vault
  }
 # ==============================================================================

@@ -17,6 +17,40 @@
   let automationsCanvasDragState = null;
   let automationsCanvasIsFullscreen = false;
   let automationsCanvasFloatingDrawerOpen = false;
+  let automationsCanvasServerReadOnly = null;
+  function isAutomationsCanvasReadOnly() {
+   if (automationsCanvasServerReadOnly === true) return true;
+   const u = window.gbCurrentAuthUser;
+   return !(u && u.is_admin === true);
+  }
+  function applyAutomationsCanvasReadOnlyUI() {
+   const readOnly = isAutomationsCanvasReadOnly();
+   const banner = document.getElementById('auto-canvas-readonly-banner');
+   if (banner) banner.classList.toggle('hidden', !readOnly);
+   const roLockedNote = document.getElementById('auto-canvas-readonly-locked-note');
+   if (roLockedNote) roLockedNote.classList.toggle('hidden', !readOnly);
+   document.querySelectorAll('[data-auto-admin-only="true"]').forEach(el => {
+    el.classList.toggle('hidden', readOnly);
+    if ('disabled' in el) el.disabled = readOnly;
+   });
+   const nameInput = document.getElementById('auto-canvas-wf-name-input');
+   const fsNameInput = document.getElementById('auto-canvas-fs-name-input');
+   const rawJsonArea = document.getElementById('auto-inspector-raw-json-textarea');
+   if (nameInput) nameInput.readOnly = readOnly;
+   if (fsNameInput) fsNameInput.readOnly = readOnly;
+   if (rawJsonArea) rawJsonArea.readOnly = readOnly;
+   const runsTabBtn = document.getElementById('auto-insp-tab-runs');
+   if (runsTabBtn) runsTabBtn.classList.toggle('hidden', readOnly);
+  }
+  function guardAutomationsReadOnlyAction() {
+   if (isAutomationsCanvasReadOnly()) {
+    if (typeof showToast === 'function') {
+     showToast('🔒 Read-Only Mode: Only Administrator can upload, edit, run, or delete Automations.');
+    }
+    return true;
+   }
+   return false;
+  }
   function parseFlexibleN8nWorkflowJson(rawInput) {
    if (rawInput && typeof rawInput === 'object') {
     if (Array.isArray(rawInput) && rawInput.length > 0) return parseFlexibleN8nWorkflowJson(rawInput[0]);
@@ -54,6 +88,7 @@
     const res = await fetch('/api/automations/workflows');
     const data = await res.json();
     if (data.status === 'success') {
+     automationsCanvasServerReadOnly = Boolean(data.read_only);
      automationsCanvasSavedWorkflows = Array.isArray(data.workflows) ? data.workflows : [];
      automationsCanvasExecutionHistory = Array.isArray(data.execution_history) ? data.execution_history : [];
      if (automationsCanvasExecutionHistory.length > 0) {
@@ -65,6 +100,7 @@
    } catch (e) {
     console.warn('Automations canvas init warning:', e);
    }
+   applyAutomationsCanvasReadOnlyUI();
    renderAutomationsCanvasAll();
    if (!automationsCanvasLivePollTimer) {
     automationsCanvasLivePollTimer = setInterval(pollAutomationsCanvasLiveExecutions, 3000);
@@ -228,6 +264,10 @@
    return true;
   }
   async function handleAutomationsCanvasFileUpload(inputEl) {
+   if (guardAutomationsReadOnlyAction()) {
+    if (inputEl) inputEl.value = '';
+    return;
+   }
    const file = inputEl && inputEl.files && inputEl.files[0];
    if (!file) return;
    try {
@@ -259,6 +299,7 @@
    }
   }
   async function openPasteAutomationJsonPrompt() {
+   if (guardAutomationsReadOnlyAction()) return;
    const raw = prompt('Paste your n8n Workflow .JSON (from Ask AI or n8n) below to unlock the Automations Canvas:');
    if (!raw || !raw.trim()) return;
    try {
@@ -272,6 +313,7 @@
    }
   }
   async function openAiGeneratedWorkflowInAutomationsCanvas() {
+   if (guardAutomationsReadOnlyAction()) return;
    const codeEl = document.getElementById('ask-ai-n8n-json-code');
    const nameEl = document.getElementById('ask-ai-n8n-wf-name');
    const rawText = codeEl ? codeEl.value.trim() : '';
@@ -293,6 +335,7 @@
    }
   }
   function loadSavvyFindsPresetIntoAutomationsCanvas() {
+   if (guardAutomationsReadOnlyAction()) return;
    const presetJson = {
     "name": "Savvy Finds Comment & Page Reply Thread Logger (Single Row per Conversation)",
     "nodes": [
@@ -524,6 +567,8 @@
    return String(node.type || 'n8n-node');
   }
   function renderAutomationsCanvasAll() {
+   applyAutomationsCanvasReadOnlyUI();
+   const isReadOnly = isAutomationsCanvasReadOnly();
    const isUnlocked = Boolean(automationsCanvasCurrentJson && Array.isArray(automationsCanvasCurrentJson.nodes));
    const overlay = document.getElementById('auto-canvas-locked-overlay');
    const toolbar = document.getElementById('auto-canvas-editing-toolbar');
@@ -534,31 +579,37 @@
    const bridgeInfo = document.getElementById('auto-canvas-trigger-bridge-info');
    const rawJsonArea = document.getElementById('auto-inspector-raw-json-textarea');
    if (overlay) overlay.classList.toggle('hidden', isUnlocked);
-   if (toolbar) {
+   if (toolbar && !isReadOnly) {
     toolbar.classList.toggle('opacity-45', !isUnlocked);
     toolbar.classList.toggle('pointer-events-none', !isUnlocked);
     toolbar.classList.toggle('select-none', !isUnlocked);
    }
-   if (autoLayoutBtn) autoLayoutBtn.disabled = !isUnlocked;
+   if (autoLayoutBtn) autoLayoutBtn.disabled = !isUnlocked || isReadOnly;
    const fsNameInput = document.getElementById('auto-canvas-fs-name-input');
    const fsAddNodesGroup = document.getElementById('auto-canvas-fs-add-nodes-group');
-   if (fsAddNodesGroup) {
+   if (fsAddNodesGroup && !isReadOnly) {
     fsAddNodesGroup.classList.toggle('opacity-40', !isUnlocked);
     fsAddNodesGroup.classList.toggle('pointer-events-none', !isUnlocked);
    }
    syncAutomationsDeleteWorkflowButtons();
    if (!isUnlocked) {
     if (statusPill) {
-     statusPill.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/40 flex items-center gap-1.5';
-     statusPill.innerHTML = `<i class="fas fa-lock text-[9px]"></i><span>Blank Canvas (Locked — Upload .JSON or Ask AI)</span>`;
+     statusPill.className = isReadOnly
+      ? 'px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-400/40 flex items-center gap-1.5'
+      : 'px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/40 flex items-center gap-1.5';
+     statusPill.innerHTML = isReadOnly
+      ? `<i class="fas fa-eye text-[9px]"></i><span>Read-Only Mode (Select a workflow to view)</span>`
+      : `<i class="fas fa-lock text-[9px]"></i><span>Blank Canvas (Locked — Upload .JSON or Ask AI)</span>`;
     }
     if (sidebarBadge) {
      sidebarBadge.className = 'bg-slate-800 text-slate-400 border border-slate-700 px-2 py-0.5 rounded-full text-[10px] font-bold';
-     sidebarBadge.textContent = 'LOCKED';
+     sidebarBadge.textContent = isReadOnly ? 'READ ONLY' : 'LOCKED';
     }
     if (nameInput) nameInput.value = '';
     if (fsNameInput) fsNameInput.value = '';
-    if (bridgeInfo) bridgeInfo.textContent = 'No .JSON loaded — Upload or Ask AI to bind internal dashboard events';
+    if (bridgeInfo) bridgeInfo.textContent = isReadOnly
+     ? 'Read-Only Mode — Select a saved workflow above to inspect nodes'
+     : 'No .JSON loaded — Upload or Ask AI to bind internal dashboard events';
     if (rawJsonArea) rawJsonArea.value = '';
     const nodesLayer = document.getElementById('auto-canvas-nodes-layer');
     const edgesSvg = document.getElementById('auto-canvas-edges-svg');
@@ -695,6 +746,7 @@
    applyAutomationsCanvasTransform();
   }
   function autoLayoutAutomationsCanvasNodes() {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson || !Array.isArray(automationsCanvasCurrentJson.nodes)) return;
    automationsCanvasCurrentJson.nodes.forEach((n, idx) => {
     n.position = [100 + idx * 300, 220 + (idx % 2 === 1 ? 28 : 0)];
@@ -933,7 +985,7 @@
     }
    }
    const node = (automationsCanvasCurrentJson && automationsCanvasCurrentJson.nodes || []).find(n => n.name === nodeName);
-   if (!node) return;
+   if (!node || isAutomationsCanvasReadOnly()) return;
    automationsCanvasDragState = {
     mode: 'node',
     nodeName: nodeName,
@@ -1252,8 +1304,19 @@
      </div>
     </div>
    `;
+   if (isAutomationsCanvasReadOnly()) {
+    pane.querySelectorAll('input, select, textarea').forEach(el => {
+     el.disabled = true;
+     el.classList.add('opacity-70', 'cursor-not-allowed');
+    });
+    pane.querySelectorAll('button').forEach(btn => {
+     btn.classList.add('hidden');
+     btn.disabled = true;
+    });
+   }
   }
   function updateAutomationNodeParam(key, val) {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson) return;
    const node = (automationsCanvasCurrentJson.nodes || []).find(n => n.name === automationsCanvasSelectedNodeName);
    if (!node) return;
@@ -1262,6 +1325,7 @@
    renderAutomationsCanvasAll();
   }
   function updateSelectedAutomationNodeWebhookPath(newPath) {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson) return;
    const node = (automationsCanvasCurrentJson.nodes || []).find(n => n.name === automationsCanvasSelectedNodeName);
    if (!node) return;
@@ -1272,6 +1336,7 @@
    renderAutomationsCanvasAll();
   }
   function updateAutomationIfCondition(dtype, idx, field, val) {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson) return;
    const node = (automationsCanvasCurrentJson.nodes || []).find(n => n.name === automationsCanvasSelectedNodeName);
    if (!node || !node.parameters || !node.parameters.conditions) return;
@@ -1282,6 +1347,7 @@
    }
   }
   function addAutomationIfStringCondition() {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson) return;
    const node = (automationsCanvasCurrentJson.nodes || []).find(n => n.name === automationsCanvasSelectedNodeName);
    if (!node) return;
@@ -1296,6 +1362,7 @@
    renderAutomationsCanvasAll();
   }
   function removeAutomationIfCondition(dtype, idx) {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson) return;
    const node = (automationsCanvasCurrentJson.nodes || []).find(n => n.name === automationsCanvasSelectedNodeName);
    if (!node || !node.parameters || !node.parameters.conditions) return;
@@ -1306,6 +1373,7 @@
    }
   }
   function renameSelectedAutomationNode(newNameRaw) {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson) return;
    const newName = String(newNameRaw || '').trim();
    const oldName = automationsCanvasSelectedNodeName;
@@ -1337,6 +1405,7 @@
    renderAutomationsCanvasAll();
   }
   function setAutomationNodeConnectionTarget(branchIdx, targetNodeName) {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson) return;
    const srcName = automationsCanvasSelectedNodeName;
    if (!srcName) return;
@@ -1350,6 +1419,7 @@
    renderAutomationsCanvasAll();
   }
   function addGenericNodeToAutomationsCanvas(kind) {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson || !Array.isArray(automationsCanvasCurrentJson.nodes)) {
     alert('Mag-upload muna ng .JSON file o mag-generate sa Ask AI para ma-unlock ang Automations Canvas!');
     return;
@@ -1457,6 +1527,7 @@
    showToast(`➕ Added "${newNode.name}" to Automations Canvas!`);
   }
   function deleteSelectedAutomationNode() {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson || !automationsCanvasSelectedNodeName) return;
    const target = automationsCanvasSelectedNodeName;
    automationsCanvasCurrentJson.nodes = (automationsCanvasCurrentJson.nodes || []).filter(n => n.name !== target);
@@ -1474,6 +1545,7 @@
    renderAutomationsCanvasAll();
   }
   function onAutomationsCanvasWorkflowNameInput(val) {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson) return;
    automationsCanvasCurrentJson.name = String(val || '').trim() || 'Automation Workflow';
    const normalInput = document.getElementById('auto-canvas-wf-name-input');
@@ -1483,6 +1555,7 @@
    syncRawJsonTextareaFromCanvas();
   }
   async function toggleAutomationsCanvasWorkflowActive() {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson) return;
    automationsCanvasIsActive = !automationsCanvasIsActive;
    automationsCanvasCurrentJson.active = automationsCanvasIsActive;
@@ -1491,6 +1564,7 @@
    showToast(automationsCanvasIsActive ? '🟢 Workflow ACTIVE in Production Mode!' : '⏸️ Workflow PAUSED.');
   }
   async function applyRawJsonEditToAutomationsCanvas() {
+   if (guardAutomationsReadOnlyAction()) return;
    const area = document.getElementById('auto-inspector-raw-json-textarea');
    if (!area || !area.value.trim()) return;
    try {
@@ -1529,6 +1603,7 @@
    showToast(`⬇️ Downloaded "${slug}.json"!`);
   }
   async function saveCurrentAutomationsCanvasWorkflow(silent = false) {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson) return;
    try {
     const res = await fetch('/api/automations/workflows/save', {
@@ -1561,6 +1636,7 @@
    }
   }
   async function deleteSelectedAutomationsCanvasWorkflow() {
+   if (guardAutomationsReadOnlyAction()) return;
    const sel = document.getElementById('auto-canvas-saved-wf-select');
    const targetId = String(automationsCanvasCurrentId || (sel && sel.value) || '').trim();
    if (!targetId) {
@@ -1596,6 +1672,7 @@
    }
   }
   async function executeAutomationsCanvasWorkflowTest() {
+   if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson) return;
    const runBtn = document.getElementById('auto-canvas-run-btn');
    const fsRunBtn = document.getElementById('auto-canvas-fs-run-btn');

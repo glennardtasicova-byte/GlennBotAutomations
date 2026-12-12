@@ -352,12 +352,20 @@ def _build_home_auth_template_context(request: Request) -> dict:
  is_popout = bool(str(request.query_params.get("popout_mode") or "").strip())
  safe_user = None
  if isinstance(sess, dict):
+  is_adm = bool(sess.get("is_admin"))
+  role_val = str(sess.get("role") or "client")
   safe_user = {
-  "role": str(sess.get("role") or "client"),
-  "is_admin": bool(sess.get("is_admin")),
-  "can_access_internal_api": bool(sess.get("can_access_internal_api")),
+  "role": role_val,
+  "is_admin": is_adm,
+  "is_registered_user": bool(sess.get("is_registered_user") or role_val == "registered"),
+  "can_access_internal_api": bool(sess.get("can_access_internal_api") if "can_access_internal_api" in sess else is_adm),
+  "can_access_logs": bool(sess.get("can_access_logs") if "can_access_logs" in sess else is_adm),
+  "can_edit_automations": bool(sess.get("can_edit_automations") if "can_edit_automations" in sess else is_adm),
+  "drive_subfolder": str(sess.get("drive_subfolder") or ""),
   "user_id": str(sess.get("user_id") or ""),
   "email": str(sess.get("email") or ""),
+  "first_name": str(sess.get("first_name") or ""),
+  "last_name": str(sess.get("last_name") or ""),
   "display_name": str(sess.get("display_name") or ""),
   }
  return {

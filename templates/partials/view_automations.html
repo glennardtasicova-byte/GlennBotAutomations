@@ -8,6 +8,14 @@
   <input type="file" id="automations-canvas-json-file-input" class="hidden" accept=".json,application/json" onchange="handleAutomationsCanvasFileUpload(this)">
   <!-- Top Header & Toolbar (Normal Dashboard Mode) -->
   <div id="auto-canvas-top-header-card" class="glass-panel rounded-2xl p-3.5 sm:p-4 border border-purple-500/40 shadow-[0_0_30px_rgba(168,85,247,0.12)] shrink-0">
+   <!-- Read-Only Mode Notice Banner (Visible to all non-Admin users including DASHBOARD_USER & Accounts.xlsx) -->
+   <div id="auto-canvas-readonly-banner" class="hidden mb-3 px-3.5 py-2.5 rounded-xl bg-amber-950/50 border border-amber-400/50 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
+    <div class="flex items-center gap-2">
+     <i class="fas fa-eye text-amber-400 shrink-0"></i>
+     <span><strong class="text-amber-300">Read-Only Mode:</strong> You can inspect saved automation workflows and node structures, but uploading, editing, running, or deleting <code class="font-mono text-amber-100">.JSON</code> workflows is restricted to the Administrator.</span>
+    </div>
+    <span class="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[10px] font-extrabold uppercase tracking-wider">View Only</span>
+   </div>
    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
     <div class="flex items-start sm:items-center gap-3.5">
      <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-purple-500/25 to-gb-cyan/20 border border-purple-400/50 flex items-center justify-center text-purple-300 shadow-[0_0_20px_rgba(168,85,247,0.25)] shrink-0">
@@ -36,17 +44,17 @@
       <i class="fas fa-expand text-gb-cyan"></i>
       <span>Fullscreen Canvas</span>
      </button>
-     <button type="button" onclick="document.getElementById('automations-canvas-json-file-input').click()"
+     <button type="button" id="auto-canvas-upload-json-btn" data-auto-admin-only="true" onclick="document.getElementById('automations-canvas-json-file-input').click()"
       class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-purple-500 to-indigo-500 hover:from-purple-400 hover:to-indigo-400 text-white font-extrabold text-xs shadow-[0_0_18px_rgba(168,85,247,0.4)] flex items-center gap-2 transition-all cursor-pointer">
       <i class="fas fa-file-upload"></i>
       <span>Upload .JSON File</span>
      </button>
-     <button type="button" onclick="openAskAiN8nModal()"
+     <button type="button" id="auto-canvas-ask-ai-btn" data-auto-admin-only="true" onclick="openAskAiN8nModal()"
       class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-gb-cyan to-emerald-400 text-slate-950 font-extrabold text-xs shadow-[0_0_18px_rgba(0,240,255,0.35)] flex items-center gap-2 transition-all cursor-pointer">
       <i class="fas fa-robot"></i>
       <span>Ask AI (.JSON)</span>
      </button>
-     <button type="button" onclick="openPasteAutomationJsonPrompt()"
+     <button type="button" id="auto-canvas-paste-json-btn" data-auto-admin-only="true" onclick="openPasteAutomationJsonPrompt()"
       class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Paste raw n8n JSON code directly">
       <i class="fas fa-paste text-purple-300"></i>
       <span>Paste JSON</span>
@@ -56,7 +64,7 @@
        class="bg-slate-900 border border-slate-700 focus:border-purple-400 rounded-xl px-3 py-2 text-xs text-slate-200 font-semibold focus:outline-none cursor-pointer max-w-[220px]">
        <option value="">-- Blank Canvas (No .JSON Loaded) --</option>
       </select>
-      <button type="button" id="auto-canvas-delete-wf-btn" onclick="deleteSelectedAutomationsCanvasWorkflow()" disabled
+      <button type="button" id="auto-canvas-delete-wf-btn" data-auto-admin-only="true" onclick="deleteSelectedAutomationsCanvasWorkflow()" disabled
        class="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 disabled:opacity-40 disabled:pointer-events-none border border-rose-500/50 text-rose-300 text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer" title="Delete selected .JSON workflow from the dropdown list">
        <i class="fas fa-trash-alt"></i>
        <span>Delete .JSON</span>
@@ -65,7 +73,7 @@
     </div>
    </div>
    <!-- Secondary Generic Nodes & Execution Toolbar (STRICTLY LOCKED until a .JSON file is loaded!) -->
-   <div id="auto-canvas-editing-toolbar" class="mt-4 pt-3.5 border-t border-slate-800/90 flex flex-wrap items-center justify-between gap-3 opacity-45 pointer-events-none select-none transition-all">
+   <div id="auto-canvas-editing-toolbar" data-auto-admin-only="true" class="mt-4 pt-3.5 border-t border-slate-800/90 flex flex-wrap items-center justify-between gap-3 opacity-45 pointer-events-none select-none transition-all">
     <div class="flex flex-wrap items-center gap-1.5">
      <span class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mr-1 flex items-center gap-1">
       <i class="fas fa-cubes text-purple-400"></i> Add Generic Node:
@@ -196,14 +204,14 @@
        <input type="text" id="auto-canvas-fs-name-input" placeholder="Workflow Name..."
         oninput="onAutomationsCanvasWorkflowNameInput(this.value)"
         class="bg-slate-900/90 border border-slate-700 focus:border-purple-400 rounded-xl px-2.5 py-1 text-xs font-extrabold text-white w-44 sm:w-56 focus:outline-none">
-       <button type="button" id="auto-canvas-fs-active-btn" onclick="toggleAutomationsCanvasWorkflowActive()"
+       <button type="button" id="auto-canvas-fs-active-btn" data-auto-admin-only="true" onclick="toggleAutomationsCanvasWorkflowActive()"
         class="px-2.5 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer">
         <span id="auto-canvas-fs-active-dot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
         <span id="auto-canvas-fs-active-label">ACTIVE</span>
        </button>
       </div>
       <!-- Quick Add Generic Nodes in Fullscreen -->
-      <div id="auto-canvas-fs-add-nodes-group" class="flex flex-wrap items-center gap-1 pr-2 border-r border-slate-800">
+      <div id="auto-canvas-fs-add-nodes-group" data-auto-admin-only="true" class="flex flex-wrap items-center gap-1 pr-2 border-r border-slate-800">
        <button type="button" onclick="addGenericNodeToAutomationsCanvas('if')"
         class="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 text-[11px] font-bold cursor-pointer" title="Add IF Node">+ IF</button>
        <button type="button" onclick="addGenericNodeToAutomationsCanvas('wait')"
@@ -218,7 +226,7 @@
         class="px-2 py-1 rounded-lg bg-gb-cyan/15 hover:bg-gb-cyan/30 border border-gb-cyan/40 text-gb-cyan text-[11px] font-bold cursor-pointer" title="Add Webhook Trigger Node">+ Trigger</button>
       </div>
       <!-- Quick Import / Switch Workflow in Fullscreen -->
-      <div class="flex items-center gap-1">
+      <div data-auto-admin-only="true" class="flex items-center gap-1">
        <button type="button" onclick="document.getElementById('automations-canvas-json-file-input').click()"
         class="px-2.5 py-1 rounded-xl bg-purple-500/25 hover:bg-purple-500/40 border border-purple-400/50 text-purple-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer" title="Upload .JSON File">
         <i class="fas fa-file-upload"></i>
@@ -233,12 +241,12 @@
      </div>
      <!-- Top-Right Floating Pill: Test Run, Save, Layout, Zoom, Floating Inspector Toggle & Exit Fullscreen -->
      <div class="pointer-events-auto flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-2xl bg-slate-950/85 backdrop-blur-xl border border-slate-700/80 shadow-[0_12px_40px_rgba(0,0,0,0.75)]">
-      <button type="button" id="auto-canvas-fs-run-btn" onclick="executeAutomationsCanvasWorkflowTest()"
+      <button type="button" id="auto-canvas-fs-run-btn" data-auto-admin-only="true" onclick="executeAutomationsCanvasWorkflowTest()"
        class="px-3 py-1 rounded-xl bg-gradient-to-r from-emerald-400 to-gb-cyan text-slate-950 font-extrabold text-xs shadow-[0_0_15px_rgba(16,185,129,0.4)] flex items-center gap-1.5 cursor-pointer">
        <i class="fas fa-play"></i>
        <span>Test Run</span>
       </button>
-      <button type="button" onclick="saveCurrentAutomationsCanvasWorkflow()"
+      <button type="button" data-auto-admin-only="true" onclick="saveCurrentAutomationsCanvasWorkflow()"
        class="px-2.5 py-1 rounded-xl bg-purple-500/25 hover:bg-purple-500/40 border border-purple-400/60 text-purple-200 text-xs font-bold flex items-center gap-1 cursor-pointer" title="Save Workflow">
        <i class="fas fa-save"></i>
        <span>Save</span>
@@ -247,7 +255,7 @@
        class="px-2 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-gb-cyan text-[11px] font-bold cursor-pointer" title="Download .JSON">
        <i class="fas fa-download"></i>
       </button>
-      <button type="button" id="auto-canvas-fs-delete-wf-btn" onclick="deleteSelectedAutomationsCanvasWorkflow()"
+      <button type="button" id="auto-canvas-fs-delete-wf-btn" data-auto-admin-only="true" onclick="deleteSelectedAutomationsCanvasWorkflow()"
        class="px-2 py-1 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/50 text-rose-300 text-[11px] font-bold cursor-pointer" title="Delete this saved .JSON workflow">
        <i class="fas fa-trash-alt"></i>
       </button>
@@ -311,7 +319,7 @@
         <p>• <strong class="text-gb-cyan">Webhook Trigger</strong>: Automatically acts as an <em>In-Dashboard Event Trigger</em> (`comment.received`, `message.received`, `email.received`, `sms.*`, `calendar.*`) — no external webhook server needed!</p>
         <p>• <strong class="text-amber-300">IF Node</strong>, <strong class="text-sky-300">Wait Node</strong>, <strong class="text-purple-300">Code Node (JS/Thread Grouping)</strong>, <strong class="text-emerald-300">HTTP Request (`/api/v1/*`)</strong> &amp; <strong class="text-pink-300">Set Fields</strong>.</p>
        </div>
-       <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+       <div id="auto-canvas-locked-actions" data-auto-admin-only="true" class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
         <button type="button" onclick="document.getElementById('automations-canvas-json-file-input').click()"
          class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-indigo-500 hover:from-purple-400 hover:to-indigo-400 text-white font-extrabold text-xs shadow-[0_0_20px_rgba(168,85,247,0.45)] flex items-center gap-2 transition-all cursor-pointer">
          <i class="fas fa-file-upload"></i>
@@ -327,6 +335,10 @@
          <i class="fas fa-bolt"></i>
          <span>Load Savvy Finds Thread .JSON</span>
         </button>
+       </div>
+       <div id="auto-canvas-readonly-locked-note" class="hidden p-3 rounded-xl bg-amber-500/10 border border-amber-400/35 text-amber-200 text-xs font-semibold">
+        <i class="fas fa-eye mr-1.5 text-amber-300"></i>
+        <span>Read-Only Mode: Select a saved workflow from the dropdown above to inspect its visual nodes and JSON structure.</span>
        </div>
       </div>
      </div>
@@ -388,7 +400,7 @@
      <div class="flex items-center justify-between">
       <span class="text-[11px] font-bold text-slate-300">Live n8n Workflow JSON</span>
       <div class="flex items-center gap-1.5">
-       <button type="button" onclick="applyRawJsonEditToAutomationsCanvas()"
+       <button type="button" id="auto-insp-apply-json-btn" data-auto-admin-only="true" onclick="applyRawJsonEditToAutomationsCanvas()"
         class="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-300 text-[11px] font-bold cursor-pointer">
         Apply JSON to Canvas
        </button>

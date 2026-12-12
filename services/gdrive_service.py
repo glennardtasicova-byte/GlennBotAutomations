@@ -216,6 +216,78 @@ def gdrive_ensure_vault_folder() -> str:
    _save_gdrive_auth_store(folder_id=fid)
    return fid
  return ""
+GDRIVE_USER_SUBFOLDERS_LOCK = threading.Lock()
+GDRIVE_USER_SUBFOLDERS_CACHE: Dict[str, str] = {}
+def sanitize_user_drive_folder_name(username: str) -> str:
+ """
+ Sanitizes a username into a safe single-level Google Drive folder name inside GOOGLE_DRIVE_FOLDER_NAME.
+ Prevents path traversal, slashes, or unsafe characters.
+ """
+ raw = str(username or "").strip()
+ if not raw:
+  return ""
+ clean = re.sub(r"[^a-zA-Z0-9._\- ]+", "_", raw).strip(" ._-")
+ clean = clean.replace("..", "_")
+ if not clean or clean in (".", ".."):
+  return ""
+ return clean[:64]
+def gdrive_ensure_user_subfolder(username: str) -> str:
+ """
+ Ensures a private subfolder named `<username>` exists inside the root GOOGLE_DRIVE_FOLDER_NAME folder.
+ Returns the subfolder's Google Drive folder ID, or '' if Drive is unavailable.
+ """
+ safe_name = sanitize_user_drive_folder_name(username)
+ if not safe_name:
+  return gdrive_ensure_vault_folder()
+ cache_key = safe_name.lower()
+ with GDRIVE_USER_SUBFOLDERS_LOCK:
+  cached = str(GDRIVE_USER_SUBFOLDERS_CACHE.get(cache_key) or "").strip()
+  if cached:
+   return cached
+ root_folder_id = gdrive_ensure_vault_folder()
+ if not root_folder_id:
+  return ""
+ acc_tok = gdrive_get_access_token(force_refresh=False)
+ headers = {"Authorization": f"Bearer {acc_tok}"}
+ escaped_name = safe_name.replace("\\", "\\\\").replace("'", "\\'")
+ q_str = (
+ f"mimeType='application/vnd.google-apps.folder' "
+ f"and name='{escaped_name}' "
+ f"and '{root_folder_id}' in parents "
+ f"and trashed=false"
+ )
+ search_resp = HTTP_SESSION.get(
+ "https://www.googleapis.com/drive/v3/files",
+ headers=headers,
+ params={"q": q_str, "fields": "files(id, name)", "pageSize": 5},
+ timeout=20
+ )
+ if search_resp.status_code == 200:
+  files = (search_resp.json() or {}).get("files") or []
+  if files and files[0].get("id"):
+   fid = str(files[0]["id"]).strip()
+   with GDRIVE_USER_SUBFOLDERS_LOCK:
+    GDRIVE_USER_SUBFOLDERS_CACHE[cache_key] = fid
+   return fid
+ create_resp = HTTP_SESSION.post(
+ "https://www.googleapis.com/drive/v3/files",
+ headers={**headers, "Content-Type": "application/json"},
+ json={
+ "name": safe_name,
+ "mimeType": "application/vnd.google-apps.folder",
+ "parents": [root_folder_id]
+ },
+ params={"fields": "id, name"},
+ timeout=20
+ )
+ if create_resp.status_code in (200, 201):
+  fid = str((create_resp.json() or {}).get("id") or "").strip()
+  if fid:
+   with GDRIVE_USER_SUBFOLDERS_LOCK:
+    GDRIVE_USER_SUBFOLDERS_CACHE[cache_key] = fid
+   print(f"[📁 GOOGLE DRIVE SUBFOLDER CREATED] {GOOGLE_DRIVE_FOLDER_NAME}/{safe_name} -> ID: {fid}")
+   return fid
+ return ""
 def gdrive_set_file_public_reader(gdrive_file_id: str) -> bool:
  fid = (gdrive_file_id or "").strip()
  if not fid:
@@ -240,14 +312,16 @@ filename: str,
 content_type: str = "application/octet-stream",
 total_size: int = 0,
 origin: str = "",
-vault_file_id: str = ""
+vault_file_id: str = "",
+parent_folder_id: str = ""
 ) -> str:
  acc_tok = gdrive_get_access_token(force_refresh=False)
- folder_id = ""
- try:
-  folder_id = gdrive_ensure_vault_folder()
- except Exception:
-  folder_id = ""
+ folder_id = str(parent_folder_id or "").strip()
+ if not folder_id:
+  try:
+   folder_id = gdrive_ensure_vault_folder()
+  except Exception:
+   folder_id = ""
  clean_name = os.path.basename(str(filename or "file").strip())
  clean_name = re.sub(r"^file_[a-fA-F0-9]{8,16}_+", "", clean_name) or "file"
  meta: Dict[str, Any] = {"name": clean_name}
@@ -310,7 +384,8 @@ original_filename: str,
 media_type: str = "video",
 is_thumb: bool = False,
 custom_subfolder: str = "",
-custom_file_prefix: str = ""
+custom_file_prefix: str = "",
+parent_folder_id: str = ""
 ) -> Dict[str, Any]:
  if not file_bytes:
   raise ValueError("Cannot upload empty file bytes to Google Drive.")
@@ -338,7 +413,8 @@ custom_file_prefix: str = ""
  filename=gdrive_filename,
  content_type=content_type,
  total_size=total_size,
- vault_file_id=vault_fid
+ vault_file_id=vault_fid,
+ parent_folder_id=parent_folder_id
  )
  up_resp = HTTP_SESSION.put(
  session_uri,

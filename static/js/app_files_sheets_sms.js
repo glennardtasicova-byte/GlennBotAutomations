@@ -62,14 +62,24 @@
     if (btnLabel) btnLabel.textContent = 'Reconnect Google Drive';
     if (pasteBox) pasteBox.classList.add('hidden');
    } else {
+    const isAdminUser = Boolean(window.gbAuthState && window.gbAuthState.user && window.gbAuthState.user.is_admin);
+    const folderLabel = escapeHTML(gdriveAuthState.folder_name || 'GlennBot_Media_Vault');
     if (banner) banner.className = 'p-3 rounded-xl bg-amber-950/25 border border-amber-500/50 mb-3 shrink-0 flex flex-col gap-2.5';
-    if (titleEl) titleEl.textContent = 'One-Time Setup: Authorize Your Google Drive Account';
+    if (titleEl) {
+     titleEl.textContent = isAdminUser
+      ? 'One-Time Setup: Authorize Your Google Drive Account'
+      : 'Private Google Drive Folder Ready Once Admin Authorizes Drive';
+    }
     if (badge) {
      badge.className = 'text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/50';
-     badge.innerHTML = `<i class="fas fa-exclamation-circle mr-1"></i>Authorization Required Once`;
+     badge.innerHTML = isAdminUser
+      ? `<i class="fas fa-exclamation-circle mr-1"></i>Authorization Required Once`
+      : `<i class="fas fa-lock mr-1"></i>Admin Drive Pending`;
     }
     if (descEl) {
-     descEl.innerHTML = `Click <strong>"Connect Google Drive"</strong> on the right to sign in with Google and link your <code class="text-emerald-300">GlennBot_Media_Vault</code> folder.`;
+     descEl.innerHTML = isAdminUser
+      ? `Click <strong>"Connect Google Drive"</strong> on the right to sign in with Google and link your <code class="text-emerald-300">${folderLabel}</code> folder.`
+      : `Your private folder <code class="text-emerald-300">${folderLabel}</code> is isolated from all other users and will sync automatically once the Administrator authorizes Google Drive.`;
     }
     if (btnLabel) btnLabel.textContent = 'Connect Google Drive';
    }
@@ -3401,14 +3411,118 @@
     if (eyeIcon) eyeIcon.className = 'fas fa-eye';
    }
   }
+  function showGlennBotRegisterAlert(msg, isSuccess = false) {
+   const box = document.getElementById('gb-register-alert-box');
+   const txt = document.getElementById('gb-register-alert-text');
+   const icon = document.getElementById('gb-register-alert-icon');
+   if (!box || !txt) return;
+   box.classList.remove('hidden', 'border-rose-500/60', 'bg-rose-950/60', 'text-rose-200', 'border-emerald-500/60', 'bg-emerald-950/60', 'text-emerald-200');
+   if (isSuccess) {
+    box.classList.add('border-emerald-500/60', 'bg-emerald-950/60', 'text-emerald-200');
+    if (icon) icon.className = 'fas fa-check-circle text-emerald-400 mt-0.5 shrink-0';
+   } else {
+    box.classList.add('border-rose-500/60', 'bg-rose-950/60', 'text-rose-200');
+    if (icon) icon.className = 'fas fa-exclamation-triangle text-rose-400 mt-0.5 shrink-0';
+   }
+   txt.textContent = msg;
+  }
+  function showGlennBotAuthCard(mode = 'login') {
+   const loginCard = document.getElementById('gb-login-gate-card');
+   const regCard = document.getElementById('gb-register-gate-card');
+   const verifying = document.getElementById('gb-login-gate-verifying');
+   if (verifying) {
+    verifying.classList.add('hidden');
+    verifying.classList.remove('flex');
+   }
+   if (mode === 'register') {
+    if (loginCard) loginCard.classList.add('hidden');
+    if (regCard) regCard.classList.remove('hidden');
+    const regAlert = document.getElementById('gb-register-alert-box');
+    if (regAlert) regAlert.classList.add('hidden');
+    const fnEl = document.getElementById('gb-reg-first-name');
+    if (fnEl) setTimeout(() => fnEl.focus(), 40);
+   } else {
+    if (regCard) regCard.classList.add('hidden');
+    if (loginCard) loginCard.classList.remove('hidden');
+   }
+  }
+  function toggleGlennBotRegisterPasswordVisibility() {
+   const pwdInput = document.getElementById('gb-reg-password');
+   const confirmInput = document.getElementById('gb-reg-confirm-password');
+   const eyeIcon = document.getElementById('gb-reg-pwd-eye');
+   if (!pwdInput) return;
+   const nextType = pwdInput.type === 'password' ? 'text' : 'password';
+   pwdInput.type = nextType;
+   if (confirmInput) confirmInput.type = nextType;
+   if (eyeIcon) eyeIcon.className = nextType === 'text' ? 'fas fa-eye-slash' : 'fas fa-eye';
+  }
+  async function submitGlennBotAccountRegistration(event) {
+   if (event) event.preventDefault();
+   const first_name = String(document.getElementById('gb-reg-first-name')?.value || '').trim();
+   const last_name = String(document.getElementById('gb-reg-last-name')?.value || '').trim();
+   const username = String(document.getElementById('gb-reg-username')?.value || '').trim();
+   const email = String(document.getElementById('gb-reg-email')?.value || '').trim();
+   const password = String(document.getElementById('gb-reg-password')?.value || '');
+   const confirm_password = String(document.getElementById('gb-reg-confirm-password')?.value || '');
+   const btn = document.getElementById('gb-register-submit-btn');
+   if (!first_name || !last_name || !username || !email || !password) {
+    showGlennBotRegisterAlert('Please fill in all required fields.');
+    return;
+   }
+   if (password.length < 6) {
+    showGlennBotRegisterAlert('Password must be at least 6 characters long.');
+    return;
+   }
+   if (password !== confirm_password) {
+    showGlennBotRegisterAlert('Passwords do not match. Please re-enter your password.');
+    return;
+   }
+   const origHtml = btn ? btn.innerHTML : '';
+   if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i><span>Creating Account...</span>';
+   }
+   try {
+    const res = await fetch('/api/auth/register', {
+     method: 'POST',
+     headers: { 'Content-Type': 'application/json' },
+     body: JSON.stringify({ first_name, last_name, username, email, password })
+    });
+    const data = await res.json();
+    if (!res.ok || data.status !== 'success') {
+     showGlennBotRegisterAlert(data.message || 'Could not create account. Please check your details.');
+     return;
+    }
+    showGlennBotRegisterAlert(data.message || 'Account created! Opening your dashboard...', true);
+    const formEl = document.getElementById('gb-register-account-form');
+    if (formEl) formEl.reset();
+    await unlockGlennBotDashboardWithSession(
+     data.session_token,
+     data.user,
+     data.user_settings || null,
+     data.settings_profile || null
+    );
+    showToast(`🎉 Welcome, ${data.user?.user_id || username}! Your private workspace is ready.`);
+   } catch (err) {
+    showGlennBotRegisterAlert('Network error while creating your account. Please try again.');
+   } finally {
+    if (btn) {
+     btn.disabled = false;
+     btn.innerHTML = origHtml;
+    }
+   }
+  }
   function applyDashboardAuthRoleUI(userObj) {
    window.gbCurrentAuthUser = userObj || null;
    const isAdmin = Boolean(userObj && userObj.is_admin);
+   const isRegistered = Boolean(userObj && (userObj.role === 'registered' || userObj.is_registered_user));
    const headerInternalBtn = document.getElementById('header-internal-api-btn');
    const sidebarInternalBtn = document.getElementById('sidebar-internal-api-btn');
    const manageModalInternalBtn = document.getElementById('manage-api-internal-n8n-btn');
+   const logsTabBtn = document.getElementById('tab-btn-logs');
+   const logsView = document.getElementById('view-logs');
+   const gdriveAdminActions = document.getElementById('gdrive-admin-oauth-actions');
    const roleBadge = document.getElementById('header-auth-role-badge');
-   const roleText = document.getElementById('header-auth-role-text');
    if (isAdmin) {
     if (headerInternalBtn) {
      headerInternalBtn.classList.remove('!hidden');
@@ -3422,12 +3536,20 @@
      manageModalInternalBtn.classList.remove('hidden');
      manageModalInternalBtn.style.display = '';
     }
-    if (roleBadge && roleText) {
+    if (logsTabBtn) {
+     logsTabBtn.classList.remove('hidden');
+     logsTabBtn.style.display = '';
+    }
+    if (gdriveAdminActions) {
+     gdriveAdminActions.classList.remove('hidden');
+     gdriveAdminActions.style.display = '';
+    }
+    if (roleBadge) {
      roleBadge.className = 'hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[10px] font-bold border border-emerald-500/50 bg-emerald-950/60 text-emerald-300';
-     roleBadge.innerHTML = `<i class="fas fa-user-shield text-emerald-400"></i><span>ADMIN • ${userObj.email || 'glennardtasico@gmail.com'}</span>`;
+     roleBadge.innerHTML = `<i class="fas fa-user-shield text-emerald-400"></i><span>ADMIN • ${escapeHTML(userObj.email || 'glennardtasico@gmail.com')}</span>`;
     }
    } else {
-    // Restricted Client Account: Hide all Internal API (n8n) buttons & close modal if open
+    // Non-admin (DASHBOARD_USER or Registered Account): Hide Internal API (n8n), Logs, and Admin Google Drive OAuth controls
     if (headerInternalBtn) {
      headerInternalBtn.classList.add('!hidden');
      headerInternalBtn.style.display = 'none';
@@ -3440,26 +3562,42 @@
      manageModalInternalBtn.classList.add('hidden');
      manageModalInternalBtn.style.display = 'none';
     }
+    if (logsTabBtn) {
+     logsTabBtn.classList.add('hidden');
+     logsTabBtn.style.display = 'none';
+    }
+    if (logsView) {
+     logsView.classList.add('hidden');
+    }
+    if (gdriveAdminActions) {
+     gdriveAdminActions.classList.add('hidden');
+     gdriveAdminActions.style.display = 'none';
+    }
     const internalModal = document.getElementById('internal-api-n8n-modal');
     if (internalModal && !internalModal.classList.contains('hidden')) {
      internalModal.classList.add('hidden');
     }
-    if (roleBadge) {
-     const uidLabel = (userObj && userObj.user_id) ? userObj.user_id : 'Client';
-     roleBadge.className = 'hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[10px] font-bold border border-gb-cyan/40 bg-slate-900/90 text-gb-cyan';
-     roleBadge.innerHTML = `<i class="fas fa-user-lock text-gb-cyan"></i><span>CLIENT • ${uidLabel}</span>`;
+    if (typeof activeTab !== 'undefined' && activeTab === 'logs' && typeof switchTab === 'function') {
+     switchTab('scheduler');
     }
+    if (roleBadge) {
+     const uidLabel = (userObj && userObj.user_id) ? userObj.user_id : 'User';
+     const prefix = isRegistered ? 'USER' : 'CLIENT';
+     const iconCls = isRegistered ? 'fa-user-circle' : 'fa-user-lock';
+     roleBadge.className = 'hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[10px] font-bold border border-gb-cyan/40 bg-slate-900/90 text-gb-cyan';
+     roleBadge.innerHTML = `<i class="fas ${iconCls} text-gb-cyan"></i><span>${prefix} • ${escapeHTML(uidLabel)}</span>`;
+    }
+   }
+   if (typeof automationsCanvasServerReadOnly !== 'undefined') {
+    automationsCanvasServerReadOnly = !isAdmin;
+   }
+   if (typeof applyAutomationsCanvasReadOnlyUI === 'function') {
+    applyAutomationsCanvasReadOnlyUI();
    }
   }
   function showGlennBotLoginGateForm() {
    const gate = document.getElementById('glennbot-login-gate-overlay');
-   const card = document.getElementById('gb-login-gate-card');
-   const verifying = document.getElementById('gb-login-gate-verifying');
-   if (verifying) {
-    verifying.classList.add('hidden');
-    verifying.classList.remove('flex');
-   }
-   if (card) card.classList.remove('hidden');
+   showGlennBotAuthCard('login');
    if (gate) gate.classList.remove('hidden');
   }
   async function unlockGlennBotDashboardWithSession(sessionToken, userObj, preloadedSettings = null, preloadedProfile = null) {
@@ -3470,12 +3608,14 @@
    }
    const gate = document.getElementById('glennbot-login-gate-overlay');
    const card = document.getElementById('gb-login-gate-card');
+   const regCard = document.getElementById('gb-register-gate-card');
    const verifying = document.getElementById('gb-login-gate-verifying');
    if (gate) gate.classList.add('hidden');
    if (verifying) {
     verifying.classList.add('hidden');
     verifying.classList.remove('flex');
    }
+   if (regCard) regCard.classList.add('hidden');
    if (card) card.classList.remove('hidden');
    applyDashboardAuthRoleUI(userObj);
    await loadUserSettings(preloadedSettings, preloadedProfile);
@@ -3489,7 +3629,7 @@
    const user_id = (uidEl ? uidEl.value : '').trim();
    const password = (pwdEl ? pwdEl.value : '').trim();
    if (!user_id || !password) {
-    showGlennBotLoginAlert('Please enter both your User ID and Password.');
+    showGlennBotLoginAlert('Please enter both your User Name / User ID and Password.');
     return;
    }
    const origHtml = btn ? btn.innerHTML : '';
@@ -3505,13 +3645,14 @@
     });
     const data = await res.json();
     if (!res.ok || data.status !== 'success') {
-     showGlennBotLoginAlert(data.message || 'Invalid User ID or Password. Access Denied.');
+     showGlennBotLoginAlert(data.message || 'Invalid User Name / ID or Password. Access Denied.');
      return;
     }
-    showGlennBotLoginAlert('Client credentials verified! Opening dashboard...', true);
+    showGlennBotLoginAlert('Credentials verified! Opening dashboard...', true);
     if (pwdEl) pwdEl.value = '';
     await unlockGlennBotDashboardWithSession(data.session_token, data.user, data.user_settings || null, data.settings_profile || null);
-    showToast(`🔓 Signed in as Client (${data.user?.user_id || user_id})`);
+    const roleLbl = data.user?.role === 'registered' ? 'Account' : 'Client';
+    showToast(`🔓 Signed in as ${roleLbl} (${data.user?.user_id || user_id})`);
    } catch (err) {
     showGlennBotLoginAlert('Network error while verifying credentials. Please make sure main.py is running.');
    } finally {
@@ -3553,7 +3694,7 @@
       gbAdminOAuthPollTimer = null;
       showGlennBotLoginAlert(d.message || 'Administrator verified!', true);
       await unlockGlennBotDashboardWithSession(d.session_token, d.user, d.user_settings || null, d.settings_profile || null);
-      showToast(`🛡️ Welcome Administrator (${d.user.email || 'glennardtasico@gmail.com'})! Internal API (n8n) Unlocked.`);
+      showToast(`🛡️ Welcome Administrator (${d.user.email || 'glennardtasico@gmail.com'})! Full Admin Access Unlocked.`);
      } else if (d && d.status === 'error') {
       clearInterval(gbAdminOAuthPollTimer);
       gbAdminOAuthPollTimer = null;
@@ -3572,7 +3713,7 @@
    if (data.status === 'success' && data.session_token && data.user) {
     showGlennBotLoginAlert(data.message || 'Administrator verified!', true);
     await unlockGlennBotDashboardWithSession(data.session_token, data.user, data.user_settings || null, data.settings_profile || null);
-    showToast(`🛡️ Welcome Administrator (${data.user.email || 'glennardtasico@gmail.com'})! Internal API (n8n) Unlocked.`);
+    showToast(`🛡️ Welcome Administrator (${data.user.email || 'glennardtasico@gmail.com'})! Full Admin Access Unlocked.`);
    } else {
     showGlennBotLoginAlert(data.message || 'Administrator Google OAuth Access Denied.');
    }
@@ -3586,18 +3727,22 @@
     localStorage.removeItem('gb_auth_session_token');
    } catch (_) {}
    window.gbCurrentAuthUser = null;
-   // Automatically remove glennardtasico@gmail.com from frontend Email Modal state so it never duplicates
+   window.gbDashboardInitialized = false;
+   // Reset client-side cached data so switching accounts never leaks stale UI state
+   vaultFilesList = [];
+   if (typeof savedSpreadsheetsList !== 'undefined') savedSpreadsheetsList = [];
+   if (typeof crmContactsList !== 'undefined') crmContactsList = [];
+   if (typeof socialAccounts !== 'undefined') socialAccounts = [];
+   if (typeof allScheduledPosts !== 'undefined') allScheduledPosts = [];
+   if (typeof conversationsList !== 'undefined') conversationsList = [];
+   if (typeof commentsList !== 'undefined') commentsList = [];
+   if (typeof automationsCanvasCurrentId !== 'undefined') automationsCanvasCurrentId = '';
+   if (typeof automationsCanvasCurrentJson !== 'undefined') automationsCanvasCurrentJson = null;
+   if (typeof automationsCanvasServerReadOnly !== 'undefined') automationsCanvasServerReadOnly = null;
    if (typeof emailAccountsList !== 'undefined' && Array.isArray(emailAccountsList)) {
-    emailAccountsList = emailAccountsList.filter(acc => {
-     const addr = String((acc && acc.email_address) || '').trim().toLowerCase();
-     return addr !== 'glennardtasico@gmail.com';
-    });
-    if (emailAccountsList.length > 0) {
-     activeEmailAccountId = emailAccountsList[0].id;
-    } else {
-     activeEmailAccountId = '';
-     activeEmailMessages = [];
-    }
+    emailAccountsList = [];
+    activeEmailAccountId = '';
+    activeEmailMessages = [];
     if (typeof renderEmailPlatformColumnCards === 'function') renderEmailPlatformColumnCards();
     if (typeof updateEmailBadgesAndSelectors === 'function') updateEmailBadgesAndSelectors();
     if (typeof renderEmailMessagesList === 'function') renderEmailMessagesList();

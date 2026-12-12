@@ -53,13 +53,136 @@ ANALYTICS_CACHE: Dict[str, Any] = {
 }
 ANALYTICS_SYNC_LOCK = threading.Lock()
 # ==============================================================================
-# --- MANAGE EXTERNAL API KEYS ENDPOINTS ---
+# --- MANAGE EXTERNAL API KEYS ENDPOINTS (WITH PER-USER ISOLATION FOR REGISTERED ACCOUNTS) ---
 # ==============================================================================
+import os as _ak_os
+import io as _ak_io
+import json as _ak_json
+import time as _ak_time
+import cloudinary.api as _ak_cloud_api
+import cloudinary.uploader as _ak_cloud_uploader
+from core.config import (
+ BASE_DIR as _AK_BASE_DIR,
+ CLOUDINARY_CLOUD_NAME as _AK_CLOUD_NAME,
+ CLOUDINARY_API_KEY as _AK_CLOUD_KEY,
+ CLOUDINARY_API_SECRET as _AK_CLOUD_SECRET,
+)
+_USER_EXT_KEYS_LOCK = threading.Lock()
+_USER_EXT_KEYS_CACHE_PATH = _ak_os.path.join(_AK_BASE_DIR, "registered_user_external_keys_cache.json")
+_USER_EXT_KEYS_CLOUDINARY_ID = "glennbot_config/registered_user_external_keys_v1.json"
+_USER_EXT_KEYS_STORE: Dict[str, Any] = {"loaded": False, "by_user": {}}
+
+def _resolve_registered_user_scope_from_request(request: Optional[Request]) -> str:
+ """Returns lowercase username if the request is from a registered Accounts.xlsx user, else ''."""
+ if request is None:
+  return ""
+ try:
+  import routers.settings_rbac_routes as _rbac_mod
+  sess = _rbac_mod._get_authenticated_dashboard_session(request)
+  if sess and str(sess.get("role") or "").lower() == "registered":
+   return str(sess.get("user_id") or "").strip().lower()
+ except Exception:
+  pass
+ return ""
+
+def _load_registered_user_ext_keys_store(force_cloud: bool = False) -> Dict[str, Any]:
+ with _USER_EXT_KEYS_LOCK:
+  if _USER_EXT_KEYS_STORE.get("loaded") and not force_cloud:
+   return _USER_EXT_KEYS_STORE
+  by_user: Dict[str, Any] = {}
+  loaded_cloud = False
+  if _AK_CLOUD_NAME and _AK_CLOUD_KEY and _AK_CLOUD_SECRET:
+   try:
+    res = _ak_cloud_api.resource(_USER_EXT_KEYS_CLOUDINARY_ID, resource_type="raw")
+    sec_url = (res or {}).get("secure_url")
+    if sec_url:
+     sep = "&" if "?" in sec_url else "?"
+     r = HTTP_SESSION.get(f"{sec_url}{sep}_t={int(_ak_time.time())}", timeout=10)
+     if r.status_code == 200:
+      d = r.json() or {}
+      if isinstance(d.get("by_user"), dict):
+       by_user = d["by_user"]
+       loaded_cloud = True
+   except Exception:
+    pass
+  if not loaded_cloud and _ak_os.path.exists(_USER_EXT_KEYS_CACHE_PATH):
+   try:
+    with open(_USER_EXT_KEYS_CACHE_PATH, "r", encoding="utf-8") as f:
+     d = _ak_json.load(f) or {}
+     if isinstance(d.get("by_user"), dict):
+      by_user = d["by_user"]
+   except Exception:
+    pass
+  _USER_EXT_KEYS_STORE["by_user"] = by_user
+  _USER_EXT_KEYS_STORE["loaded"] = True
+  return _USER_EXT_KEYS_STORE
+
+def _save_registered_user_ext_keys_store() -> bool:
+ with _USER_EXT_KEYS_LOCK:
+  payload = {
+  "version": 1,
+  "updated_at": datetime.now(pytz.timezone("Asia/Manila")).isoformat(),
+  "by_user": _USER_EXT_KEYS_STORE.get("by_user") or {}
+  }
+  raw_bytes = _ak_json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+  try:
+   with open(_USER_EXT_KEYS_CACHE_PATH, "w", encoding="utf-8") as f:
+    f.write(raw_bytes.decode("utf-8"))
+  except Exception:
+   pass
+ if _AK_CLOUD_NAME and _AK_CLOUD_KEY and _AK_CLOUD_SECRET:
+  try:
+   _ak_cloud_uploader.upload(
+   _ak_io.BytesIO(raw_bytes),
+   resource_type="raw",
+   public_id=_USER_EXT_KEYS_CLOUDINARY_ID,
+   overwrite=True,
+   invalidate=True
+   )
+   return True
+  except Exception:
+   pass
+ return True
+
+def _format_registered_user_ext_keys_response(username: str) -> Dict[str, Any]:
+ store = _load_registered_user_ext_keys_store(force_cloud=False)
+ u_bucket = (store.get("by_user") or {}).get(username) or {"entries": [], "preferred_active_key": ""}
+ entries = list(u_bucket.get("entries") or [])
+ pref_key = str(u_bucket.get("preferred_active_key") or "").strip()
+ active_key = pref_key or (str(entries[0].get("api_key") or "") if entries else "")
+ out_keys = []
+ for idx, item in enumerate(entries):
+  raw_k = str(item.get("api_key") or "").strip()
+  is_cur = (raw_k == active_key) if active_key else (idx == 0)
+  out_keys.append({
+  "id": str(item.get("id") or _make_key_id(raw_k)),
+  "masked_key": _mask_api_key(raw_k),
+  "is_env": False,
+  "added_at": str(item.get("added_at") or ""),
+  "connected_count": 0,
+  "max_limit": MAX_ACCOUNTS_PER_EXTERNAL_API,
+  "is_full": False,
+  "is_current_slot": is_cur,
+  "status": "In use" if is_cur else "Buffer",
+  "account_names": [],
+  "order_index": idx
+  })
+ return {
+ "status": "success",
+ "isolated_user_scope": username,
+ "masked_active_key": _mask_api_key(active_key) if active_key else "None configured",
+ "total_saved_keys": len(out_keys),
+ "keys": out_keys
+ }
+
 class ExternalApiKeyPayload(BaseModel):
  api_key: str
 @router.get("/api/external_api/keys")
 @router.get("/api/zernio/api_key")
-def get_external_api_keys_history(refresh: bool = True):
+def get_external_api_keys_history(request: Request, refresh: bool = True):
+ reg_user = _resolve_registered_user_scope_from_request(request)
+ if reg_user:
+  return _format_registered_user_ext_keys_response(reg_user)
  pool = evaluate_external_api_pool_status(force_refresh=refresh)
  active_key = get_active_zernio_key()
  return {
@@ -85,10 +208,40 @@ def get_external_api_keys_history(refresh: bool = True):
  }
 @router.post("/api/external_api/keys")
 @router.post("/api/zernio/api_key")
-def add_external_api_key_to_pool(payload: ExternalApiKeyPayload):
+def add_external_api_key_to_pool(payload: ExternalApiKeyPayload, request: Request):
  new_key = (payload.api_key or "").strip()
  if not new_key:
   return {"status": "error", "message": "Please paste your External API Key."}
+ reg_user = _resolve_registered_user_scope_from_request(request)
+ if reg_user:
+  store = _load_registered_user_ext_keys_store(force_cloud=False)
+  with _USER_EXT_KEYS_LOCK:
+   u_bucket = store.setdefault("by_user", {}).setdefault(reg_user, {"entries": [], "preferred_active_key": ""})
+   entries = list(u_bucket.get("entries") or [])
+   if any(str(e.get("api_key") or "").strip() == new_key for e in entries):
+    return {"status": "error", "message": "This External API Key is already listed in your Manage API history."}
+  prof_check = get_zernio_default_profile_id(api_key=new_key)
+  if not prof_check.get("profile_id"):
+   return {"status": "error", "message": f"Invalid External API Key: {prof_check.get('error')}"}
+  now_label = datetime.now(pytz.timezone("Asia/Manila")).strftime("%b %d, %Y • %I:%M %p")
+  new_entry = {
+  "id": _make_key_id(new_key),
+  "api_key": new_key,
+  "added_at": now_label,
+  "forced_in_use": True
+  }
+  with _USER_EXT_KEYS_LOCK:
+   u_bucket = _USER_EXT_KEYS_STORE.setdefault("by_user", {}).setdefault(reg_user, {"entries": [], "preferred_active_key": ""})
+   u_bucket.setdefault("entries", []).append(new_entry)
+   if not u_bucket.get("preferred_active_key"):
+    u_bucket["preferred_active_key"] = new_key
+  _save_registered_user_ext_keys_store()
+  resp_data = _format_registered_user_ext_keys_response(reg_user)
+  resp_data["message"] = "External API Key saved to your personal Manage API workspace!"
+  resp_data["masked_key"] = _mask_api_key(new_key)
+  resp_data["assigned_status"] = "In use"
+  resp_data["total_keys"] = resp_data["total_saved_keys"]
+  return resp_data
  existing_keys = get_all_zernio_keys()
  if new_key in existing_keys:
   return {"status": "error", "message": "This External API Key is already listed in your Manage API history."}
@@ -143,13 +296,28 @@ def add_external_api_key_to_pool(payload: ExternalApiKeyPayload):
  ]
  }
 @router.post("/api/external_api/keys/{key_id}/activate")
-def set_external_api_key_in_use(key_id: str):
+def set_external_api_key_in_use(key_id: str, request: Request):
+ reg_user = _resolve_registered_user_scope_from_request(request)
+ if reg_user:
+  _load_registered_user_ext_keys_store(force_cloud=False)
+  found = False
+  with _USER_EXT_KEYS_LOCK:
+   u_bucket = (_USER_EXT_KEYS_STORE.get("by_user") or {}).get(reg_user) or {}
+   for entry in (u_bucket.get("entries") or []):
+    if str(entry.get("id") or "") == key_id:
+     u_bucket["preferred_active_key"] = entry["api_key"]
+     found = True
+     break
+  if not found:
+   return {"status": "error", "message": "API Key not found."}
+  _save_registered_user_ext_keys_store()
+  return _format_registered_user_ext_keys_response(reg_user)
  if not EXTERNAL_KEYS_STATE["loaded_from_cloudinary"]:
   load_external_keys_from_cloudinary()
  if key_id == "env_default" and ENV_EXTERNAL_API_KEY:
   EXTERNAL_KEYS_STATE["preferred_active_key"] = ENV_EXTERNAL_API_KEY
   sync_external_keys_to_cloudinary()
-  return get_external_api_keys_history(refresh=True)
+  return get_external_api_keys_history(request=request, refresh=True)
  found = False
  for entry in EXTERNAL_KEYS_STATE.get("cloudinary_entries", []):
   if entry.get("id") == key_id:
@@ -160,9 +328,28 @@ def set_external_api_key_in_use(key_id: str):
  if not found:
   return {"status": "error", "message": "API Key not found."}
  sync_external_keys_to_cloudinary()
- return get_external_api_keys_history(refresh=True)
+ return get_external_api_keys_history(request=request, refresh=True)
 @router.delete("/api/external_api/keys/{key_id}")
-def delete_external_api_key_from_cloudinary(key_id: str):
+def delete_external_api_key_from_cloudinary(key_id: str, request: Request):
+ reg_user = _resolve_registered_user_scope_from_request(request)
+ if reg_user:
+  _load_registered_user_ext_keys_store(force_cloud=False)
+  removed = False
+  with _USER_EXT_KEYS_LOCK:
+   u_bucket = (_USER_EXT_KEYS_STORE.get("by_user") or {}).get(reg_user) or {}
+   before = list(u_bucket.get("entries") or [])
+   target = next((e for e in before if str(e.get("id") or "") == key_id), None)
+   if target:
+    u_bucket["entries"] = [e for e in before if str(e.get("id") or "") != key_id]
+    if u_bucket.get("preferred_active_key") == target.get("api_key"):
+     u_bucket["preferred_active_key"] = ""
+    removed = True
+  if not removed:
+   return {"status": "error", "message": "API key not found."}
+  _save_registered_user_ext_keys_store()
+  res_obj = _format_registered_user_ext_keys_response(reg_user)
+  res_obj["removed_accounts_count"] = 0
+  return res_obj
  if key_id == "env_default":
   return {
   "status": "error",
@@ -269,7 +456,7 @@ def delete_external_api_key_from_cloudinary(key_id: str):
  ZERNIO_POSTS_CACHE["last_fetched"] = 0.0
  ZERNIO_COMMENTED_POSTS_CACHE["last_fetched"] = 0.0
  ANALYTICS_CACHE["by_period"].clear()
- history_res = get_external_api_keys_history(refresh=True)
+ history_res = get_external_api_keys_history(request=request, refresh=True)
  history_res["removed_accounts_count"] = removed_accounts_count
  return history_res
 @router.get("/api/social/accounts")

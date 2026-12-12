@@ -227,6 +227,7 @@ def _resolve_settings_profile_identity(sess: Optional[Dict[str, Any]]) -> Tuple[
  """
     Resolves (profile_key, role_label, account_display) based on who is logged in:
       - Administrator ('glennardtasico@gmail.com') -> ('admin:glennardtasico@gmail.com', 'admin', 'Administrator (glennardtasico@gmail.com)')
+      - Registered User (Accounts.xlsx) -> ('registered:<username>', 'registered', 'User (<username>)')
       - Client (.env DASHBOARD_USER_ID) -> ('client:<user_id>', 'client', 'Client (<user_id>)')
     """
  cfg = _get_live_env_auth_config()
@@ -238,7 +239,11 @@ def _resolve_settings_profile_identity(sess: Optional[Dict[str, Any]]) -> Tuple[
   if is_admin:
    admin_em = cfg["admin_email"].lower()
    return (f"admin:{admin_em}", "admin", f"Administrator ({admin_em})")
+  role_val = str(sess.get("role") or "client").lower()
   uid = str(sess.get("user_id") or cfg["user_id"] or "glennbot_client").strip()
+  if role_val == "registered":
+   disp = str(sess.get("display_name") or uid).strip()
+   return (f"registered:{uid.lower()}", "registered", f"Account ({disp})")
   return (f"client:{uid.lower()}", "client", f"Client ({uid})")
  default_uid = str(cfg.get("user_id") or "glennbot_client").strip()
  return (f"client:{default_uid.lower()}", "client", f"Client ({default_uid})")
@@ -255,6 +260,267 @@ def _get_user_settings_for_session(sess: Optional[Dict[str, Any]], force_cloud: 
  "updated_at": str(saved_entry.get("updated_at") or ""),
  "settings": norm_settings
  }
+# ==============================================================================
+# --- MULTI-USER REGISTRATION & ACCOUNTS.XLSX SYNC ENGINE ---
+# ==============================================================================
+ACCOUNTS_WORKBOOK_TITLE = "Accounts.xlsx"
+LOCAL_REGISTERED_ACCOUNTS_CACHE_PATH = os.path.join(BASE_DIR, "registered_accounts_cache.json")
+REGISTERED_ACCOUNTS_LOCK = threading.Lock()
+REGISTERED_ACCOUNTS_MEMORY: Dict[str, Any] = {
+ "loaded_ts": 0.0,
+ "accounts": []
+}
+_RESERVED_ACCOUNT_USERNAMES = {
+ "admin", "administrator", "root", "system", "glennbot", "default",
+ "public", "api", "files", "spreadsheets", "accounts", "portfolio_live_view",
+ "guest", "support", "owner", "null", "undefined"
+}
+def _hash_account_password(raw_password: str) -> str:
+ """Hashes a user password with scrypt + random 16-byte salt for safe storage in Accounts.xlsx."""
+ pwd_bytes = str(raw_password or "").encode("utf-8")
+ salt = secrets.token_bytes(16)
+ dk = hashlib.scrypt(pwd_bytes, salt=salt, n=16384, r=8, p=1, dklen=32)
+ return f"scrypt${salt.hex()}${dk.hex()}"
+def _verify_account_password(raw_password: str, stored_value: str) -> bool:
+ """Verifies password against scrypt$ hash (or plaintext fallback if manually entered in Excel)."""
+ stored = str(stored_value or "").strip()
+ cand = str(raw_password or "")
+ if not stored or not cand:
+  return False
+ if stored.startswith("scrypt$"):
+  parts = stored.split("$")
+  if len(parts) != 3:
+   return False
+  try:
+   salt = bytes.fromhex(parts[1])
+   expected_dk = bytes.fromhex(parts[2])
+   derived = hashlib.scrypt(cand.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=len(expected_dk))
+   return hmac.compare_digest(derived, expected_dk)
+  except Exception:
+   return False
+ return hmac.compare_digest(cand.encode("utf-8"), stored.encode("utf-8"))
+def _validate_and_normalize_username(raw_username: str, env_user_id: str = "") -> Tuple[str, Optional[str]]:
+ """Validates username format, blocks path traversal / reserved names / .env DASHBOARD_USER_ID collisions."""
+ uname = str(raw_username or "").strip()
+ if len(uname) < 3 or len(uname) > 32:
+  return "", "User Name must be between 3 and 32 characters."
+ if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._\-]{1,30}[a-zA-Z0-9]$", uname) and not re.match(r"^[a-zA-Z0-9]{3,32}$", uname):
+  return "", "User Name may only contain letters, numbers, dots, underscores, or hyphens (must start and end with a letter or number)."
+ if ".." in uname or "/" in uname or "\\" in uname:
+  return "", "User Name contains invalid characters."
+ low = uname.lower()
+ if low in _RESERVED_ACCOUNT_USERNAMES:
+  return "", f"User Name '{uname}' is reserved. Please choose another User Name."
+ if env_user_id and low == str(env_user_id).strip().lower():
+  return "", f"User Name '{uname}' is already taken. Please choose another User Name."
+ return uname, None
+def _read_local_registered_accounts_cache() -> List[Dict[str, str]]:
+ if not os.path.exists(LOCAL_REGISTERED_ACCOUNTS_CACHE_PATH):
+  return []
+ try:
+  with open(LOCAL_REGISTERED_ACCOUNTS_CACHE_PATH, "r", encoding="utf-8") as f:
+   data = json.load(f) or {}
+   items = data.get("accounts") if isinstance(data, dict) else []
+   return [x for x in items if isinstance(x, dict) and str(x.get("username") or "").strip()]
+ except Exception:
+  return []
+def _write_local_registered_accounts_cache(accounts: List[Dict[str, str]]) -> None:
+ try:
+  payload = {
+  "version": 1,
+  "updated_at": datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p"),
+  "accounts": accounts
+  }
+  with open(LOCAL_REGISTERED_ACCOUNTS_CACHE_PATH, "w", encoding="utf-8") as f:
+   json.dump(payload, f, indent=2, ensure_ascii=False)
+ except Exception as e:
+  print(f"[⚠️ ACCOUNTS CACHE WRITE WARNING]: {e}")
+def _parse_accounts_from_workbook_dict(wb: Dict[str, Any]) -> List[Dict[str, str]]:
+ """Extracts registered accounts from Accounts.xlsx Sheet1 (columns A-E: First Name, Last Name, User Name, Email Address, Password)."""
+ if not isinstance(wb, dict):
+  return []
+ sheets = wb.get("sheets") or []
+ if not sheets or not isinstance(sheets[0], dict):
+  return []
+ target_sheet = next(
+ (s for s in sheets if isinstance(s, dict) and str(s.get("name") or "").strip().lower() == "sheet1"),
+ sheets[0]
+ )
+ cells = target_sheet.get("cells") or {}
+ if not isinstance(cells, dict):
+  return []
+ # Build column letter mapping dynamically from Row 1 headers with fallback A..E
+ col_map = {"first_name": "A", "last_name": "B", "username": "C", "email": "D", "password": "E"}
+ rows_by_num: Dict[int, Dict[str, str]] = {}
+ for coord, val in cells.items():
+  m = re.match(r"^([A-Za-z]+)(\d+)$", str(coord or "").strip())
+  if not m:
+   continue
+  col_let = m.group(1).upper()
+  row_num = int(m.group(2))
+  val_str = str(val if val is not None else "").strip()
+  rows_by_num.setdefault(row_num, {})[col_let] = val_str
+ header_row = rows_by_num.get(1) or {}
+ for c_let, h_val in header_row.items():
+  h_low = re.sub(r"\s+", " ", str(h_val or "").strip().lower())
+  if "first" in h_low and "name" in h_low:
+   col_map["first_name"] = c_let
+  elif "last" in h_low and "name" in h_low:
+   col_map["last_name"] = c_let
+  elif "user" in h_low and "name" in h_low:
+   col_map["username"] = c_let
+  elif "email" in h_low:
+   col_map["email"] = c_let
+  elif "pass" in h_low:
+   col_map["password"] = c_let
+ parsed_accounts: List[Dict[str, str]] = []
+ for r_num in sorted(rows_by_num.keys()):
+  if r_num <= 1:
+   continue
+  r_vals = rows_by_num[r_num]
+  uname = str(r_vals.get(col_map["username"]) or "").strip()
+  email_v = str(r_vals.get(col_map["email"]) or "").strip().lower()
+  pwd_v = str(r_vals.get(col_map["password"]) or "").strip()
+  if not uname and not email_v:
+   continue
+  parsed_accounts.append({
+  "first_name": str(r_vals.get(col_map["first_name"]) or "").strip(),
+  "last_name": str(r_vals.get(col_map["last_name"]) or "").strip(),
+  "username": uname,
+  "email": email_v,
+  "password": pwd_v,
+  "row_number": r_num
+  })
+ return parsed_accounts
+def _load_registered_accounts(force_sync: bool = False) -> List[Dict[str, str]]:
+ """Loads registered accounts from Accounts.xlsx (Google Drive / Spreadsheets store) merged with local cache."""
+ now_ts = time.time()
+ with REGISTERED_ACCOUNTS_LOCK:
+  if not force_sync and REGISTERED_ACCOUNTS_MEMORY.get("loaded_ts", 0.0) > 0 and (now_ts - REGISTERED_ACCOUNTS_MEMORY["loaded_ts"]) < 20.0:
+   return list(REGISTERED_ACCOUNTS_MEMORY.get("accounts") or [])
+ merged_by_uname: Dict[str, Dict[str, str]] = {}
+ for local_acc in _read_local_registered_accounts_cache():
+  u_key = str(local_acc.get("username") or "").strip().lower()
+  if u_key:
+   merged_by_uname[u_key] = dict(local_acc)
+ skip_gdrive = str(os.getenv("GLENNBOT_SKIP_GDRIVE_ACCOUNT_SYNC", "")).strip() in ("1", "true", "yes")
+ if not skip_gdrive:
+  try:
+   import routers.spreadsheet_routes as _sp_mod
+   wbs, _ = _sp_mod._sync_spreadsheets_with_gdrive_and_vault(
+   force_gdrive_check=bool(force_sync),
+   target_id=ACCOUNTS_WORKBOOK_TITLE,
+   force_live_download=bool(force_sync),
+   owner_scope=""
+   )
+   acc_wb = _sp_mod._find_workbook_by_query(wbs, ACCOUNTS_WORKBOOK_TITLE)
+   if acc_wb:
+    for sheet_acc in _parse_accounts_from_workbook_dict(acc_wb):
+     u_key = str(sheet_acc.get("username") or "").strip().lower()
+     if u_key:
+      merged_by_uname[u_key] = sheet_acc
+  except Exception as e:
+   print(f"[⚠️ ACCOUNTS.XLSX SYNC READ WARNING]: {e}")
+ accounts_list = list(merged_by_uname.values())
+ with REGISTERED_ACCOUNTS_LOCK:
+  REGISTERED_ACCOUNTS_MEMORY["accounts"] = accounts_list
+  REGISTERED_ACCOUNTS_MEMORY["loaded_ts"] = time.time()
+ return accounts_list
+def _find_registered_account(identifier: str, force_sync: bool = False) -> Optional[Dict[str, str]]:
+ ident = str(identifier or "").strip().lower()
+ if not ident:
+  return None
+ accounts = _load_registered_accounts(force_sync=force_sync)
+ for acc in accounts:
+  if str(acc.get("username") or "").strip().lower() == ident or str(acc.get("email") or "").strip().lower() == ident:
+   return acc
+ return None
+def _register_account_in_accounts_xlsx(
+ first_name: str,
+ last_name: str,
+ username: str,
+ email: str,
+ raw_password: str
+) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+ """
+ Validates uniqueness, hashes password with scrypt, appends row to Accounts.xlsx (Sheet1, cols A-E),
+ persists local cache, and ensures the user's private Google Drive subfolder exists.
+ """
+ cfg = _get_live_env_auth_config()
+ fn = str(first_name or "").strip()[:80]
+ ln = str(last_name or "").strip()[:80]
+ em = str(email or "").strip().lower()[:160]
+ pwd = str(raw_password or "")
+ if not fn:
+  return None, "Please enter your First Name."
+ if not ln:
+  return None, "Please enter your Last Name."
+ clean_uname, uname_err = _validate_and_normalize_username(username, env_user_id=cfg["user_id"])
+ if uname_err:
+  return None, uname_err
+ if not em or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", em):
+  return None, "Please enter a valid Email Address."
+ if em == cfg["admin_email"].lower():
+  return None, "This Email Address is reserved for the Administrator account."
+ if len(pwd) < 6:
+  return None, "Password must be at least 6 characters long."
+ if len(pwd) > 128:
+  return None, "Password is too long (maximum 128 characters)."
+ existing_accounts = _load_registered_accounts(force_sync=True)
+ for acc in existing_accounts:
+  if str(acc.get("username") or "").strip().lower() == clean_uname.lower():
+   return None, f"User Name '{clean_uname}' is already registered. Please pick another User Name."
+  if str(acc.get("email") or "").strip().lower() == em:
+   return None, f"Email Address '{em}' is already registered. Please sign in instead."
+ pwd_hash = _hash_account_password(pwd)
+ new_account = {
+ "first_name": fn,
+ "last_name": ln,
+ "username": clean_uname,
+ "email": em,
+ "password": pwd_hash,
+ "created_at": datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")
+ }
+ skip_gdrive = str(os.getenv("GLENNBOT_SKIP_GDRIVE_ACCOUNT_SYNC", "")).strip() in ("1", "true", "yes")
+ if not skip_gdrive:
+  try:
+   import routers.spreadsheet_routes as _sp_mod
+   append_res = _sp_mod._append_spreadsheet_row_sync({
+   "workbook_id": ACCOUNTS_WORKBOOK_TITLE,
+   "sheet_name": "Sheet1",
+   "sync_gdrive": False,
+   "row": {
+    "A": fn,
+    "B": ln,
+    "C": clean_uname,
+    "D": em,
+    "E": pwd_hash
+   }
+   })
+   if isinstance(append_res, dict) and append_res.get("status") == "success":
+    new_account["row_number"] = int(append_res.get("appended_row_number") or 0)
+   else:
+    print(f"[⚠️ ACCOUNTS.XLSX APPEND WARNING]: {append_res}")
+  except Exception as e:
+   print(f"[⚠️ ACCOUNTS.XLSX APPEND EXCEPTION]: {e}")
+ with REGISTERED_ACCOUNTS_LOCK:
+  cur = [
+  a for a in (REGISTERED_ACCOUNTS_MEMORY.get("accounts") or [])
+  if str(a.get("username") or "").strip().lower() != clean_uname.lower()
+  ]
+  cur.append(new_account)
+  REGISTERED_ACCOUNTS_MEMORY["accounts"] = cur
+  REGISTERED_ACCOUNTS_MEMORY["loaded_ts"] = time.time()
+  _write_local_registered_accounts_cache(cur)
+ # Proactively create user's private subfolder inside GOOGLE_DRIVE_FOLDER_NAME in background
+ if not skip_gdrive and is_gdrive_authorized():
+  def _bg_create_user_drive_folder():
+   try:
+    gdrive_ensure_user_subfolder(clean_uname)
+   except Exception as e:
+    print(f"[⚠️ USER DRIVE SUBFOLDER INIT WARNING] ({clean_uname}): {e}")
+  threading.Thread(target=_bg_create_user_drive_folder, daemon=True).start()
+ return new_account, None
 def _get_live_env_auth_config() -> Dict[str, str]:
  """
     Reads DASHBOARD_USER_ID and DASHBOARD_PASSWORD dynamically from .env (for Client access),
@@ -263,7 +529,9 @@ def _get_live_env_auth_config() -> Dict[str, str]:
     """
  file_vals: Dict[str, str] = {}
  try:
-  env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+  env_path = os.path.join(BASE_DIR, ".env")
+  if not os.path.exists(env_path):
+   env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
   if os.path.exists(env_path):
    with open(env_path, "r", encoding="utf-8", errors="ignore") as f:
     for raw_line in f:
@@ -300,16 +568,38 @@ def _get_live_env_auth_config() -> Dict[str, str]:
  "admin_email": admin_email,
  "signing_key": signing_key
  }
-def _create_dashboard_session_token(role: str, user_id: str, email: str = "", display_name: str = "") -> str:
+def _create_dashboard_session_token(
+ role: str,
+ user_id: str,
+ email: str = "",
+ display_name: str = "",
+ first_name: str = "",
+ last_name: str = ""
+) -> str:
  cfg = _get_live_env_auth_config()
- clean_role = "admin" if str(role).lower() == "admin" else "client"
+ raw_role = str(role or "client").lower().strip()
+ if raw_role == "admin":
+  clean_role = "admin"
+ elif raw_role == "registered":
+  clean_role = "registered"
+ else:
+  clean_role = "client"
+ is_admin = (clean_role == "admin")
+ clean_uid = str(user_id or "").strip()
+ drive_sub = "" if is_admin else sanitize_user_drive_folder_name(clean_uid)
  payload = {
  "role": clean_role,
- "is_admin": clean_role == "admin",
- "can_access_internal_api": clean_role == "admin",
- "user_id": str(user_id or ""),
- "email": str(email or "").lower(),
- "display_name": str(display_name or user_id or email or clean_role.capitalize()),
+ "is_admin": is_admin,
+ "is_registered_user": clean_role == "registered",
+ "can_access_internal_api": is_admin,
+ "can_access_logs": is_admin,
+ "can_edit_automations": is_admin,
+ "drive_subfolder": drive_sub,
+ "user_id": clean_uid,
+ "email": str(email or "").lower().strip(),
+ "first_name": str(first_name or "").strip(),
+ "last_name": str(last_name or "").strip(),
+ "display_name": str(display_name or clean_uid or email or clean_role.capitalize()),
  "iat": int(time.time()),
  "exp": int(time.time()) + (30 * 86400)  # 30 days session validity
  }
@@ -333,12 +623,23 @@ def _verify_dashboard_session_token(token: str) -> Optional[Dict[str, Any]]:
    return None
   if int(data.get("exp") or 0) < int(time.time()):
    return None
-  role = str(data.get("role") or "client").lower()
+  role = str(data.get("role") or "client").lower().strip()
   email = str(data.get("email") or "").lower().strip()
   is_admin = (role == "admin" and email == cfg["admin_email"].lower())
-  data["role"] = "admin" if is_admin else "client"
+  if is_admin:
+   final_role = "admin"
+  elif role == "registered":
+   final_role = "registered"
+  else:
+   final_role = "client"
+  uid = str(data.get("user_id") or "").strip()
+  data["role"] = final_role
   data["is_admin"] = bool(is_admin)
+  data["is_registered_user"] = (final_role == "registered")
   data["can_access_internal_api"] = bool(is_admin)
+  data["can_access_logs"] = bool(is_admin)
+  data["can_edit_automations"] = bool(is_admin)
+  data["drive_subfolder"] = "" if is_admin else sanitize_user_drive_folder_name(uid)
   return data
  except Exception:
   return None
@@ -362,14 +663,145 @@ def _get_authenticated_dashboard_session(request: Request) -> Optional[Dict[str,
   if sess:
    return sess
  return None
+def _build_registered_user_isolated_response(path: str, method: str) -> Optional[JSONResponse]:
+ """
+ For accounts registered via Accounts.xlsx (role == 'registered'), isolates the frontend workspace
+ so Admin's connected Social Medias (Zernio), Emails (Composio/IMAP), Messages (Zernio/TextBee SMS),
+ Comments, Contacts, Calendar, Scheduled Queue, Presets, and Analytics do NOT appear in their UI,
+ while keeping all Admin credentials & backend integrations 100% loaded and active for Portfolio SYS-01 ~ SYS-04.
+ """
+ m = str(method or "GET").upper()
+ p = str(path or "")
+ # Never touch public / Portfolio / n8n / auth / files / spreadsheets / Manage API / automations / AI / settings routes
+ bypass_prefixes = (
+ "/api/v1/",
+ "/api/webhooks/",
+ "/api/paypal/",
+ "/api/portfolio/",
+ "/api/auth/",
+ "/api/user/settings",
+ "/api/files",
+ "/api/spreadsheets",
+ "/api/external_api/",
+ "/api/zernio/api_key",
+ "/api/automations/",
+ "/api/ai/",
+ "/api/ask_ai",
+ "/api/health",
+ "/api/storage/gdrive-status",
+ "/api/gdrive/status",
+ "/api/gdrive-media/",
+ "/api/sound/",
+ "/api/messages/portfolio_live_dm",
+ "/api/calendar/public-",
+ )
+ if any(p.startswith(bp) for bp in bypass_prefixes):
+  return None
+ # Read endpoints returning empty isolated frontend payloads
+ if m == "GET":
+  if p == "/api/social/accounts":
+   return JSONResponse({"facebook": [], "instagram": [], "tiktok": [], "youtube": [], "whatsapp": [], "telegram": [], "total_connected": 0, "isolated": True})
+  if p == "/api/connected_accounts":
+   return JSONResponse({"status": "success", "accounts": [], "isolated": True})
+  if p == "/api/scheduled":
+   return JSONResponse({"status": "success", "posts": [], "records": [], "total": 0, "isolated": True})
+  if p == "/api/presets":
+   return JSONResponse({"status": "success", "presets": [], "isolated": True})
+  if p == "/api/comments":
+   return JSONResponse({"status": "success", "comments": [], "posts": [], "unread_count": 0, "total_count": 0, "isolated": True})
+  if p.startswith("/api/posts/") and p.endswith("/live_details"):
+   return JSONResponse({"status": "success", "comments": [], "likes": 0, "isolated": True})
+  if p == "/api/messages/conversations" or p.startswith("/api/messages/"):
+   return JSONResponse({"status": "success", "conversations": [], "messages": [], "unread_count": 0, "total_count": 0, "isolated": True})
+  if p.startswith("/api/sms/"):
+   return JSONResponse({
+   "status": "success",
+   "configured": False,
+   "connected": False,
+   "api_key": "",
+   "device_id": "",
+   "sim_subscription_id": "2",
+   "devices": [],
+   "messages": [],
+   "conversations": [],
+   "isolated": True
+   })
+  if p == "/api/email/accounts":
+   return JSONResponse({"status": "success", "accounts": [], "total": 0, "isolated": True})
+  if p == "/api/email/messages":
+   return JSONResponse({"status": "success", "messages": [], "emails": [], "unread_count": 0, "total": 0, "isolated": True})
+  if p == "/api/email/config":
+   return JSONResponse({"status": "success", "composio_configured": False, "webhook_url": "", "accounts": [], "isolated": True})
+  if p.startswith("/api/email/"):
+   return JSONResponse({"status": "success", "accounts": [], "messages": [], "events": [], "latest_seq": 0, "isolated": True})
+  if p == "/api/contacts":
+   return JSONResponse({"status": "success", "contacts": [], "total": 0, "isolated": True})
+  if p.startswith("/api/contacts/"):
+   return JSONResponse({"status": "success", "contacts": [], "status_detail": "isolated", "isolated": True})
+  if p == "/api/calendar/accounts":
+   return JSONResponse({"status": "success", "accounts": [], "connected": False, "isolated": True})
+  if p == "/api/calendar/events":
+   return JSONResponse({"status": "success", "events": [], "total": 0, "isolated": True})
+  if p == "/api/calendar/booking-links":
+   return JSONResponse({"status": "success", "links": [], "booking_links": [], "isolated": True})
+  if p == "/api/calendar/bookings":
+   return JSONResponse({"status": "success", "bookings": [], "isolated": True})
+  if p.startswith("/api/calendar/"):
+   return JSONResponse({"status": "success", "accounts": [], "events": [], "links": [], "bookings": [], "isolated": True})
+  if p == "/api/analytics":
+   return JSONResponse({
+   "status": "success",
+   "accounts": [],
+   "posts": [],
+   "analytics_posts": [],
+   "follower_stats": {},
+   "summary": {"total_posts": 0, "total_likes": 0, "total_comments": 0, "total_shares": 0, "total_views": 0, "total_followers": 0},
+   "permissions_notes": [],
+   "isolated": True
+   })
+  if p.startswith("/api/oauth/") and p.endswith("/discover"):
+   return JSONResponse({"status": "success", "accounts": [], "tiktok_accounts": [], "youtube_accounts": [], "whatsapp_accounts": [], "telegram_accounts": [], "facebook_pages": [], "instagram_accounts": [], "isolated": True})
+  return None
+ # Protect Admin's live connected accounts from mutations by registered users
+ protected_mutation_prefixes = (
+ "/api/connected_accounts",
+ "/api/social/",
+ "/api/oauth/",
+ "/api/schedule",
+ "/api/scheduled",
+ "/api/presets",
+ "/api/comments/",
+ "/api/messages/",
+ "/api/sms/",
+ "/api/email/",
+ "/api/contacts",
+ "/api/calendar/",
+ )
+ if any(p.startswith(mp) for mp in protected_mutation_prefixes):
+  return JSONResponse(
+  status_code=403,
+  content={
+  "status": "error",
+  "isolated": True,
+  "message": "Your workspace is isolated from the Administrator's connected accounts. Add your own API keys in Manage API or use your private Files & Spread Sheet workspace."
+  }
+  )
+ return None
 async def _internal_api_admin_rbac_middleware(request: Request, call_next):
  """
-    Strictly restricts all '/api/internal-api/*' GUI & AI Workflow Architect routes
-    to the Administrator account (glennardtasico@gmail.com).
-    Client accounts logged in via UserID/Password cannot access Internal API (n8n).
-    (Note: External '/api/v1/*' routes used by n8n HTTP Request nodes continue to authenticate via X-API-Key.)
+    Enforces strict 3-Tier RBAC across the GlennBot Dashboard:
+    1. '/api/internal-api/*' -> Administrator ONLY (glennardtasico@gmail.com).
+    2. '/api/python-logs' & '/api/python-logs/clear' -> Administrator ONLY.
+    3. '/api/automations/workflows/save', '/api/automations/workflows/execute',
+       and DELETE '/api/automations/workflows/*' -> Administrator ONLY (Read-Only for all non-admins).
+    4. '/api/gdrive/auth-url' & '/api/gdrive/exchange-code' -> Administrator ONLY (protects shared Drive OAuth).
+    5. Registered Accounts (Accounts.xlsx, role='registered') -> Isolated frontend workspace for
+       Admin's connected socials/emails/messages/SMS/comments/contacts/calendar while backend & Portfolio SYS-01~04 stay 100% live.
+    (Note: External '/api/v1/*' routes used by n8n & Portfolio SYS-01~04 continue to authenticate via X-API-Key.)
     """
  path = str(request.url.path or "")
+ method = str(request.method or "GET").upper()
+ # 1. Internal API (n8n) — Administrator ONLY
  if path.startswith("/api/internal-api"):
   sess = _get_authenticated_dashboard_session(request)
   if not sess:
@@ -388,6 +820,51 @@ async def _internal_api_admin_rbac_middleware(request: Request, call_next):
    "message": "Restricted Access: Internal API (n8n) is strictly reserved for the Administrator (glennardtasico@gmail.com)."
    }
    )
+ # 2. Live Python Logs — Administrator ONLY (dashboard routes; /api/v1/python-logs stays X-API-Key)
+ if path in ("/api/python-logs", "/api/python-logs/clear"):
+  sess = _get_authenticated_dashboard_session(request)
+  if not sess:
+   return JSONResponse(
+   status_code=401,
+   content={"status": "error", "message": "Authentication required. Logs are strictly reserved for the Administrator."}
+   )
+  if not sess.get("is_admin"):
+   return JSONResponse(
+   status_code=403,
+   content={"status": "error", "message": "Restricted Access: Logs are strictly reserved for the Administrator (glennardtasico@gmail.com)."}
+   )
+ # 3. Automations Canvas Write/Delete/Execute — Administrator ONLY (Read-Only mode for all non-admins)
+ if (
+ (path == "/api/automations/workflows/save" and method == "POST")
+ or (path == "/api/automations/workflows/execute" and method == "POST")
+ or (path.startswith("/api/automations/workflows/") and method == "DELETE")
+ ):
+  sess = _get_authenticated_dashboard_session(request)
+  if not sess:
+   return JSONResponse(
+   status_code=401,
+   content={"status": "error", "message": "Authentication required. Only the Administrator can edit, upload, or delete Automations."}
+   )
+  if not sess.get("is_admin"):
+   return JSONResponse(
+   status_code=403,
+   content={"status": "error", "read_only": True, "message": "Read-Only Mode: Only the Administrator (glennardtasico@gmail.com) can edit, upload, run, or delete Automation JSON workflows."}
+   )
+ # 4. Protect shared Google Drive OAuth reconfiguration — Administrator ONLY
+ if path in ("/api/gdrive/auth-url", "/api/gdrive/exchange-code"):
+  sess = _get_authenticated_dashboard_session(request)
+  if not sess or not sess.get("is_admin"):
+   return JSONResponse(
+   status_code=403,
+   content={"status": "error", "message": "Only the Administrator can connect or change the root Google Drive account."}
+   )
+ # 5. Registered Accounts (Accounts.xlsx) — Clean Frontend Isolation
+ if path.startswith("/api/"):
+  sess = _get_authenticated_dashboard_session(request)
+  if sess and sess.get("role") == "registered":
+   isolated_resp = _build_registered_user_isolated_response(path, method)
+   if isolated_resp is not None:
+    return isolated_resp
  return await call_next(request)
 @router.get("/api/auth/session")
 async def api_get_dashboard_auth_session(request: Request):
@@ -406,7 +883,11 @@ async def api_get_dashboard_auth_session(request: Request):
  "user": sess,
  "role": sess.get("role", "client"),
  "is_admin": bool(sess.get("is_admin")),
+ "is_registered_user": bool(sess.get("is_registered_user")),
  "can_access_internal_api": bool(sess.get("can_access_internal_api")),
+ "can_access_logs": bool(sess.get("can_access_logs")),
+ "can_edit_automations": bool(sess.get("can_edit_automations")),
+ "drive_subfolder": str(sess.get("drive_subfolder") or ""),
  "user_settings": profile_settings_info.get("settings"),
  "settings_profile": profile_settings_info
  }
@@ -427,7 +908,7 @@ async def api_get_user_settings(request: Request, refresh: bool = False):
 async def api_save_user_settings(request: Request):
  """
     Saves user settings (including Theme: 'default', 'light', 'dark') to Cloudinary
-    under the active account's profile ('client:<DASHBOARD_USER_ID>' vs 'admin:glennardtasico@gmail.com').
+    under the active account's profile ('client:<DASHBOARD_USER_ID>', 'registered:<username>', or 'admin:glennardtasico@gmail.com').
     """
  sess = _get_authenticated_dashboard_session(request)
  try:
@@ -462,47 +943,58 @@ async def api_save_user_settings(request: Request):
  "settings": norm_settings,
  "message": f"Settings & Theme ('{norm_settings['theme']}') saved to Cloudinary for {account_label}!"
  }
-@router.post("/api/auth/login")
-async def api_dashboard_client_login(request: Request):
+@router.post("/api/auth/register")
+async def api_dashboard_register_account(request: Request):
  """
-    Validates UserID and Password against DASHBOARD_USER_ID and DASHBOARD_PASSWORD in .env.
-    Grants Client access (Internal API n8n is restricted).
+    Creates a new user account, hashes the password with scrypt, appends the record to Accounts.xlsx (Sheet1),
+    provisions a private Google Drive subfolder under GOOGLE_DRIVE_FOLDER_NAME/<username>, and signs the user in.
     """
  try:
   body = await request.json()
  except Exception:
   body = {}
- input_uid = str(body.get("user_id") or body.get("username") or "").strip()
- input_pwd = str(body.get("password") or "").strip()
- cfg = _get_live_env_auth_config()
- if not input_uid or not input_pwd:
+ first_name = str(body.get("first_name") or "").strip()
+ last_name = str(body.get("last_name") or "").strip()
+ username = str(body.get("username") or body.get("user_id") or "").strip()
+ email_addr = str(body.get("email") or body.get("email_address") or "").strip()
+ password = str(body.get("password") or "")
+ confirm_password = body.get("confirm_password")
+ if confirm_password is not None and str(confirm_password) != password:
   return JSONResponse(
   status_code=400,
-  content={"status": "error", "message": "Please enter both User ID and Password."}
+  content={"status": "error", "message": "Password and Confirm Password do not match."}
   )
- uid_ok = hmac.compare_digest(input_uid.encode("utf-8"), cfg["user_id"].encode("utf-8"))
- pwd_ok = hmac.compare_digest(input_pwd.encode("utf-8"), cfg["password"].encode("utf-8"))
- if not (uid_ok and pwd_ok):
+ created_acc, err_msg = await run_in_threadpool(
+ lambda: _register_account_in_accounts_xlsx(first_name, last_name, username, email_addr, password)
+ )
+ if err_msg or not created_acc:
+  status_c = 409 if ("already" in str(err_msg or "").lower()) else 400
   return JSONResponse(
-  status_code=401,
-  content={"status": "error", "message": "Invalid User ID or Password. Access Denied."}
+  status_code=status_c,
+  content={"status": "error", "message": err_msg or "Failed to create account."}
   )
+ full_disp = f"{created_acc['first_name']} {created_acc['last_name']}".strip() or created_acc["username"]
  token = _create_dashboard_session_token(
- role="client",
- user_id=cfg["user_id"],
- email="",
- display_name=f"Client ({cfg['user_id']})"
+ role="registered",
+ user_id=created_acc["username"],
+ email=created_acc["email"],
+ display_name=full_disp,
+ first_name=created_acc["first_name"],
+ last_name=created_acc["last_name"]
  )
  user_obj = _verify_dashboard_session_token(token)
  profile_settings_info = await run_in_threadpool(lambda: _get_user_settings_for_session(user_obj, force_cloud=False))
- resp = JSONResponse(content={
+ resp = JSONResponse(
+ status_code=201,
+ content={
  "status": "success",
- "message": "Signed in successfully as Client!",
+ "message": f"Account '{created_acc['username']}' created successfully! Welcome, {full_disp}!",
  "session_token": token,
  "user": user_obj,
  "user_settings": profile_settings_info.get("settings"),
  "settings_profile": profile_settings_info
- })
+ }
+ )
  resp.set_cookie(
  key=AUTH_SESSION_COOKIE_NAME,
  value=token,
@@ -512,6 +1004,95 @@ async def api_dashboard_client_login(request: Request):
  path="/"
  )
  return resp
+@router.post("/api/auth/login")
+async def api_dashboard_client_login(request: Request):
+ """
+    Validates User Name / User ID (or Email) and Password against:
+      1. DASHBOARD_USER_ID & DASHBOARD_PASSWORD in .env -> role='client'
+      2. Registered accounts in Accounts.xlsx -> role='registered'
+    """
+ try:
+  body = await request.json()
+ except Exception:
+  body = {}
+ input_uid = str(body.get("user_id") or body.get("username") or "").strip()
+ input_pwd = str(body.get("password") or "")
+ cfg = _get_live_env_auth_config()
+ if not input_uid or not input_pwd:
+  return JSONResponse(
+  status_code=400,
+  content={"status": "error", "message": "Please enter both User Name / User ID and Password."}
+  )
+ # 1. Check .env DASHBOARD_USER_ID (Client account)
+ uid_ok = hmac.compare_digest(input_uid.encode("utf-8"), cfg["user_id"].encode("utf-8"))
+ pwd_ok = hmac.compare_digest(input_pwd.strip().encode("utf-8"), cfg["password"].encode("utf-8"))
+ if uid_ok and pwd_ok:
+  token = _create_dashboard_session_token(
+  role="client",
+  user_id=cfg["user_id"],
+  email="",
+  display_name=f"Client ({cfg['user_id']})"
+  )
+  user_obj = _verify_dashboard_session_token(token)
+  profile_settings_info = await run_in_threadpool(lambda: _get_user_settings_for_session(user_obj, force_cloud=False))
+  resp = JSONResponse(content={
+  "status": "success",
+  "message": "Signed in successfully as Client!",
+  "session_token": token,
+  "user": user_obj,
+  "user_settings": profile_settings_info.get("settings"),
+  "settings_profile": profile_settings_info
+  })
+  resp.set_cookie(
+  key=AUTH_SESSION_COOKIE_NAME,
+  value=token,
+  max_age=30 * 86400,
+  httponly=False,
+  samesite="lax",
+  path="/"
+  )
+  return resp
+ # 2. Check Accounts.xlsx registered accounts (by User Name or Email Address)
+ matched_acc = await run_in_threadpool(lambda: _find_registered_account(input_uid, force_sync=False))
+ if not matched_acc:
+  matched_acc = await run_in_threadpool(lambda: _find_registered_account(input_uid, force_sync=True))
+ if matched_acc and _verify_account_password(input_pwd, matched_acc.get("password") or ""):
+  acc_uname = str(matched_acc.get("username") or input_uid).strip()
+  acc_fn = str(matched_acc.get("first_name") or "").strip()
+  acc_ln = str(matched_acc.get("last_name") or "").strip()
+  acc_em = str(matched_acc.get("email") or "").strip().lower()
+  full_disp = f"{acc_fn} {acc_ln}".strip() or acc_uname
+  token = _create_dashboard_session_token(
+  role="registered",
+  user_id=acc_uname,
+  email=acc_em,
+  display_name=full_disp,
+  first_name=acc_fn,
+  last_name=acc_ln
+  )
+  user_obj = _verify_dashboard_session_token(token)
+  profile_settings_info = await run_in_threadpool(lambda: _get_user_settings_for_session(user_obj, force_cloud=False))
+  resp = JSONResponse(content={
+  "status": "success",
+  "message": f"Welcome back, {full_disp}!",
+  "session_token": token,
+  "user": user_obj,
+  "user_settings": profile_settings_info.get("settings"),
+  "settings_profile": profile_settings_info
+  })
+  resp.set_cookie(
+  key=AUTH_SESSION_COOKIE_NAME,
+  value=token,
+  max_age=30 * 86400,
+  httponly=False,
+  samesite="lax",
+  path="/"
+  )
+  return resp
+ return JSONResponse(
+ status_code=401,
+ content={"status": "error", "message": "Invalid User Name / User ID or Password. Access Denied."}
+ )
 def _disconnect_admin_email_from_email_hub(target_email: str = STRICT_ADMIN_GOOGLE_EMAIL) -> int:
  """
     Automatically disconnects and removes `glennardtasico@gmail.com` (and any Composio
@@ -584,17 +1165,18 @@ def _disconnect_admin_email_from_email_hub(target_email: str = STRICT_ADMIN_GOOG
 async def api_dashboard_logout(request: Request):
  sess = _get_authenticated_dashboard_session(request)
  disconnected_admin_email = False
- # If logged in as Admin (glennardtasico@gmail.com) or if glennardtasico@gmail.com is in Email Hub, auto-disconnect it!
- if (sess and sess.get("is_admin")) or any(
- str(a.get("email_address") or "").strip().lower() == STRICT_ADMIN_GOOGLE_EMAIL.lower()
- for a in (EMAIL_HUB_STATE.get("accounts") or [])
- ):
+ # Only disconnect Admin Gmail when the Administrator explicitly logs out (never on Client/Registered user logout!)
+ if sess and sess.get("is_admin"):
   await run_in_threadpool(lambda: _disconnect_admin_email_from_email_hub(STRICT_ADMIN_GOOGLE_EMAIL))
   disconnected_admin_email = True
  resp = JSONResponse(content={
  "status": "success",
  "disconnected_admin_email": disconnected_admin_email,
- "message": "Logged out successfully and disconnected Administrator Gmail from Email Hub."
+ "message": (
+  "Logged out successfully and disconnected Administrator Gmail from Email Hub."
+  if disconnected_admin_email
+  else "Logged out successfully."
+ )
  })
  resp.delete_cookie(key=AUTH_SESSION_COOKIE_NAME, path="/")
  return resp

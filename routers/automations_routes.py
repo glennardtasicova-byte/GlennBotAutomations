@@ -2718,8 +2718,31 @@ async def api_get_automations_canvas_workflows(request: Request):
     })
     if wslot:
      existing_slots.add(wslot)
+ sess = _get_authenticated_dashboard_session(request)
+ is_admin_viewer = bool(sess and sess.get("is_admin"))
+ if not is_admin_viewer:
+  redacted_wfs = []
+  for wf_item in canvas_wfs:
+   wf_c = dict(wf_item)
+   if isinstance(wf_c.get("workflow_json"), dict):
+    try:
+     dumped_wf = json.dumps(wf_c["workflow_json"])
+     dumped_wf = re.sub(r"gb_live_[A-Za-z0-9_\-]+", "gb_live_••••••••(admin-only)", dumped_wf)
+     wf_c["workflow_json"] = json.loads(dumped_wf)
+    except Exception:
+     pass
+   redacted_wfs.append(wf_c)
+  return {
+  "status": "success",
+  "read_only": True,
+  "base_api_url": live_base_api,
+  "active_api_key": "",
+  "workflows": redacted_wfs,
+  "execution_history": []
+  }
  return {
  "status": "success",
+ "read_only": False,
  "base_api_url": live_base_api,
  "active_api_key": _get_active_internal_api_key_token(),
  "workflows": canvas_wfs,
@@ -2728,6 +2751,12 @@ async def api_get_automations_canvas_workflows(request: Request):
 @router.post("/api/automations/workflows/save")
 async def api_save_automations_canvas_workflow(request: Request):
  """Saves an uploaded or Ask-AI-generated `.json` workflow into the In-Dashboard 'Automations' Canvas."""
+ sess = _get_authenticated_dashboard_session(request)
+ if not sess or not sess.get("is_admin"):
+  return JSONResponse(
+  {"status": "error", "read_only": True, "message": "Read-Only Mode: Only the Administrator can edit or upload Automation JSON workflows."},
+  status_code=403
+  )
  try:
   body = await request.json()
  except Exception:
@@ -2795,6 +2824,12 @@ async def api_execute_automations_canvas_workflow(request: Request):
     Runs a workflow JSON directly inside the GlennBot Automations Canvas engine (Test Run or Manual Trigger)
     and returns the node-by-node execution trace so the visual canvas can highlight every executed node!
     """
+ sess = _get_authenticated_dashboard_session(request)
+ if not sess or not sess.get("is_admin"):
+  return JSONResponse(
+  {"status": "error", "read_only": True, "message": "Read-Only Mode: Only the Administrator can execute Automation workflows."},
+  status_code=403
+  )
  try:
   body = await request.json()
  except Exception:
@@ -2882,6 +2917,12 @@ async def api_execute_automations_canvas_workflow(request: Request):
  }
 @router.delete("/api/automations/workflows/{workflow_id}")
 async def api_delete_automations_canvas_workflow(workflow_id: str, request: Request):
+ sess = _get_authenticated_dashboard_session(request)
+ if not sess or not sess.get("is_admin"):
+  return JSONResponse(
+  {"status": "error", "read_only": True, "message": "Read-Only Mode: Only the Administrator can delete Automation JSON workflows."},
+  status_code=403
+  )
  def _do_del():
   _load_automations_canvas_state(force_cloud=False)
   _load_internal_api_state(force_cloud=False)

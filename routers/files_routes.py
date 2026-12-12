@@ -512,6 +512,47 @@ def _delete_local_vault_file_bytes(file_id: str) -> None:
   except Exception:
    pass
 
+def _record_owner_scope(rec: Optional[Dict[str, Any]]) -> str:
+ if not isinstance(rec, dict):
+  return ""
+ return str(rec.get("owner_scope") or "").strip()
+
+def _get_folder_label_for_scope(owner_scope: str = "") -> str:
+ clean_s = str(owner_scope or "").strip()
+ return f"{GOOGLE_DRIVE_FOLDER_NAME}/{clean_s}" if clean_s else GOOGLE_DRIVE_FOLDER_NAME
+
+def _ensure_drive_folder_for_scope(owner_scope: str = "") -> str:
+ clean_s = str(owner_scope or "").strip()
+ if clean_s == "__unauthenticated__":
+  return ""
+ if not clean_s:
+  return gdrive_ensure_vault_folder()
+ return gdrive_ensure_user_subfolder(clean_s)
+
+def _resolve_drive_owner_scope(request: Optional[Request]) -> Tuple[str, bool]:
+ """
+ Resolves (owner_scope, is_admin) for Files & Spreadsheets isolation:
+ - Internal calls (request is None) or Admin session -> ("", True) [Root GOOGLE_DRIVE_FOLDER_NAME]
+ - DASHBOARD_USER ('client') or Registered User ('registered') -> (<sanitized_username>, False)
+ - Unauthenticated -> ("__unauthenticated__", False)
+ """
+ if request is None:
+  return "", True
+ try:
+  from routers.settings_rbac_routes import _get_authenticated_dashboard_session
+  sess = _get_authenticated_dashboard_session(request)
+ except Exception:
+  sess = None
+ if not sess:
+  return "__unauthenticated__", False
+ if bool(sess.get("is_admin")):
+  return "", True
+ raw_sub = str(sess.get("drive_subfolder") or sess.get("user_id") or "").strip()
+ safe_sub = sanitize_user_drive_folder_name(raw_sub)
+ if not safe_sub:
+  return "__unauthenticated__", False
+ return safe_sub, False
+
 @router.get("/api/files/{file_id}/stream")
 def api_stream_vault_file_by_id(file_id: str, request: Request):
  clean_id = (file_id or "").strip()
@@ -519,6 +560,23 @@ def api_stream_vault_file_by_id(file_id: str, request: Request):
  target = next((f for f in (store.get("files") or []) if str(f.get("file_id") or "") == clean_id), None)
  if not target:
   return JSONResponse({"status": "error", "message": f"File ID '{clean_id}' not found."}, status_code=404)
+ target_scope = _record_owner_scope(target)
+ owner_scope, is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  # Allow external API key holders, or public social media assets (image/video/audio) in Admin root only.
+  # Strictly block unauthenticated access to spreadsheets/documents or private user folders.
+  has_v1_key = False
+  try:
+   has_v1_key = bool(_verify_internal_api_key(request))
+  except Exception:
+   has_v1_key = False
+  if not has_v1_key:
+   ct_low = str(target.get("content_type") or "").lower()
+   is_public_media = ct_low.startswith(("image/", "video/", "audio/"))
+   if target_scope or not is_public_media:
+    return JSONResponse({"status": "error", "message": "Authentication required to access this file."}, status_code=401)
+ elif not is_admin and target_scope != owner_scope:
+  return JSONResponse({"status": "error", "message": "Access denied: This file belongs to another user folder."}, status_code=403)
  local_bytes = _read_local_vault_file_bytes(clean_id)
  if local_bytes is not None:
   media_ct = str(target.get("content_type") or "application/octet-stream").strip()
@@ -528,7 +586,7 @@ def api_stream_vault_file_by_id(file_id: str, request: Request):
    media_type=media_ct,
    headers={
     "Content-Disposition": f'inline; filename="{fname}"',
-    "Cache-Control": "public, max-age=3600"
+    "Cache-Control": "private, max-age=3600"
    }
   )
  gdrive_fid = str(target.get("gdrive_file_id") or "").strip()
@@ -538,19 +596,26 @@ def api_stream_vault_file_by_id(file_id: str, request: Request):
  if dl_url.startswith("http") and "media.zernio.com" not in dl_url:
   return RedirectResponse(dl_url)
  return JSONResponse({"status": "error", "message": "Google Drive stream source unavailable for this file."}, status_code=404)
-def _sync_files_vault_with_gdrive(force: bool = False) -> List[Dict[str, Any]]:
+
+def _sync_files_vault_with_gdrive(force: bool = False, owner_scope: str = "") -> List[Dict[str, Any]]:
  """
-    Two-Way Sync between Google Drive ('GlennBot_Media_Vault') and Cloudinary ('glennbot_config/files_vault_v1.json'):
-    - Stores Python-generated `file_id` mappings in Cloudinary while keeping Google Drive filenames clean (no `file_id` prefix).
-    - If a client renames a file in Google Drive, updates `filename` in Cloudinary & Dashboard without changing or disconnecting `file_id`.
-    - If files are deleted in Google Drive (e.g. fresh start), removes stale entries from Cloudinary & Spreadsheets store automatically.
+    Two-Way Sync between Google Drive ('GlennBot_Media_Vault' or per-user subfolder '<root>/<username>')
+    and Cloudinary ('glennbot_config/files_vault_v1.json'):
+    - Strictly preserves entries belonging to OTHER owner_scope values.
+    - Stores Python-generated `file_id` mappings in Cloudinary while keeping Google Drive filenames clean.
     """
+ clean_scope = str(owner_scope or "").strip()
+ if clean_scope == "__unauthenticated__":
+  return []
  store = _load_files_vault_store(force_cloud=force)
- existing_files: List[Dict[str, Any]] = list(store.get("files") or [])
+ all_existing_files: List[Dict[str, Any]] = [e for e in list(store.get("files") or []) if isinstance(e, dict)]
+ other_scope_files: List[Dict[str, Any]] = [e for e in all_existing_files if _record_owner_scope(e) != clean_scope]
+ existing_files: List[Dict[str, Any]] = [e for e in all_existing_files if _record_owner_scope(e) == clean_scope]
+ folder_label = _get_folder_label_for_scope(clean_scope)
  if not is_gdrive_authorized():
   return [_refresh_vault_file_entry_urls(f) for f in existing_files]
  try:
-  folder_id = gdrive_ensure_vault_folder()
+  folder_id = _ensure_drive_folder_for_scope(clean_scope)
   if not folder_id:
    return [_refresh_vault_file_entry_urls(f) for f in existing_files]
   acc_tok = gdrive_get_access_token(force_refresh=False)
@@ -575,11 +640,9 @@ def _sync_files_vault_with_gdrive(force: bool = False) -> List[Dict[str, Any]]:
   return [_refresh_vault_file_entry_urls(f) for f in existing_files]
  by_gdrive_id: Dict[str, Dict[str, Any]] = {}
  by_file_id: Dict[str, Dict[str, Any]] = {}
- existing_ids: set = set()
+ existing_ids: set = {str(e.get("file_id") or "").strip() for e in all_existing_files if str(e.get("file_id") or "").strip()}
  local_only_entries: List[Dict[str, Any]] = []
  for entry in existing_files:
-  if not isinstance(entry, dict):
-   continue
   fid = str(entry.get("file_id") or "").strip()
   gd_id = str(entry.get("gdrive_file_id") or "").strip()
   if fid:
@@ -610,13 +673,15 @@ def _sync_files_vault_with_gdrive(force: bool = False) -> List[Dict[str, Any]]:
    fid = str(matched.get("file_id") or prop_fid or _generate_python_automation_file_id(existing_ids)).strip()
    existing_ids.add(fid)
    old_fname = str(matched.get("filename") or "").strip()
-   if old_fname != clean_name or str(matched.get("gdrive_file_id") or "") != gd_id or int(matched.get("size_bytes") or 0) != size_bytes:
+   if old_fname != clean_name or str(matched.get("gdrive_file_id") or "") != gd_id or int(matched.get("size_bytes") or 0) != size_bytes or str(matched.get("bucket_name") or "") != folder_label:
     vault_changed = True
     if old_fname != clean_name:
      renamed_by_gdrive_id[gd_id] = clean_name
    rec = dict(matched)
    rec.update({
    "file_id": fid,
+   "owner_scope": clean_scope,
+   "bucket_name": folder_label,
    "filename": clean_name,
    "gdrive_file_name": clean_name,
    "gdrive_file_id": gd_id,
@@ -629,17 +694,18 @@ def _sync_files_vault_with_gdrive(force: bool = False) -> List[Dict[str, Any]]:
    })
    synced_files.append(rec)
   else:
-   fid = prop_fid if (prop_fid and prop_fid.startswith("file_")) else _generate_python_automation_file_id(existing_ids)
+   fid = prop_fid if (prop_fid and prop_fid.startswith("file_") and prop_fid not in existing_ids) else _generate_python_automation_file_id(existing_ids)
    existing_ids.add(fid)
    now_manila = datetime.now(manila_tz)
    rec = {
    "file_id": fid,
+   "owner_scope": clean_scope,
    "filename": clean_name,
    "content_type": mime_type,
    "size_bytes": size_bytes,
    "size_formatted": _format_file_size_human(size_bytes),
    "storage_provider": "google_drive",
-   "bucket_name": GOOGLE_DRIVE_FOLDER_NAME,
+   "bucket_name": folder_label,
    "gdrive_file_id": gd_id,
    "gdrive_file_name": clean_name,
    "web_view_link": web_link,
@@ -663,15 +729,18 @@ def _sync_files_vault_with_gdrive(force: bool = False) -> List[Dict[str, Any]]:
   vault_changed = True
  if vault_changed:
   with FILES_VAULT_LOCK:
-   FILES_VAULT_STORE["files"] = synced_files
+   FILES_VAULT_STORE["files"] = synced_files + other_scope_files
   _save_files_vault_store()
-  # Sync SPREADSHEETS_STORE if spreadsheets were deleted or renamed in Google Drive
+  # Sync SPREADSHEETS_STORE ONLY for workbooks within the SAME owner_scope
   try:
    sp_store = _load_spreadsheets_store(force_cloud=False)
    wb_list = list(sp_store.get("workbooks") or [])
    new_wb_list = []
    sp_changed = False
    for wb in wb_list:
+    if _record_owner_scope(wb) != clean_scope:
+     new_wb_list.append(wb)
+     continue
     wb_gd_id = str(wb.get("gdrive_file_id") or "").strip()
     if wb_gd_id and wb_gd_id not in active_gdrive_ids:
      sp_changed = True
@@ -688,46 +757,58 @@ def _sync_files_vault_with_gdrive(force: bool = False) -> List[Dict[str, Any]]:
   except Exception:
    pass
  return [_refresh_vault_file_entry_urls(f) for f in synced_files]
+
 @router.get("/api/files")
-def api_list_vault_files(force: bool = False):
+def api_list_vault_files(request: Request, force: bool = False):
  """
-    Lists all files in the 'Files' modal synced with Google Drive ('GlennBot_Media_Vault'),
-    keeping Python-generated File IDs saved in Cloudinary ('glennbot_config/files_vault_v1.json').
+    Lists files in the 'Files' modal synced with Google Drive.
+    Admin sees root 'GOOGLE_DRIVE_FOLDER_NAME'; non-admin users see only their private subfolder '<root>/<username>'.
     """
- files_list = _sync_files_vault_with_gdrive(force=force)
+ owner_scope, is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
+ files_list = _sync_files_vault_with_gdrive(force=force, owner_scope=owner_scope)
  gdrive_state = _load_gdrive_auth_store(force_cloud=False)
  return {
  "status": "success",
  "count": len(files_list),
  "gdrive_configured": is_gdrive_media_configured(),
  "gdrive_authorized": bool(gdrive_state.get("refresh_token")),
- "gdrive_connected_email": gdrive_state.get("connected_email") or "",
- "gdrive_folder_name": GOOGLE_DRIVE_FOLDER_NAME,
+ "gdrive_connected_email": (gdrive_state.get("connected_email") or "") if is_admin else "",
+ "gdrive_folder_name": _get_folder_label_for_scope(owner_scope),
+ "drive_subfolder": owner_scope,
+ "is_admin": is_admin,
  "files": files_list
  }
+
 def _upload_vault_file_bytes_with_fallback(
 file_bytes: bytes,
 orig_name: str,
 py_file_id: str,
 mime_type: str = "application/octet-stream",
-allow_local_fallback: bool = True
+allow_local_fallback: bool = True,
+owner_scope: str = "",
+parent_folder_id: str = ""
 ) -> Dict[str, Any]:
  """
-    Uploads a 'Files' modal file to Google Drive ('GlennBot_Media_Vault') and caches raw bytes locally.
-    If Google Drive OAuth is not authorized yet and allow_local_fallback is True, stores in the local/Cloudinary
-    Files Vault so features like Apollo CSV Import from Local Device always save directly to the Files Modal.
+    Uploads a 'Files' modal file to Google Drive (root for Admin, or private subfolder for non-admin users)
+    and caches raw bytes locally.
     """
+ clean_scope = str(owner_scope or "").strip()
+ folder_label = _get_folder_label_for_scope(clean_scope)
  _save_local_vault_file_bytes(py_file_id, file_bytes)
  stream_u = f"/api/files/{py_file_id}/stream"
  if is_gdrive_authorized():
   try:
+   target_parent = (parent_folder_id or "").strip() or (_ensure_drive_folder_for_scope(clean_scope) if clean_scope else "")
    g_res = upload_media_to_gdrive(
    file_bytes=file_bytes,
    original_filename=orig_name,
    media_type="file",
    is_thumb=False,
    custom_subfolder="files_vault",
-   custom_file_prefix=py_file_id
+   custom_file_prefix=py_file_id,
+   parent_folder_id=target_parent
    )
    g_fid = str(g_res.get("gdrive_file_id") or "")
    return {
@@ -739,7 +820,7 @@ allow_local_fallback: bool = True
    "zernio_media_url": "",
    "zernio_media_ts": 0.0,
    "storage_provider": "google_drive",
-   "bucket_name": GOOGLE_DRIVE_FOLDER_NAME
+   "bucket_name": folder_label
    }
   except Exception as gd_err:
    print(f"[⚠️ GDRIVE UPLOAD FALLBACK TO VAULT CACHE] ({orig_name}): {gd_err}")
@@ -756,7 +837,7 @@ allow_local_fallback: bool = True
  "zernio_media_url": "",
  "zernio_media_ts": 0.0,
  "storage_provider": "files_vault",
- "bucket_name": GOOGLE_DRIVE_FOLDER_NAME
+ "bucket_name": folder_label
  }
 
 def save_uploaded_bytes_to_files_vault(
@@ -886,15 +967,18 @@ def read_vault_file_bytes_by_id(file_id: str) -> Tuple[Optional[bytes], Optional
  return None, target
 @router.post("/api/files/upload")
 async def api_upload_vault_files(
+request: Request,
 files: List[UploadFile] = File(None),
 file: Optional[UploadFile] = File(None),
 notes: str = Form("")
 ):
  """
-    Uploads one or more files from the 'Files' modal to Google Drive ('GlennBot_Media_Vault').
-    Python automatically generates a unique 'file_id' (e.g. file_9f8a7b6c5d4e) per uploaded file
-    for future automation use.
+    Uploads one or more files from the 'Files' modal to Google Drive (Admin root or user's private subfolder).
+    Python automatically generates a unique 'file_id' (e.g. file_9f8a7b6c5d4e) per uploaded file.
     """
+ owner_scope, _is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  upload_list: List[UploadFile] = []
  if files:
   upload_list.extend([f for f in files if f and f.filename])
@@ -916,6 +1000,8 @@ notes: str = Form("")
   store = _load_files_vault_store(force_cloud=False)
   existing_files: List[Dict[str, Any]] = list(store.get("files") or [])
   existing_ids = {str(x.get("file_id") or "") for x in existing_files}
+  folder_label = _get_folder_label_for_scope(owner_scope)
+  parent_folder_id = _ensure_drive_folder_for_scope(owner_scope) if (owner_scope and is_gdrive_authorized()) else ""
   uploaded_records: List[Dict[str, Any]] = []
   for orig_name, mime_type, file_bytes in file_payloads:
    py_file_id = _generate_python_automation_file_id(existing_ids)
@@ -925,11 +1011,14 @@ notes: str = Form("")
    file_bytes=file_bytes,
    orig_name=orig_name,
    py_file_id=py_file_id,
-   mime_type=mime_type
+   mime_type=mime_type,
+   owner_scope=owner_scope,
+   parent_folder_id=parent_folder_id
    )
    now_manila = datetime.now(manila_tz)
    record = {
    "file_id": py_file_id,
+   "owner_scope": owner_scope,
    "filename": orig_name,
    "content_type": mime_type,
    "size_bytes": size_bytes,
@@ -952,11 +1041,12 @@ notes: str = Form("")
   with FILES_VAULT_LOCK:
    FILES_VAULT_STORE["files"] = existing_files
   _save_files_vault_store()
+  scoped_files = [_refresh_vault_file_entry_urls(f) for f in existing_files if _record_owner_scope(f) == owner_scope]
   return {
   "status": "success",
-  "message": f"Uploaded {len(uploaded_records)} file(s) to Google Drive ({GOOGLE_DRIVE_FOLDER_NAME}) with Python-generated File ID(s)!",
+  "message": f"Uploaded {len(uploaded_records)} file(s) to Google Drive ({folder_label}) with Python-generated File ID(s)!",
   "uploaded": uploaded_records,
-  "files": [_refresh_vault_file_entry_urls(f) for f in existing_files]
+  "files": scoped_files
   }
  try:
   return await run_in_threadpool(_sync_do_upload)
@@ -973,6 +1063,9 @@ total_size: int = Form(0),
 total_parts: int = Form(1),
 notes: str = Form("")
 ):
+ owner_scope, _is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  store = _load_files_vault_store(force_cloud=False)
  existing_files: List[Dict[str, Any]] = list(store.get("files") or [])
  existing_ids = {str(x.get("file_id") or "") for x in existing_files}
@@ -981,7 +1074,6 @@ notes: str = Form("")
  orig_name = re.sub(r"^file_[a-fA-F0-9]{8,16}_+", "", orig_name) or "uploaded_file"
  guessed_mime, _ = mimetypes.guess_type(orig_name)
  mime_type = content_type or guessed_mime or "application/octet-stream"
- # Keep exact clean filename in Google Drive (without file_id prefix); py_file_id is saved in Cloudinary
  gdrive_file_name = orig_name
  if not is_gdrive_authorized():
   return JSONResponse(
@@ -992,6 +1084,7 @@ notes: str = Form("")
   },
   status_code=400
   )
+ parent_folder_id = _ensure_drive_folder_for_scope(owner_scope)
  gdrive_resumable_url = ""
  try:
   origin_hdr = str(request.headers.get("origin") or "").strip()
@@ -1000,7 +1093,8 @@ notes: str = Form("")
   content_type=mime_type,
   total_size=int(total_size or 0),
   origin=origin_hdr,
-  vault_file_id=py_file_id
+  vault_file_id=py_file_id,
+  parent_folder_id=parent_folder_id
   )
  except Exception as gd_err:
   print(f"[⚠️ GDRIVE VAULT RESUMABLE INIT WARNING]: {gd_err}")
@@ -1008,6 +1102,8 @@ notes: str = Form("")
  with CHUNKED_VAULT_LOCK:
   CHUNKED_VAULT_SESSIONS[py_file_id] = {
   "file_id": py_file_id,
+  "owner_scope": owner_scope,
+  "parent_folder_id": parent_folder_id,
   "filename": orig_name,
   "content_type": mime_type,
   "total_size": int(total_size or 0),
@@ -1057,27 +1153,37 @@ sha1: str = Form("")
  return {"status": "success", "file_id": file_id, "part_number": p_num, "percent": pct}
 @router.post("/api/files/chunked/part")
 async def api_vault_chunked_part(
+request: Request,
 file_id: str = Form(...),
 part_number: int = Form(...),
 total_parts: int = Form(1),
 chunk: UploadFile = File(...)
 ):
+ owner_scope, is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  with CHUNKED_VAULT_LOCK:
   session = CHUNKED_VAULT_SESSIONS.get(file_id)
  if not session:
   return JSONResponse({"status": "error", "message": f"Vault upload session '{file_id}' not found."}, status_code=404)
+ sess_scope = str(session.get("owner_scope") or "").strip()
+ if not is_admin and sess_scope != owner_scope:
+  return JSONResponse({"status": "error", "message": "Access denied to upload session."}, status_code=403)
  chunk_bytes = await chunk.read()
  if not chunk_bytes:
   return JSONResponse({"status": "error", "message": f"Empty chunk for part #{part_number}."}, status_code=400)
  def _sync_vault_part():
   p_num = int(part_number)
   tot_parts = max(1, int(total_parts or session.get("total_parts") or 1))
+  parent_fid = str(session.get("parent_folder_id") or "").strip()
   if tot_parts == 1:
    up_info = _upload_vault_file_bytes_with_fallback(
    file_bytes=chunk_bytes,
    orig_name=session["filename"],
    py_file_id=file_id,
-   mime_type=session.get("content_type") or "application/octet-stream"
+   mime_type=session.get("content_type") or "application/octet-stream",
+   owner_scope=sess_scope,
+   parent_folder_id=parent_fid
    )
    with CHUNKED_VAULT_LOCK:
     session["single_item"] = {
@@ -1094,16 +1200,14 @@ chunk: UploadFile = File(...)
     "is_thumb": False
     }
   else:
-   # True Zero-RAM-Accumulation Resumable Streaming to Google Drive!
-   # Each 15 MB chunk is immediately forwarded to Google Drive's resumable session URI
-   # with Content-Range so 500 MB+ files use only ~15 MB of RAM even on Render Free Tier (512 MB RAM).
    resumable_url = str(session.get("gdrive_resumable_url") or "").strip()
    if not resumable_url:
     resumable_url = gdrive_init_resumable_upload(
     filename=session.get("gdrive_file_name") or session["filename"],
     content_type=session.get("content_type") or "application/octet-stream",
     total_size=int(session.get("total_size") or 0),
-    vault_file_id=file_id
+    vault_file_id=file_id,
+    parent_folder_id=parent_fid
     )
     with CHUNKED_VAULT_LOCK:
      session["gdrive_resumable_url"] = resumable_url
@@ -1145,7 +1249,7 @@ chunk: UploadFile = File(...)
      "gdrive_file_id": gdrive_fid,
      "gdrive_file_name": session.get("gdrive_file_name") or session["filename"],
      "storage": "google_drive",
-     "bucket_name": GOOGLE_DRIVE_FOLDER_NAME,
+     "bucket_name": _get_folder_label_for_scope(sess_scope),
      "type": "file",
      "is_thumb": False
      }
@@ -1157,6 +1261,7 @@ chunk: UploadFile = File(...)
   return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 @router.post("/api/files/chunked/complete")
 def api_vault_chunked_complete(
+request: Request,
 file_id: str = Form(...),
 filename: str = Form(""),
 content_type: str = Form(""),
@@ -1166,11 +1271,15 @@ part_sha1_json: str = Form(""),
 zernio_public_url: str = Form(""),
 gdrive_file_id: str = Form("")
 ):
+ req_scope, is_admin = _resolve_drive_owner_scope(request)
+ if req_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  with CHUNKED_VAULT_LOCK:
   session = CHUNKED_VAULT_SESSIONS.pop(file_id, None)
  if not session:
   session = {
   "file_id": file_id,
+  "owner_scope": req_scope,
   "filename": filename or "uploaded_file",
   "content_type": content_type or "application/octet-stream",
   "total_size": int(total_size or 0),
@@ -1181,10 +1290,13 @@ gdrive_file_id: str = Form("")
   "part_sha1_map": {},
   "single_item": None
   }
+ final_scope = str(session.get("owner_scope") or req_scope or "").strip()
+ if not is_admin and final_scope != req_scope:
+  return JSONResponse({"status": "error", "message": "Access denied."}, status_code=403)
  resolved_gdrive_id = (gdrive_file_id or "").strip()
  gd_fname = (session.get("gdrive_file_name") or filename or "").strip()
  storage_provider = "google_drive"
- bucket_name_used = GOOGLE_DRIVE_FOLDER_NAME
+ bucket_name_used = _get_folder_label_for_scope(final_scope)
  web_view_link = ""
  if session.get("single_item"):
   s_item = session["single_item"]
@@ -1202,6 +1314,7 @@ gdrive_file_id: str = Form("")
  size_bytes = int(session.get("total_size") or total_size or 0)
  record = {
  "file_id": file_id,
+ "owner_scope": final_scope,
  "filename": session["filename"],
  "content_type": session["content_type"],
  "size_bytes": size_bytes,
@@ -1225,23 +1338,30 @@ gdrive_file_id: str = Form("")
  with FILES_VAULT_LOCK:
   FILES_VAULT_STORE["files"] = existing_files
  _save_files_vault_store()
+ scoped_files = [_refresh_vault_file_entry_urls(f) for f in existing_files if _record_owner_scope(f) == final_scope]
  return {
  "status": "success",
  "uploaded": [record],
- "files": [_refresh_vault_file_entry_urls(f) for f in existing_files]
+ "files": scoped_files
  }
 @router.delete("/api/files/{file_id}")
-def api_delete_vault_file(file_id: str):
+def api_delete_vault_file(file_id: str, request: Request):
  """
     Deletes a file uploaded via the 'Files' modal from Google Drive and removes its File ID record.
-    If the deleted file is a linked spreadsheet (.xlsx/.xls), also removes it from SPREADSHEETS_STORE.
+    Non-admin users can only delete files within their own private Drive subfolder.
     """
+ owner_scope, is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  clean_id = (file_id or "").strip()
  store = _load_files_vault_store(force_cloud=False)
  existing_files: List[Dict[str, Any]] = list(store.get("files") or [])
  target = next((f for f in existing_files if str(f.get("file_id") or "") == clean_id), None)
  if not target:
   return JSONResponse({"status": "error", "message": f"File ID '{clean_id}' not found."}, status_code=404)
+ target_scope = _record_owner_scope(target)
+ if not is_admin and target_scope != owner_scope:
+  return JSONResponse({"status": "error", "message": "Access denied: You can only delete files in your own folder."}, status_code=403)
  gdrive_fid = str(target.get("gdrive_file_id") or "").strip()
  gd_fname = str(target.get("gdrive_file_name") or target.get("filename") or "").strip()
  if gdrive_fid:
@@ -1254,7 +1374,6 @@ def api_delete_vault_file(file_id: str):
  with FILES_VAULT_LOCK:
   FILES_VAULT_STORE["files"] = remaining
  _save_files_vault_store()
- # Also remove from SPREADSHEETS_STORE if linked to this file_id or gdrive_file_id
  try:
   sp_store = _load_spreadsheets_store(force_cloud=False)
   wb_list = list(sp_store.get("workbooks") or [])
@@ -1269,19 +1388,25 @@ def api_delete_vault_file(file_id: str):
    _save_spreadsheets_store()
  except Exception:
   pass
+ scoped_remaining = [_refresh_vault_file_entry_urls(f) for f in remaining if _record_owner_scope(f) == owner_scope]
  return {
  "status": "success",
  "deleted_file_id": clean_id,
- "message": f"Deleted '{target.get('filename')}' ({clean_id}) from Google Drive ({GOOGLE_DRIVE_FOLDER_NAME})!",
- "files": [_refresh_vault_file_entry_urls(f) for f in remaining]
+ "message": f"Deleted '{target.get('filename')}' ({clean_id}) from Google Drive ({_get_folder_label_for_scope(owner_scope)})!",
+ "files": scoped_remaining
  }
 @router.get("/api/files/{file_id}/download")
-def api_download_vault_file_by_id(file_id: str, redirect: bool = True):
+def api_download_vault_file_by_id(file_id: str, request: Request, redirect: bool = True):
+ owner_scope, is_admin = _resolve_drive_owner_scope(request)
+ if owner_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  clean_id = (file_id or "").strip()
  store = _load_files_vault_store(force_cloud=False)
  target = next((f for f in (store.get("files") or []) if str(f.get("file_id") or "") == clean_id), None)
  if not target:
   return JSONResponse({"status": "error", "message": f"File ID '{clean_id}' not found."}, status_code=404)
+ if not is_admin and _record_owner_scope(target) != owner_scope:
+  return JSONResponse({"status": "error", "message": "Access denied: This file belongs to another user folder."}, status_code=403)
  refreshed = _refresh_vault_file_entry_urls(target)
  dl_url = str(refreshed.get("download_url") or "").strip()
  if redirect and dl_url.startswith("http"):
