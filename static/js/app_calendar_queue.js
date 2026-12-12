@@ -207,19 +207,59 @@
     if (refreshIcon) refreshIcon.classList.remove('fa-spin');
    }
   }
-  function startCalendarOAuthPopup(provider) {
-   const popupUrl = `/api/oauth/calendar/redirect?provider=${encodeURIComponent(provider)}`;
-   const popup = window.open(popupUrl, `glennbot_cal_oauth_${provider}`, 'width=560,height=680,menubar=no,toolbar=no,location=no,status=no');
-   showToast(`🔗 Opening Composio OAuth2 login for ${formatCalendarProviderLabel(provider)}...`);
-   if (calendarOAuthPollTimer) clearInterval(calendarOAuthPollTimer);
-   calendarOAuthPollTimer = setInterval(async () => {
-    if (!popup || popup.closed) {
-     clearInterval(calendarOAuthPollTimer);
-     calendarOAuthPollTimer = null;
-     await fetchComposioCalendarAccounts(true);
-     await fetchComposioCalendarEvents(true);
+  async function startCalendarOAuthPopup(provider) {
+   const label = formatCalendarProviderLabel(provider);
+   const popup = window.open('about:blank', `glennbot_cal_oauth_${provider}`, 'width=560,height=680,menubar=no,toolbar=no,location=no,status=no');
+   if (popup) {
+    try {
+     popup.document.write(`<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"><title>Connecting ${label}...</title></head>
+<body style="background:#050b14;color:#e2e8f0;font-family:'Segoe UI',system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center;">
+ <div style="background:rgba(15,23,42,0.95);border:1px solid rgba(0,240,255,0.45);border-radius:16px;padding:32px 28px;max-width:390px;box-shadow:0 0 35px rgba(0,240,255,0.2);">
+  <div style="width:36px;height:36px;border:3px solid rgba(0,240,255,0.2);border-top-color:#00f0ff;border-radius:50%;margin:0 auto 14px auto;animation:spin 0.8s linear infinite;"></div>
+  <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
+  <div style="color:#00f0ff;font-size:17px;font-weight:700;margin-bottom:8px;">Connecting to ${label}...</div>
+  <p style="color:#94a3b8;font-size:13px;line-height:1.5;margin:0;">Generating secure OAuth2 session via shared Composio...</p>
+ </div>
+</body>
+</html>`);
+     popup.document.close();
+    } catch (_) {}
+   }
+   showToast(`🔗 Opening Composio OAuth2 login for ${label}...`);
+   try {
+    const res = await fetch('/api/oauth/calendar/start', {
+     method: 'POST',
+     headers: { 'Content-Type': 'application/json' },
+     body: JSON.stringify({ provider })
+    });
+    const data = await res.json();
+    if (res.ok && data.status === 'success' && data.auth_url) {
+     if (popup && !popup.closed) {
+      popup.location.href = data.auth_url;
+      popup.focus();
+     } else {
+      window.open(data.auth_url, '_blank');
+     }
+     if (calendarOAuthPollTimer) clearInterval(calendarOAuthPollTimer);
+     calendarOAuthPollTimer = setInterval(async () => {
+      if (!popup || popup.closed) {
+       clearInterval(calendarOAuthPollTimer);
+       calendarOAuthPollTimer = null;
+       await fetchComposioCalendarAccounts(true);
+       await fetchComposioCalendarEvents(true);
+      }
+     }, 2000);
+    } else {
+     if (popup && !popup.closed) popup.close();
+     showToast(`❌ ${data.message || 'Could not start Calendar OAuth.'}`, true);
     }
-   }, 2000);
+   } catch (e) {
+    if (popup && !popup.closed) popup.close();
+    console.error("Error starting Calendar OAuth:", e);
+    showToast("❌ Network error starting Calendar OAuth.", true);
+   }
   }
   async function disconnectComposioCalendarAccount(accountId) {
    if (!confirm("Are you sure you want to disconnect this Calendar account from GlennBot?")) return;

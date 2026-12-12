@@ -1577,10 +1577,12 @@
    const fallbackOrigin = window.location.origin.replace(/\/+$/, '');
    const urlInputInit = document.getElementById('email-webhook-url-input');
    const bannerCodeInit = document.getElementById('email-webhook-banner-code');
+   const secInputInit = document.getElementById('email-webhook-secret-input');
    if (urlInputInit && !urlInputInit.value) urlInputInit.value = `${fallbackOrigin}/webhooks`;
    if (bannerCodeInit && (!bannerCodeInit.textContent || bannerCodeInit.textContent === '/webhooks')) {
     bannerCodeInit.textContent = `${fallbackOrigin}/webhooks`;
    }
+   if (secInputInit) secInputInit.value = '';
    openModalWithFade('email-webhook-modal');
    try {
     const res = await fetch('/api/email/webhook/status');
@@ -1591,9 +1593,18 @@
      const secInput = document.getElementById('email-webhook-secret-input');
      const hitsEl = document.getElementById('email-webhook-hits-count');
      const timeEl = document.getElementById('email-webhook-last-time');
+     const saveBtn = document.getElementById('btn-save-email-webhook');
+     const testBtn = document.getElementById('btn-test-email-webhook');
+     const isAdmin = data.is_admin !== false;
      if (urlInput && data.webhook_url) urlInput.value = data.webhook_url;
+     if (urlInput) urlInput.readOnly = !isAdmin;
      if (bannerCode && data.webhook_url) bannerCode.textContent = data.webhook_url;
-     if (secInput && data.signing_secret) secInput.value = data.signing_secret;
+     if (secInput) {
+      secInput.value = isAdmin ? (data.signing_secret || '') : 'Managed by Administrator (Shared Composio)';
+      secInput.readOnly = !isAdmin;
+     }
+     if (saveBtn) saveBtn.classList.toggle('hidden', !isAdmin);
+     if (testBtn) testBtn.classList.toggle('hidden', !isAdmin);
      if (hitsEl) hitsEl.textContent = String(data.webhook_hits_count || 0);
      if (timeEl) timeEl.textContent = data.last_webhook_received_at || 'Listening live...';
     }

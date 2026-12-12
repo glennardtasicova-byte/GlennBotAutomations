@@ -340,11 +340,15 @@ def _parse_email_address_list(raw_val) -> list:
 async def api_send_single_account_email(request: Request):
  """
     Sends a new or forwarded email (with optional multi-recipient To/CC and file attachments)
-    strictly from the currently active email account.
+    strictly from the currently active email account owned by the caller.
     """
  body = await request.json()
- return await run_in_threadpool(lambda: _send_single_account_email_sync(body))
-def _send_single_account_email_sync(body: Dict[str, Any]):
+ visitor_token = str(body.get("visitor_session_token") or body.get("visitorSessionToken") or "").strip()
+ caller_scope = "" if visitor_token else _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if not visitor_token and caller_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required to send emails."}, status_code=401)
+ return await run_in_threadpool(lambda: _send_single_account_email_sync(body, owner_scope=caller_scope))
+def _send_single_account_email_sync(body: Dict[str, Any], owner_scope: str = ""):
  _load_email_hub_state()
  raw_to = body.get("to") or body.get("recipient_email") or ""
  raw_cc = body.get("cc") or ""
@@ -377,20 +381,29 @@ def _send_single_account_email_sync(body: Dict[str, Any]):
    _discover_composio_email_accounts()
   except Exception:
    pass
- accounts_list = EMAIL_HUB_STATE.get("accounts") or []
- if not account_id and accounts_list:
-  preferred_acc = next((a for a in accounts_list if "glennard.tasico.va@gmail.com" in str(a.get("email_address") or "").lower()), accounts_list[0])
-  account_id = str(preferred_acc.get("id") or "").strip()
- if not account_id or not primary_recipient or not message_body:
+ all_accounts_list = EMAIL_HUB_STATE.get("accounts") or []
+ accounts_list = [a for a in all_accounts_list if _account_belongs_to_owner_scope(a, owner_scope)]
+ if account_id:
+  explicit_match = next((a for a in accounts_list if str(a.get("id")) == account_id or str(a.get("email_address") or "").lower() == account_id.lower()), None)
+  if not explicit_match and any(str(a.get("id")) == account_id or str(a.get("email_address") or "").lower() == account_id.lower() for a in all_accounts_list):
+   return JSONResponse({"status": "error", "message": "Access denied: this email account belongs to another workspace."}, status_code=403)
+  target_acc = explicit_match
+ else:
+  if not owner_scope and accounts_list:
+   target_acc = next((a for a in accounts_list if "glennard.tasico.va@gmail.com" in str(a.get("email_address") or "").lower()), accounts_list[0])
+  elif accounts_list:
+   target_acc = accounts_list[0]
+  else:
+   target_acc = None
+  if target_acc:
+   account_id = str(target_acc.get("id") or "").strip()
+ if not primary_recipient or not message_body:
   return JSONResponse({
   "status": "error",
   "message": "At least one Recipient email (To) and a message body (or file attachment) are required."
   }, status_code=400)
- target_acc = next((a for a in accounts_list if str(a.get("id")) == account_id or str(a.get("email_address") or "").lower() == account_id.lower()), None)
- if not target_acc and accounts_list:
-  target_acc = next((a for a in accounts_list if "glennard.tasico.va@gmail.com" in str(a.get("email_address") or "").lower()), accounts_list[0])
  if not target_acc:
-  return JSONResponse({"status": "error", "message": "Selected email account not found."}, status_code=404)
+  return JSONResponse({"status": "error", "message": "No connected email account found in your workspace. Connect Gmail, Outlook, or IMAP first."}, status_code=404)
  provider = str(target_acc.get("provider") or "gmail").lower()
  conn_id = str(target_acc.get("composio_connection_id") or "").strip()
  entity_id = str(target_acc.get("composio_entity_id") or "glennbot_email_user").strip()
@@ -479,9 +492,12 @@ async def api_reply_single_account_email(request: Request):
     Replies (Reply / Reply All) or Forwards an existing email thread with editable recipient(s),
     optional CC recipients, and optional file attachments using the currently active email account.
     """
+ caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if caller_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  body = await request.json()
- return await run_in_threadpool(lambda: _reply_single_account_email_sync(body))
-def _reply_single_account_email_sync(body: Dict[str, Any]):
+ return await run_in_threadpool(lambda: _reply_single_account_email_sync(body, owner_scope=caller_scope))
+def _reply_single_account_email_sync(body: Dict[str, Any], owner_scope: str = ""):
  _load_email_hub_state()
  account_id = str(body.get("account_id") or "").strip()
  thread_id = str(body.get("thread_id") or "").strip()
@@ -501,6 +517,8 @@ def _reply_single_account_email_sync(body: Dict[str, Any]):
  if not account_id or not primary_recipient or not message_body:
   return JSONResponse({"status": "error", "message": "Recipient email (To) and message body (or attachment) are required."}, status_code=400)
  target_acc = next((a for a in EMAIL_HUB_STATE["accounts"] if str(a.get("id")) == account_id), None)
+ if target_acc and not _account_belongs_to_owner_scope(target_acc, owner_scope):
+  return JSONResponse({"status": "error", "message": "Access denied: this email account belongs to another workspace."}, status_code=403)
  if not target_acc:
   return JSONResponse({"status": "error", "message": "Selected email account not found."}, status_code=404)
  provider = str(target_acc.get("provider") or "gmail").lower()
@@ -638,13 +656,18 @@ def _reply_single_account_email_sync(body: Dict[str, Any]):
   return JSONResponse({"status": "error", "message": f"Reply/Forward error: {e}"}, status_code=500)
 @router.post("/api/email/trash")
 async def api_trash_single_account_email(request: Request):
+ caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if caller_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  body = await request.json()
- return await run_in_threadpool(lambda: _trash_single_account_email_sync(body))
-def _trash_single_account_email_sync(body: Dict[str, Any]):
+ return await run_in_threadpool(lambda: _trash_single_account_email_sync(body, owner_scope=caller_scope))
+def _trash_single_account_email_sync(body: Dict[str, Any], owner_scope: str = ""):
  _load_email_hub_state()
  account_id = str(body.get("account_id") or "").strip()
  message_id = str(body.get("message_id") or "").strip()
  target_acc = next((a for a in EMAIL_HUB_STATE["accounts"] if str(a.get("id")) == account_id), None)
+ if target_acc and not _account_belongs_to_owner_scope(target_acc, owner_scope):
+  return JSONResponse({"status": "error", "message": "Access denied: this email account belongs to another workspace."}, status_code=403)
  if not target_acc:
   return JSONResponse({"status": "error", "message": "Selected email account not found."}, status_code=404)
  provider = str(target_acc.get("provider") or "gmail").lower()
@@ -673,9 +696,12 @@ async def api_download_email_attachment(request: Request):
     (OUTLOOK_DOWNLOAD_OUTLOOK_ATTACHMENT), or IMAP/SMTP and returns binary bytes with
     Content-Disposition: attachment; filename="...".
     """
+ caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if caller_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  body = await request.json()
- return await run_in_threadpool(lambda: _download_email_attachment_sync(body))
-def _download_email_attachment_sync(body: Dict[str, Any]):
+ return await run_in_threadpool(lambda: _download_email_attachment_sync(body, owner_scope=caller_scope))
+def _download_email_attachment_sync(body: Dict[str, Any], owner_scope: str = ""):
  _load_email_hub_state()
  account_id = str(body.get("account_id") or "").strip()
  message_id = str(body.get("message_id") or "").strip()
@@ -686,6 +712,8 @@ def _download_email_attachment_sync(body: Dict[str, Any]):
  if not account_id or not message_id:
   return JSONResponse({"status": "error", "message": "account_id and message_id are required."}, status_code=400)
  target_acc = next((a for a in EMAIL_HUB_STATE["accounts"] if str(a.get("id")) == account_id), None)
+ if target_acc and not _account_belongs_to_owner_scope(target_acc, owner_scope):
+  return JSONResponse({"status": "error", "message": "Access denied: this email account belongs to another workspace."}, status_code=403)
  if not target_acc:
   return JSONResponse({"status": "error", "message": "Selected email account not found."}, status_code=404)
  provider = str(target_acc.get("provider") or "gmail").lower()
@@ -1238,12 +1266,21 @@ def _dedicated_email_realtime_watcher_loop():
   time.sleep(18)
 threading.Thread(target=_dedicated_email_realtime_watcher_loop, daemon=True).start()
 @router.get("/api/email/realtime_events")
-def api_get_email_realtime_events(since_seq: int = 0):
+def api_get_email_realtime_events(request: Request, since_seq: int = 0):
  """
     Lightweight polling endpoint called by the frontend across tabs.
+    Strictly filters realtime email events to accounts owned by the caller.
     """
  _load_email_hub_state()
  _trigger_realtime_email_check_async(min_interval=12.0)
+ caller_scope = _resolve_composio_owner_scope(request)
+ sess = _get_authenticated_dashboard_session(request)
+ is_admin = bool(sess and sess.get("is_admin"))
+ allowed_acc_ids = {
+ str(a.get("id") or "")
+ for a in (EMAIL_HUB_STATE.get("accounts") or [])
+ if _account_belongs_to_owner_scope(a, caller_scope)
+ }
  clean_since = int(since_seq or 0)
  all_events = list(EMAIL_HUB_STATE.get("realtime_events") or [])
  current_seq = int(EMAIL_HUB_STATE.get("realtime_seq") or 0)
@@ -1251,42 +1288,55 @@ def api_get_email_realtime_events(since_seq: int = 0):
  if clean_since < 0:
   new_events = []
  else:
-  new_events = [e for e in all_events if int(e.get("seq") or 0) > clean_since]
+  new_events = [
+  e for e in all_events
+  if int(e.get("seq") or 0) > clean_since and str(e.get("account_id") or "") in allowed_acc_ids
+  ]
  secret = EMAIL_HUB_STATE.get("composio_webhook_secret") or DEFAULT_COMPOSIO_WEBHOOK_SECRET
- masked_secret = f"{secret[:8]}...{secret[-8:]}" if len(secret) > 16 else secret
+ masked_secret = (f"{secret[:8]}...{secret[-8:]}" if len(secret) > 16 else secret) if is_admin else "Managed by Admin"
  return {
  "status": "success",
  "latest_seq": current_seq,
  "events": new_events,
- "webhook_url": _resolve_active_composio_webhook_url(),
+ "webhook_url": _resolve_active_composio_webhook_url() if is_admin else "",
  "signing_secret_masked": masked_secret,
- "webhook_hits_count": int(EMAIL_HUB_STATE.get("webhook_hits_count") or 0),
- "last_webhook_received_at": EMAIL_HUB_STATE.get("last_webhook_received_at") or ""
+ "webhook_hits_count": int(EMAIL_HUB_STATE.get("webhook_hits_count") or 0) if is_admin else 0,
+ "last_webhook_received_at": (EMAIL_HUB_STATE.get("last_webhook_received_at") or "") if is_admin else ""
  }
 @router.get("/api/email/webhook/status")
 def api_get_email_webhook_status(request: Request):
  _load_email_hub_state()
+ caller_scope = _resolve_composio_owner_scope(request)
+ sess = _get_authenticated_dashboard_session(request)
+ is_admin = bool(sess and sess.get("is_admin"))
+ scoped_accs = [a for a in (EMAIL_HUB_STATE.get("accounts") or []) if _account_belongs_to_owner_scope(a, caller_scope)]
+ allowed_acc_ids = {str(a.get("id") or "") for a in scoped_accs}
+ scoped_events = [e for e in (EMAIL_HUB_STATE.get("realtime_events") or []) if str(e.get("account_id") or "") in allowed_acc_ids][-5:]
  live_base = get_dynamic_base_url(request=request, prefer_public=True)
  active_wh_url = _resolve_active_composio_webhook_url(request=request)
  secret = EMAIL_HUB_STATE.get("composio_webhook_secret") or DEFAULT_COMPOSIO_WEBHOOK_SECRET
  masked_secret = f"{secret[:8]}...{secret[-8:]}" if len(secret) > 16 else secret
  return {
  "status": "success",
- "webhook_url": active_wh_url,
+ "is_admin": is_admin,
+ "webhook_url": active_wh_url if is_admin else "",
  "supported_routes": [
  f"{live_base}/webhooks",
  f"{live_base}/api/webhooks/composio",
  f"{live_base}/webhook"
- ],
- "signing_secret": secret,
- "signing_secret_masked": masked_secret,
- "webhook_hits_count": int(EMAIL_HUB_STATE.get("webhook_hits_count") or 0),
- "last_webhook_received_at": EMAIL_HUB_STATE.get("last_webhook_received_at") or "Waiting for next email...",
- "connected_accounts_count": len(EMAIL_HUB_STATE.get("accounts") or []),
- "recent_events": list(EMAIL_HUB_STATE.get("realtime_events") or [])[-5:]
+ ] if is_admin else [],
+ "signing_secret": secret if is_admin else "",
+ "signing_secret_masked": masked_secret if is_admin else "Managed by Administrator (Shared Composio)",
+ "webhook_hits_count": int(EMAIL_HUB_STATE.get("webhook_hits_count") or 0) if is_admin else 0,
+ "last_webhook_received_at": (EMAIL_HUB_STATE.get("last_webhook_received_at") or "Waiting for next email...") if is_admin else "Active via Shared Composio",
+ "connected_accounts_count": len(scoped_accs),
+ "recent_events": scoped_events
  }
 @router.post("/api/email/webhook/setup")
 async def api_setup_email_webhook(request: Request):
+ sess = _get_authenticated_dashboard_session(request)
+ if not sess or not sess.get("is_admin"):
+  return JSONResponse({"status": "error", "message": "Only the Administrator can modify global Composio email webhook settings."}, status_code=403)
  try:
   body = await request.json()
  except Exception:
@@ -1314,8 +1364,11 @@ def _setup_email_webhook_sync(request: Request, body: Dict[str, Any]):
 async def api_test_email_webhook(request: Request):
  """
     Fires a real-time test email notification through the exact webhook pipeline
-    so the user can immediately verify the popup toast, chime, and live inbox insertion.
+    so the Administrator can immediately verify the popup toast, chime, and live inbox insertion.
     """
+ sess = _get_authenticated_dashboard_session(request)
+ if not sess or not sess.get("is_admin"):
+  return JSONResponse({"status": "error", "message": "Only the Administrator can trigger global webhook tests."}, status_code=403)
  try:
   body = await request.json()
  except Exception:

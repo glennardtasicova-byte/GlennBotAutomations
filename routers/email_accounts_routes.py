@@ -420,25 +420,28 @@ def _upsert_email_account_in_db(acc: dict, sync_cloud: bool = True):
  _ensure_email_accounts_table()
  em_clean = str(acc.get("email_address") or "").strip().lower()
  acc_id_clean = str(acc.get("id") or "").strip()
- # Remove any older duplicate rows with the same email_address but a different id so Gmail never duplicates
+ acc_scope = _extract_composio_owner_scope(str(acc.get("composio_entity_id") or acc.get("entity_id") or acc_id_clean))
+ # Remove any older duplicate rows with the same email_address within the SAME owner_scope so Gmail never duplicates
  stale_conn_ids_to_remove: List[str] = []
+ dup_ids_same_scope: List[str] = []
  if em_clean and not _is_placeholder_connected_email(em_clean):
   with EMAIL_HUB_LOCK:
    for existing_a in list(EMAIL_HUB_STATE.get("accounts") or []):
     ex_id = str(existing_a.get("id") or "").strip()
     ex_em = str(existing_a.get("email_address") or "").strip().lower()
-    if ex_em == em_clean and ex_id != acc_id_clean:
+    ex_scope = _extract_composio_owner_scope(str(existing_a.get("composio_entity_id") or existing_a.get("entity_id") or ex_id))
+    if ex_em == em_clean and ex_id != acc_id_clean and ex_scope == acc_scope:
+     dup_ids_same_scope.append(ex_id)
      old_cid = str(existing_a.get("composio_connection_id") or "").strip()
      if old_cid and old_cid != str(acc.get("composio_connection_id") or "").strip():
       stale_conn_ids_to_remove.append(old_cid)
-  try:
-   with db_engine.begin() as conn:
-    conn.execute(
-    text("DELETE FROM glennbot_email_accounts WHERE LOWER(email_address) = :em AND id != :id"),
-    {"em": em_clean, "id": acc_id_clean}
-    )
-  except Exception:
-   pass
+  if dup_ids_same_scope:
+   try:
+    with db_engine.begin() as conn:
+     for dup_id in dup_ids_same_scope:
+      conn.execute(text("DELETE FROM glennbot_email_accounts WHERE id = :id"), {"id": dup_id})
+   except Exception:
+    pass
  params = {
  "id": acc_id_clean,
  "provider": str(acc.get("provider") or "gmail").lower(),
@@ -486,6 +489,7 @@ def _upsert_email_account_in_db(acc: dict, sync_cloud: bool = True):
   and (
   _is_placeholder_connected_email(em_clean)
   or str(a.get("email_address") or "").strip().lower() != em_clean
+  or _extract_composio_owner_scope(str(a.get("composio_entity_id") or a.get("entity_id") or a.get("id") or "")) != acc_scope
   )
   ]
   existing.insert(0, acc)
@@ -880,19 +884,38 @@ def _discover_composio_email_accounts() -> list:
  return EMAIL_HUB_STATE["accounts"]
 _auto_discover_composio_email_accounts = _discover_composio_email_accounts
 @router.get("/api/email/config")
-async def api_get_email_config():
+async def api_get_email_config(request: Request):
  await run_in_threadpool(_load_email_hub_state)
  key = EMAIL_HUB_STATE.get("composio_api_key") or DEFAULT_COMPOSIO_API_KEY
+ sess = _get_authenticated_dashboard_session(request)
+ is_admin = bool(sess and sess.get("is_admin"))
+ if not is_admin:
+  return {
+  "status": "success",
+  "is_admin": False,
+  "composio_api_key": "",
+  "composio_configured": bool(key),
+  "is_shared_key": True,
+  "masked_key": "Shared Composio Key (Active)" if key else "Not Configured",
+  "gmail_auth_config_id": "",
+  "microsoft_auth_config_id": ""
+  }
  masked = f"{key[:6]}...{key[-4:]}" if len(key) > 10 else key
  return {
  "status": "success",
+ "is_admin": True,
  "composio_api_key": key,
+ "composio_configured": bool(key),
+ "is_shared_key": True,
  "masked_key": masked,
  "gmail_auth_config_id": EMAIL_HUB_STATE.get("gmail_auth_config_id") or "ac_Nk5guPh9u7VB",
  "microsoft_auth_config_id": EMAIL_HUB_STATE.get("microsoft_auth_config_id") or "ac_M6tM9yS3Oq7L"
  }
 @router.post("/api/email/config")
 async def api_save_email_config(request: Request):
+ sess = _get_authenticated_dashboard_session(request)
+ if not sess or not sess.get("is_admin"):
+  return JSONResponse({"status": "error", "message": "Only the Administrator can update the shared Composio API Key."}, status_code=403)
  body = await request.json()
  new_key = str(body.get("composio_api_key") or "").strip()
  if not new_key:
@@ -916,17 +939,21 @@ async def api_save_email_config(request: Request):
 def _create_composio_oauth_link_for_provider(provider: str, request: Request) -> Dict[str, Any]:
  """
     Internal helper that generates the Composio v3 OAuth2 link for Gmail or Microsoft Outlook.
-    Automatically retries with a fresh auth_config lookup if the cached auth_config_id belongs to a different key.
+    Shares the backend COMPOSIO_API_KEY across all users while tagging each registered user's
+    connection with `gbuser_<username>__` so every user only ever sees their own inbox.
     """
  _load_email_hub_state()
  clean_p = str(provider or "gmail").strip().lower()
  if clean_p not in ("gmail", "microsoft"):
   return {"status": "error", "message": f"Unsupported OAuth email provider: {clean_p}"}
+ owner_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if owner_scope == "__unauthenticated__":
+  return {"status": "error", "message": "Please sign in before connecting an email account."}
  host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:5001"
  proto = request.headers.get("x-forwarded-proto") or ("https" if ("ngrok" in host or "onrender" in host or "run.app" in host) else "http")
  base_url = f"{proto}://{host}"
  callback_url = f"{base_url}/api/oauth/email/callback?provider={clean_p}"
- entity_id = f"glennbot_{clean_p}_{int(time.time())}"
+ entity_id = _make_composio_entity_id(owner_scope, f"{clean_p}_{int(time.time())}")
  headers = _get_composio_headers()
  for force_flag in (False, True):
   auth_config_id = _get_or_create_composio_auth_config_id(clean_p, force_lookup=force_flag)
@@ -1116,17 +1143,19 @@ async def api_email_oauth_callback(request: Request):
 </html>"""
  return HTMLResponse(content=html)
 @router.get("/api/email/accounts")
-async def api_get_email_accounts(discover: bool = False):
+async def api_get_email_accounts(request: Request, discover: bool = False):
+ caller_scope = _resolve_composio_owner_scope(request)
  def _load_and_maybe_discover():
   _load_email_hub_state()
+  scoped_now = [a for a in (EMAIL_HUB_STATE.get("accounts") or []) if _account_belongs_to_owner_scope(a, caller_scope)]
   has_placeholder = any(
   _is_placeholder_connected_email(a.get("email_address"))
-  for a in (EMAIL_HUB_STATE.get("accounts") or [])
+  for a in scoped_now
   )
   if discover or has_placeholder:
    _discover_composio_email_accounts()
  await run_in_threadpool(_load_and_maybe_discover)
- accounts = EMAIL_HUB_STATE.get("accounts") or []
+ accounts = [a for a in (EMAIL_HUB_STATE.get("accounts") or []) if _account_belongs_to_owner_scope(a, caller_scope)]
  # Mask IMAP password before returning to frontend
  safe_accounts = []
  for a in accounts:
@@ -1137,11 +1166,14 @@ async def api_get_email_accounts(discover: bool = False):
  return {
  "status": "success",
  "accounts": safe_accounts,
- "count": len(safe_accounts)
+ "count": len(safe_accounts),
+ "composio_shared_key_active": True
  }
 @router.get("/api/email/discover")
-async def api_discover_email_accounts():
- accounts = await run_in_threadpool(_discover_composio_email_accounts)
+async def api_discover_email_accounts(request: Request):
+ caller_scope = _resolve_composio_owner_scope(request)
+ all_accounts = await run_in_threadpool(_discover_composio_email_accounts)
+ accounts = [a for a in (all_accounts or []) if _account_belongs_to_owner_scope(a, caller_scope)]
  safe_accounts = []
  for a in accounts:
   copy_a = dict(a)
@@ -1151,16 +1183,20 @@ async def api_discover_email_accounts():
  return {
  "status": "success",
  "accounts": safe_accounts,
- "count": len(safe_accounts)
+ "count": len(safe_accounts),
+ "composio_shared_key_active": True
  }
 @router.post("/api/email/imap/connect")
 async def api_connect_imap_account(request: Request):
  """
     Verifies and saves a custom IMAP/SMTP email account (e.g. Hostinger, cPanel, Zoho, Yahoo, Custom Domain, or App Password).
     """
+ caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if caller_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Please sign in to connect an IMAP email account."}, status_code=401)
  body = await request.json()
- return await run_in_threadpool(lambda: _connect_imap_account_sync(body))
-def _connect_imap_account_sync(body: Dict[str, Any]):
+ return await run_in_threadpool(lambda: _connect_imap_account_sync(body, owner_scope=caller_scope))
+def _connect_imap_account_sync(body: Dict[str, Any], owner_scope: str = ""):
  _load_email_hub_state()
  email_address = str(body.get("email_address") or "").strip()
  display_name = str(body.get("display_name") or email_address.split("@")[0] or "").strip()
@@ -1184,14 +1220,17 @@ def _connect_imap_account_sync(body: Dict[str, Any]):
   "status": "error",
   "message": f"IMAP Login Failed ({imap_host}:{imap_port}): {e}"
   }, status_code=400)
- acc_id = f"email_imap_{re.sub(r'[^a-zA-Z0-9]', '_', email_address.lower())}"
+ clean_scope = str(owner_scope or "").strip().lower()
+ slug_em = re.sub(r'[^a-zA-Z0-9]', '_', email_address.lower())
+ acc_id = f"gbuser_{clean_scope}__email_imap_{slug_em}" if clean_scope else f"email_imap_{slug_em}"
+ entity_tag = f"gbuser_{clean_scope}__imap" if clean_scope else ""
  acc_record = {
  "id": acc_id,
  "provider": "imap",
  "email_address": email_address,
  "display_name": display_name,
  "composio_connection_id": "",
- "composio_entity_id": "",
+ "composio_entity_id": entity_tag,
  "imap_host": imap_host,
  "imap_port": imap_port,
  "smtp_host": smtp_host,
@@ -1210,9 +1249,12 @@ def _connect_imap_account_sync(body: Dict[str, Any]):
  "account": safe_record
  }
 @router.delete("/api/email/accounts/{account_id}")
-async def api_delete_email_account(account_id: str):
- return await run_in_threadpool(lambda: _delete_email_account_sync(account_id))
-def _delete_email_account_sync(account_id: str):
+async def api_delete_email_account(account_id: str, request: Request):
+ caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if caller_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
+ return await run_in_threadpool(lambda: _delete_email_account_sync(account_id, owner_scope=caller_scope))
+def _delete_email_account_sync(account_id: str, owner_scope: str = ""):
  _load_email_hub_state()
  clean_id = str(account_id or "").strip()
  target = None
@@ -1221,6 +1263,10 @@ def _delete_email_account_sync(account_id: str):
    if str(a.get("id")) == clean_id:
     target = a
     break
+  if target and not _account_belongs_to_owner_scope(target, owner_scope):
+   return JSONResponse({"status": "error", "message": "Access denied: this email account belongs to another workspace."}, status_code=403)
+  if not target:
+   return JSONResponse({"status": "error", "message": "Email account not found."}, status_code=404)
   EMAIL_HUB_STATE["accounts"] = [a for a in EMAIL_HUB_STATE["accounts"] if str(a.get("id")) != clean_id]
  try:
   with db_engine.begin() as conn:
@@ -1676,6 +1722,7 @@ def _fetch_imap_folder_messages(acc: dict, folder: str = "inbox", query_str: str
  return (messages_out, next_token, total_count)
 @router.get("/api/email/messages")
 def api_get_single_account_emails(
+request: Request,
 account_id: str = "",
 folder: str = "inbox",
 q: str = "",
@@ -1684,32 +1731,46 @@ max_results: int = 25,
 force: bool = False
 ):
  """
-    Strictly fetches emails for ONE selected email account at a time (never mixes multiple accounts).
+    Strictly fetches emails for ONE selected email account at a time (never mixes multiple accounts)
+    and strictly enforces per-user tenant ownership.
     Supports pagination via `page_token` for loading older batches ("Load More Emails").
     """
  _load_email_hub_state()
+ caller_scope = _resolve_composio_owner_scope(request)
  clean_acc_id = str(account_id or "").strip()
+ all_accounts = EMAIL_HUB_STATE.get("accounts") or []
+ scoped_accounts = [a for a in all_accounts if _account_belongs_to_owner_scope(a, caller_scope)]
  target_acc = None
  if clean_acc_id:
-  for a in EMAIL_HUB_STATE["accounts"]:
-   if str(a.get("id")) == clean_acc_id:
-    target_acc = a
-    break
- elif EMAIL_HUB_STATE["accounts"]:
-  target_acc = EMAIL_HUB_STATE["accounts"][0]
+  target_acc = next((a for a in scoped_accounts if str(a.get("id")) == clean_acc_id), None)
+  if not target_acc and any(str(a.get("id")) == clean_acc_id for a in all_accounts):
+   return JSONResponse({"status": "error", "message": "Access denied: this email account belongs to another workspace."}, status_code=403)
+ elif scoped_accounts:
+  target_acc = scoped_accounts[0]
   clean_acc_id = str(target_acc.get("id") or "").strip()
  if not target_acc:
   # Try discovering once in case it was just connected
   _discover_composio_email_accounts()
+  all_accounts = EMAIL_HUB_STATE.get("accounts") or []
+  scoped_accounts = [a for a in all_accounts if _account_belongs_to_owner_scope(a, caller_scope)]
   if clean_acc_id:
-   for a in EMAIL_HUB_STATE["accounts"]:
-    if str(a.get("id")) == clean_acc_id:
-     target_acc = a
-     break
-  elif EMAIL_HUB_STATE["accounts"]:
-   target_acc = EMAIL_HUB_STATE["accounts"][0]
+   target_acc = next((a for a in scoped_accounts if str(a.get("id")) == clean_acc_id), None)
+   if not target_acc and any(str(a.get("id")) == clean_acc_id for a in all_accounts):
+    return JSONResponse({"status": "error", "message": "Access denied: this email account belongs to another workspace."}, status_code=403)
+  elif scoped_accounts:
+   target_acc = scoped_accounts[0]
    clean_acc_id = str(target_acc.get("id") or "").strip()
  if not target_acc:
+  if not clean_acc_id:
+   return {
+   "status": "success",
+   "account": None,
+   "folder": (folder or "inbox").strip().lower(),
+   "messages": [],
+   "next_page_token": "",
+   "has_more": False,
+   "result_size_estimate": 0
+   }
   return JSONResponse({"status": "error", "message": "Selected email account not found."}, status_code=404)
  clean_folder = (folder or "inbox").strip().lower()
  clean_q = (q or "").strip()

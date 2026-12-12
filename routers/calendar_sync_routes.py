@@ -250,8 +250,12 @@ def _prune_deprecated_or_placeholder_calendar_accounts():
  healed_records = []
  with CALENDAR_HUB_LOCK:
   current_accounts = list(CALENDAR_HUB_STATE.get("accounts") or [])
+  def _cal_acc_scope(acc_obj: dict) -> str:
+   return _extract_composio_owner_scope(
+    str(acc_obj.get("composio_entity_id") or acc_obj.get("entity_id") or acc_obj.get("id") or "")
+   )
   real_providers = {
-  str(a.get("provider") or "").lower()
+  (_cal_acc_scope(a), str(a.get("provider") or "").lower())
   for a in current_accounts
   if not _is_placeholder_connected_email(str(a.get("email_address") or ""))
   and str(a.get("provider") or "").lower() in ("google_calendar", "outlook_calendar", "zoom")
@@ -260,27 +264,32 @@ def _prune_deprecated_or_placeholder_calendar_accounts():
   seen_provider_email = set()
   for a in current_accounts:
    aid = str(a.get("id") or "")
+   acc_scope = _cal_acc_scope(a)
    prov = str(a.get("provider") or "").lower()
    tk = str(a.get("toolkit_slug") or "").lower()
    em = str(a.get("email_address") or "").strip().lower()
    if prov in ("google_meet", "microsoft_teams") or tk in ("googlemeet", "microsoft_teams"):
     to_delete_ids.append(aid)
     continue
-   if _is_placeholder_connected_email(em) and prov in real_providers:
+   if _is_placeholder_connected_email(em) and (acc_scope, prov) in real_providers:
     to_delete_ids.append(aid)
     continue
    if _is_placeholder_connected_email(em) and prov == "google_calendar":
     fallback_gm = ""
     try:
      for em_acc in (EMAIL_HUB_STATE.get("accounts") or []):
-      if isinstance(em_acc, dict) and str(em_acc.get("provider") or "").lower() == "gmail":
+      if (
+       isinstance(em_acc, dict)
+       and str(em_acc.get("provider") or "").lower() == "gmail"
+       and _account_belongs_to_owner_scope(em_acc, acc_scope)
+      ):
        cand_gm = str(em_acc.get("email_address") or "").strip().lower()
        if "@" in cand_gm and not _is_placeholder_connected_email(cand_gm):
         fallback_gm = cand_gm
         break
     except Exception:
      pass
-    if not fallback_gm:
+    if not fallback_gm and acc_scope == "":
      try:
       gd_state = _load_gdrive_auth_store(force_cloud=False)
       cand_gd = str(gd_state.get("connected_email") or "").strip().lower()
@@ -288,7 +297,7 @@ def _prune_deprecated_or_placeholder_calendar_accounts():
        fallback_gm = cand_gd
      except Exception:
       pass
-    if not fallback_gm:
+    if not fallback_gm and acc_scope == "":
      fallback_gm = str(os.getenv("ADMIN_GOOGLE_EMAIL") or "glennardtasico@gmail.com").strip().lower()
     if fallback_gm and "@" in fallback_gm:
      em = fallback_gm
@@ -296,7 +305,7 @@ def _prune_deprecated_or_placeholder_calendar_accounts():
      if not a.get("display_name") or _is_placeholder_connected_email(a.get("display_name")) or "google_calendar_" in str(a.get("display_name") or ""):
       a["display_name"] = fallback_gm.split("@")[0]
      healed_records.append(dict(a))
-   dedup_key = f"{prov}::{em}"
+   dedup_key = f"{acc_scope}::{prov}::{em}"
    if em and not _is_placeholder_connected_email(em) and dedup_key in seen_provider_email:
     to_delete_ids.append(aid)
     continue
@@ -315,7 +324,7 @@ def _prune_deprecated_or_placeholder_calendar_accounts():
      {"em": hr["email_address"], "dn": hr.get("display_name") or "", "id": hr["id"]}
      )
      conn.execute(
-     text("UPDATE glennbot_calendar_events SET email_address = :em, organizer_email = :em WHERE account_id = :id OR provider = 'google_calendar'"),
+     text("UPDATE glennbot_calendar_events SET email_address = :em, organizer_email = :em WHERE account_id = :id"),
      {"em": hr["email_address"], "id": hr["id"]}
      )
   except Exception as e:
@@ -434,14 +443,16 @@ def _upsert_calendar_account_in_db(acc: dict, sync_cloud: bool = True):
  acc["id"] = acc_id
  clean_email = str(acc.get("email_address") or "").strip().lower()
  clean_provider, clean_tk = _normalize_calendar_provider_key(acc.get("provider") or acc.get("toolkit_slug") or "google_calendar")
+ acc_scope = _extract_composio_owner_scope(str(acc.get("composio_entity_id") or acc.get("entity_id") or acc_id))
  duplicate_ids = []
  with CALENDAR_HUB_LOCK:
   for existing_a in CALENDAR_HUB_STATE["accounts"]:
    ex_id = str(existing_a.get("id") or "")
    ex_prov = str(existing_a.get("provider") or "").lower()
    ex_email = str(existing_a.get("email_address") or "").strip().lower()
-   if ex_id != acc_id and ex_prov == clean_provider:
-    # Keep strictly the newest connected account for each calendar provider so stale accounts never linger
+   ex_scope = _extract_composio_owner_scope(str(existing_a.get("composio_entity_id") or existing_a.get("entity_id") or ex_id))
+   if ex_id != acc_id and ex_prov == clean_provider and ex_scope == acc_scope:
+    # Keep strictly the newest connected account per (owner_scope, calendar provider) so stale accounts never linger while preserving other tenants' calendars
     if clean_email and not _is_placeholder_connected_email(clean_email):
      duplicate_ids.append(ex_id)
     elif _is_placeholder_connected_email(ex_email):
@@ -869,11 +880,16 @@ def _resolve_real_email_for_calendar_toolkit(tk_slug: str, conn_id: str, entity_
       break
     except Exception:
      pass
-  # Layer 1D: Same-workspace authenticated Google account fallback (Gmail Hub / Google Drive OAuth / Admin Google account)
+  # Layer 1D: Same-owner authenticated Google account fallback (never cross-contaminate Admin's email onto a registered user)
+  entity_owner_scope = _extract_composio_owner_scope(entity_id)
   if not email_addr or _is_placeholder_connected_email(email_addr):
    try:
     for em_acc in (EMAIL_HUB_STATE.get("accounts") or []):
-     if isinstance(em_acc, dict) and str(em_acc.get("provider") or "").lower() == "gmail":
+     if (
+      isinstance(em_acc, dict)
+      and str(em_acc.get("provider") or "").lower() == "gmail"
+      and _account_belongs_to_owner_scope(em_acc, entity_owner_scope)
+     ):
       cand_gm = str(em_acc.get("email_address") or "").strip().lower()
       if "@" in cand_gm and not _is_placeholder_connected_email(cand_gm):
        email_addr = cand_gm
@@ -882,7 +898,7 @@ def _resolve_real_email_for_calendar_toolkit(tk_slug: str, conn_id: str, entity_
        break
    except Exception:
     pass
-  if not email_addr or _is_placeholder_connected_email(email_addr):
+  if (not email_addr or _is_placeholder_connected_email(email_addr)) and entity_owner_scope == "":
    try:
     gd_state = _load_gdrive_auth_store(force_cloud=False)
     gd_em = str(gd_state.get("connected_email") or "").strip().lower()
@@ -890,7 +906,7 @@ def _resolve_real_email_for_calendar_toolkit(tk_slug: str, conn_id: str, entity_
      email_addr = gd_em
    except Exception:
     pass
-  if not email_addr or _is_placeholder_connected_email(email_addr):
+  if (not email_addr or _is_placeholder_connected_email(email_addr)) and entity_owner_scope == "":
    admin_em = str(os.getenv("ADMIN_GOOGLE_EMAIL") or "glennardtasico@gmail.com").strip().lower()
    if "@" in admin_em:
     email_addr = admin_em
@@ -1015,7 +1031,7 @@ def _discover_composio_calendar_accounts() -> List[Dict[str, Any]]:
      conn.execute(text("DELETE FROM glennbot_calendar_accounts WHERE id = :id"), {"id": sid})
   except Exception:
    pass
- seen_providers = set()
+ seen_owner_providers = set()
  for item in sorted_items:
   status = str(item.get("status") or "").upper()
   conn_id = str(item.get("id") or "").strip()
@@ -1026,10 +1042,12 @@ def _discover_composio_calendar_accounts() -> List[Dict[str, Any]]:
   entity_id = str(item.get("user_id") or item.get("entity_id") or item.get("clientUniqueUserId") or "glennbot_calendar_user").strip()
   if entity_id.startswith(("glennbot_admin_oauth_", "glennbot_gcontacts_")):
    continue
-  # Only take the newest active connection per provider so an old account never overrides a newly connected one
-  if provider in seen_providers:
+  # Key by (owner_scope, provider) so each user keeps their own newest connection per provider without hiding Admin's or other users' calendars!
+  item_owner_scope = _extract_composio_owner_scope(entity_id)
+  owner_prov_key = (item_owner_scope, provider)
+  if owner_prov_key in seen_owner_providers:
    continue
-  seen_providers.add(provider)
+  seen_owner_providers.add(owner_prov_key)
   if conn_id in existing_by_conn_id:
    ex = existing_by_conn_id[conn_id]
    ex["composio_entity_id"] = entity_id
@@ -1060,18 +1078,18 @@ def _discover_composio_calendar_accounts() -> List[Dict[str, Any]]:
   "created_at": str(item.get("created_at") or datetime.now(MANILA_TZ).isoformat())
   }
   _upsert_calendar_account_in_db(acc_record, sync_cloud=False)
-  # Also heal any existing events for this account in memory and PostgreSQL if the email changed
+  # Only heal existing events strictly matching THIS account_id (never cross-contaminate other users' calendars)
   if email_addr and not _is_placeholder_connected_email(email_addr):
    with CALENDAR_HUB_LOCK:
     for ev in (CALENDAR_HUB_STATE.get("events") or []):
-     if str(ev.get("account_id") or "") == acc_record["id"] or str(ev.get("provider") or "") == provider:
+     if str(ev.get("account_id") or "") == acc_record["id"]:
       ev["email_address"] = email_addr
       ev["organizer_email"] = email_addr
    try:
     with db_engine.begin() as conn:
      conn.execute(
-     text("UPDATE glennbot_calendar_events SET email_address = :em, organizer_email = :em WHERE account_id = :aid OR provider = :prov"),
-     {"em": email_addr, "aid": acc_record["id"], "prov": provider}
+     text("UPDATE glennbot_calendar_events SET email_address = :em, organizer_email = :em WHERE account_id = :aid"),
+     {"em": email_addr, "aid": acc_record["id"]}
      )
    except Exception:
     pass
@@ -1080,12 +1098,15 @@ def _discover_composio_calendar_accounts() -> List[Dict[str, Any]]:
  return CALENDAR_HUB_STATE["accounts"]
 def _create_composio_calendar_oauth_link(provider: str, request: Request) -> Dict[str, Any]:
  _load_calendar_hub_state()
+ owner_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if owner_scope == "__unauthenticated__":
+  return {"status": "error", "message": "Please sign in before connecting a Calendar or Meeting account."}
  norm_provider, toolkit_slug = _normalize_calendar_provider_key(provider)
  host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:5001"
  proto = request.headers.get("x-forwarded-proto") or ("https" if ("ngrok" in host or "onrender" in host or "run.app" in host) else "http")
  base_url = f"{proto}://{host}"
  callback_url = f"{base_url}/api/oauth/calendar/callback?provider={norm_provider}"
- entity_id = f"glennbot_cal_{norm_provider}_{int(time.time())}"
+ entity_id = _make_composio_entity_id(owner_scope, f"cal_{norm_provider}_{int(time.time())}")
  headers = _get_composio_headers()
  for force_flag in (False, True):
   auth_config_id = _get_or_create_calendar_composio_auth_config_id(toolkit_slug, force_lookup=force_flag)
@@ -1268,16 +1289,18 @@ async def api_calendar_oauth_callback(request: Request):
 </html>"""
  return HTMLResponse(content=html)
 @router.get("/api/calendar/accounts")
-async def api_get_calendar_accounts(discover: bool = False):
+async def api_get_calendar_accounts(request: Request, discover: bool = False):
+ caller_scope = _resolve_composio_owner_scope(request)
  await run_in_threadpool(_load_calendar_hub_state)
+ scoped_now = [a for a in (CALENDAR_HUB_STATE.get("accounts") or []) if _account_belongs_to_owner_scope(a, caller_scope)]
  has_placeholder_or_deprecated = any(
  _is_placeholder_connected_email(str(a.get("email_address") or ""))
  or str(a.get("provider") or "") in ("google_meet", "microsoft_teams")
- for a in (CALENDAR_HUB_STATE.get("accounts") or [])
+ for a in scoped_now
  )
- if discover or not CALENDAR_HUB_STATE.get("accounts") or has_placeholder_or_deprecated:
+ if discover or (caller_scope == "" and not scoped_now) or has_placeholder_or_deprecated:
   await run_in_threadpool(_discover_composio_calendar_accounts)
- accounts = CALENDAR_HUB_STATE.get("accounts") or []
+ accounts = [a for a in (CALENDAR_HUB_STATE.get("accounts") or []) if _account_belongs_to_owner_scope(a, caller_scope)]
  return {
  "status": "success",
  "accounts": accounts,
@@ -1285,20 +1308,28 @@ async def api_get_calendar_accounts(discover: bool = False):
  "composio_shared_key_active": True
  }
 @router.delete("/api/calendar/accounts/{account_id}")
-async def api_delete_calendar_account(account_id: str):
- return await run_in_threadpool(lambda: _delete_calendar_account_sync(account_id))
-def _delete_calendar_account_sync(account_id: str):
+async def api_delete_calendar_account(account_id: str, request: Request):
+ caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if caller_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
+ return await run_in_threadpool(lambda: _delete_calendar_account_sync(account_id, owner_scope=caller_scope))
+def _delete_calendar_account_sync(account_id: str, owner_scope: str = ""):
  _load_calendar_hub_state()
  clean_id = str(account_id or "").strip()
  removed_acc = None
  with CALENDAR_HUB_LOCK:
-  remaining = []
   for a in CALENDAR_HUB_STATE.get("accounts") or []:
    if str(a.get("id") or "") == clean_id:
     removed_acc = a
-   else:
-    remaining.append(a)
-  CALENDAR_HUB_STATE["accounts"] = remaining
+    break
+  if removed_acc and not _account_belongs_to_owner_scope(removed_acc, owner_scope):
+   return JSONResponse({"status": "error", "message": "Access denied: this calendar account belongs to another workspace."}, status_code=403)
+  if not removed_acc:
+   return JSONResponse({"status": "error", "message": "Calendar account not found."}, status_code=404)
+  CALENDAR_HUB_STATE["accounts"] = [
+  a for a in (CALENDAR_HUB_STATE.get("accounts") or [])
+  if str(a.get("id") or "") != clean_id
+  ]
  try:
   with db_engine.begin() as conn:
    conn.execute(text("DELETE FROM glennbot_calendar_accounts WHERE id = :id"), {"id": clean_id})
@@ -1325,10 +1356,14 @@ def _delete_calendar_account_sync(account_id: str):
      pass
    threading.Thread(target=_del_comp, daemon=True).start()
  threading.Thread(target=_save_calendar_hub_to_cloudinary, daemon=True).start()
+ scoped_remaining = [
+ a for a in (CALENDAR_HUB_STATE.get("accounts") or [])
+ if _account_belongs_to_owner_scope(a, owner_scope)
+ ]
  return {
  "status": "success",
  "removed_id": clean_id,
- "accounts": CALENDAR_HUB_STATE.get("accounts") or [],
+ "accounts": scoped_remaining,
  "message": "Calendar account disconnected."
  }
 def _remove_calendar_event_ids_from_db(event_ids: List[str]):
@@ -1920,24 +1955,42 @@ def _sync_external_composio_calendar_events(month: Optional[int] = None, year: O
   CALENDAR_SYNC_LOCK.release()
 @router.get("/api/calendar/events")
 async def api_get_calendar_events(
+request: Request,
 month: Optional[int] = None,
 year: Optional[int] = None,
 account_id: str = "",
 meeting_filter: str = "all",
 sync: bool = True
 ):
+ caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=True)
  await run_in_threadpool(_load_calendar_hub_state)
  last_ts = float(CALENDAR_HUB_STATE.get("last_live_sync_ts") or 0.0)
+ all_accounts_pre = CALENDAR_HUB_STATE.get("accounts") or []
+ scoped_accounts_pre = [a for a in all_accounts_pre if _account_belongs_to_owner_scope(a, caller_scope)]
  has_cached_events = bool(CALENDAR_HUB_STATE.get("events"))
- if not has_cached_events or (sync and not CALENDAR_SYNC_LOCK.locked() and (time.time() - last_ts > 3.5)):
+ if scoped_accounts_pre and (not has_cached_events or (sync and not CALENDAR_SYNC_LOCK.locked() and (time.time() - last_ts > 3.5))):
   await run_in_threadpool(lambda: _sync_external_composio_calendar_events(month=month, year=year))
- elif sync and not CALENDAR_SYNC_LOCK.locked():
+ elif scoped_accounts_pre and sync and not CALENDAR_SYNC_LOCK.locked():
   BG_SYNC_EXECUTOR.submit(_sync_external_composio_calendar_events, month, year)
+ all_accounts = CALENDAR_HUB_STATE.get("accounts") or []
+ scoped_accounts = [a for a in all_accounts if _account_belongs_to_owner_scope(a, caller_scope)]
+ allowed_acc_ids = {str(a.get("id") or "") for a in scoped_accounts}
+ clean_acc = str(account_id or "").strip()
+ if clean_acc and clean_acc != "all" and clean_acc not in allowed_acc_ids:
+  if any(str(a.get("id") or "") == clean_acc for a in all_accounts):
+   return JSONResponse({"status": "error", "message": "Access denied: this calendar account belongs to another workspace."}, status_code=403)
+ def _event_belongs_to_caller(ev: dict) -> bool:
+  if caller_scope == "__unauthenticated__":
+   return False
+  ev_aid = str(ev.get("account_id") or "").strip()
+  if ev_aid:
+   return ev_aid in allowed_acc_ids
+  return caller_scope == ""
  all_events = [
  _enrich_calendar_event_date_fields(ev)
  for ev in (CALENDAR_HUB_STATE.get("events") or [])
+ if _event_belongs_to_caller(ev)
  ]
- clean_acc = str(account_id or "").strip()
  if clean_acc and clean_acc != "all":
   all_events = [ev for ev in all_events if str(ev.get("account_id") or "") == clean_acc or str(ev.get("provider") or "") == clean_acc]
  else:
@@ -1954,5 +2007,5 @@ sync: bool = True
  "status": "success",
  "events": all_events,
  "count": len(all_events),
- "accounts": CALENDAR_HUB_STATE.get("accounts") or []
+ "accounts": scoped_accounts
  }

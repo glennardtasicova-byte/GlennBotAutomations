@@ -148,13 +148,15 @@ preferred_sender_email: str = ""
     - Returns the actual sender email address used (or empty string if not sent).
     """
  _load_email_hub_state()
- email_accounts = list(EMAIL_HUB_STATE.get("accounts") or [])
- if not email_accounts:
+ target_owner_scope = _extract_composio_owner_scope(str((target_acc or {}).get("composio_entity_id") or (target_acc or {}).get("id") or ""))
+ all_email_accounts = list(EMAIL_HUB_STATE.get("accounts") or [])
+ if not all_email_accounts:
   try:
    _auto_discover_composio_email_accounts()
-   email_accounts = list(EMAIL_HUB_STATE.get("accounts") or [])
+   all_email_accounts = list(EMAIL_HUB_STATE.get("accounts") or [])
   except Exception:
    pass
+ email_accounts = [ea for ea in all_email_accounts if _account_belongs_to_owner_scope(ea, target_owner_scope)]
  pref_low = str(preferred_sender_email or "").strip().lower()
  if pref_low in ("auto", "default", "organizer"):
   pref_low = ""
@@ -561,16 +563,18 @@ generated_meeting_url: str
     final_meet_url = str(om_obj.get("joinUrl") or d_obj.get("onlineMeetingUrl") or "").strip()
    break
  return (ext_id, html_link, final_meet_url)
-def _schedule_composio_calendar_event_sync(body: dict) -> Dict[str, Any]:
+def _schedule_composio_calendar_event_sync(body: dict, owner_scope: str = "") -> Dict[str, Any]:
  """
-    Auto-detects the target Calendar Provider & Account based on the selected Meeting Platform / Mode:
+    Auto-detects the target Calendar Provider & Account based on the selected Meeting Platform / Mode
+    strictly within the caller's `owner_scope` (never uses Admin's or another user's calendar accounts):
     - `google_meet` or `google_calendar` -> Strictly Google Calendar & Meet (`googlecalendar`)
     - `microsoft_teams` or `outlook_calendar` -> Strictly MS Outlook & Teams Calendar (`outlook`)
     - `zoom` -> Creates in Zoom Cloud Meetings (`zoom`) AND auto-adds to the sender's Google Calendar
       (`googlecalendar` with `send_updates: False`, `exclude_organizer: False`) so it appears on the
       sender's actual Google Calendar (`calendar.google.com`) while still sending only 1 invite email!
     """
- accounts = _discover_composio_calendar_accounts()
+ all_accounts = _discover_composio_calendar_accounts()
+ accounts = [a for a in (all_accounts or []) if _account_belongs_to_owner_scope(a, owner_scope)]
  subject = str(body.get("subject") or body.get("title") or "Scheduled Meeting").strip()
  description = str(body.get("description") or body.get("agenda") or "").strip()
  location = str(body.get("location") or "").strip()
@@ -595,12 +599,18 @@ def _schedule_composio_calendar_event_sync(body: dict) -> Dict[str, Any]:
  else:
   norm_p, _ = _normalize_calendar_provider_key(raw_provider or "google_calendar")
   auto_provider = norm_p
- # Find matching connected account(s)
+ # Find matching connected account(s) strictly within caller's workspace
  gcal_acc = next((a for a in accounts if str(a.get("provider") or "") == "google_calendar" and a.get("composio_connection_id")), None)
  outlook_acc = next((a for a in accounts if str(a.get("provider") or "") == "outlook_calendar" and a.get("composio_connection_id")), None)
  zoom_acc = next((a for a in accounts if str(a.get("provider") or "") == "zoom" and a.get("composio_connection_id")), None)
  if requested_account_id:
   explicit_acc = next((a for a in accounts if str(a.get("id") or "") == requested_account_id), None)
+  if not explicit_acc and any(str(a.get("id") or "") == requested_account_id for a in (all_accounts or [])):
+   return {
+   "status": "error",
+   "status_code": 403,
+   "message": "Access denied: this calendar account belongs to another workspace."
+   }
   if explicit_acc:
    if explicit_acc.get("provider") == "google_calendar" and auto_provider == "google_calendar":
     gcal_acc = explicit_acc
@@ -871,15 +881,19 @@ def _schedule_composio_calendar_event_sync(body: dict) -> Dict[str, Any]:
  }
 @router.post("/api/calendar/events")
 async def api_create_calendar_event(request: Request):
+ caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if caller_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required to schedule calendar events."}, status_code=401)
  try:
   body = await request.json()
  except Exception:
   body = {}
  if not str(body.get("subject") or body.get("title") or "").strip():
   return JSONResponse({"status": "error", "message": "Meeting/Appointment Subject is required."}, status_code=400)
- res = await run_in_threadpool(lambda: _schedule_composio_calendar_event_sync(body))
+ res = await run_in_threadpool(lambda: _schedule_composio_calendar_event_sync(body, owner_scope=caller_scope))
  if res.get("status") == "error":
-  return JSONResponse(res, status_code=400)
+  sc = int(res.get("status_code") or 400)
+  return JSONResponse(res, status_code=sc)
  return res
 def _fetch_composio_connection_access_token(conn_id: str) -> str:
  """
@@ -1002,7 +1016,7 @@ preferred_sender_email: str = ""
    )
  except Exception as e:
   print(f"[CalendarHub] Cancellation email dispatch warning: {e}")
-def _delete_composio_calendar_event_sync(event_id: str, cancel_options: Optional[dict] = None) -> Dict[str, Any]:
+def _delete_composio_calendar_event_sync(event_id: str, cancel_options: Optional[dict] = None, owner_scope: str = "") -> Dict[str, Any]:
  _load_calendar_hub_state()
  opts = cancel_options if isinstance(cancel_options, dict) else {}
  clean_id = str(event_id or opts.get("event_id") or "").strip()
@@ -1011,15 +1025,15 @@ def _delete_composio_calendar_event_sync(event_id: str, cancel_options: Optional
  notify_attendees_flag = bool(opts.get("notify_attendees", True))
  custom_meeting_url = str(opts.get("meeting_url") or "").strip()
  override_attendees = opts.get("attendees")
+ all_accounts = CALENDAR_HUB_STATE.get("accounts") or []
+ scoped_accounts = [a for a in all_accounts if _account_belongs_to_owner_scope(a, owner_scope)]
+ allowed_acc_ids = {str(a.get("id") or "") for a in scoped_accounts}
  target_ev = None
  with CALENDAR_HUB_LOCK:
-  remaining = []
   for ev in (CALENDAR_HUB_STATE.get("events") or []):
    if str(ev.get("id") or "") == clean_id or str(ev.get("external_event_id") or "") == clean_id:
     target_ev = dict(ev)
-   else:
-    remaining.append(ev)
-  CALENDAR_HUB_STATE["events"] = remaining
+    break
  # Fallback: if target_ev was not in memory, look it up in PostgreSQL before deleting
  if not target_ev and clean_id:
   try:
@@ -1054,11 +1068,22 @@ def _delete_composio_calendar_event_sync(event_id: str, cancel_options: Optional
      })
   except Exception:
    pass
+ # Enforce strict per-user ownership BEFORE mutating memory or DB!
  if target_ev:
+  ev_aid = str(target_ev.get("account_id") or "").strip()
+  if owner_scope == "__unauthenticated__" or (ev_aid and ev_aid not in allowed_acc_ids) or (not ev_aid and owner_scope != ""):
+   return JSONResponse({"status": "error", "message": "Access denied: this calendar appointment belongs to another workspace."}, status_code=403)
+  with CALENDAR_HUB_LOCK:
+   CALENDAR_HUB_STATE["events"] = [
+   ev for ev in (CALENDAR_HUB_STATE.get("events") or [])
+   if not (str(ev.get("id") or "") == clean_id or str(ev.get("external_event_id") or "") == clean_id)
+   ]
   if cancellation_reason:
    target_ev["cancellation_reason"] = cancellation_reason
   if custom_meeting_url and not target_ev.get("meeting_url"):
    target_ev["meeting_url"] = custom_meeting_url
+ else:
+  return JSONResponse({"status": "error", "message": "Calendar appointment not found."}, status_code=404)
  ext_id_to_tombstone = str((target_ev or {}).get("external_event_id") or "").strip()
  prov_to_tombstone = str((target_ev or {}).get("provider") or "").strip()
  if ext_id_to_tombstone:
@@ -1120,7 +1145,7 @@ def _delete_composio_calendar_event_sync(event_id: str, cancel_options: Optional
   ext_id = str(target_ev["external_event_id"]).strip()
   acc_id = str(target_ev.get("account_id") or "").strip()
   ev_prov = str(target_ev.get("provider") or "").strip().lower()
-  accounts = CALENDAR_HUB_STATE.get("accounts") or []
+  accounts = scoped_accounts
   acc = next((a for a in accounts if str(a.get("id") or "") == acc_id), None)
   if not acc and ev_prov:
    acc = next((a for a in accounts if str(a.get("provider") or "") == ev_prov and a.get("composio_connection_id")), None)
@@ -1488,7 +1513,7 @@ def _parse_flexible_time_str_to_hm(t_str: str, default_hm: str = "10:00") -> str
   except Exception:
    pass
  return default_hm
-def _reschedule_composio_calendar_event_sync(event_id: str, body: dict) -> Dict[str, Any]:
+def _reschedule_composio_calendar_event_sync(event_id: str, body: dict, owner_scope: str = "") -> Dict[str, Any]:
  """
     Reschedules an existing Calendar Appointment / Online Meeting in GlennBot AND updates the live
     external event on Google Calendar/Meet, Microsoft Outlook/Teams, or Zoom via OAuth/Composio.
@@ -1497,6 +1522,9 @@ def _reschedule_composio_calendar_event_sync(event_id: str, body: dict) -> Dict[
     firing the `calendar.rescheduled` webhook to n8n!
     """
  import urllib.parse
+ _load_calendar_hub_state()
+ scoped_accounts = [a for a in (CALENDAR_HUB_STATE.get("accounts") or []) if _account_belongs_to_owner_scope(a, owner_scope)]
+ allowed_acc_ids = {str(a.get("id") or "") for a in scoped_accounts}
  lookup_id = str(event_id or body.get("event_id") or body.get("id") or "").strip()
  subj_lookup = str(body.get("subject_lookup") or "").strip()
  att_lookup = str(body.get("attendee_lookup") or body.get("guest_email") or "").strip()
@@ -1520,6 +1548,13 @@ def _reschedule_composio_calendar_event_sync(event_id: str, body: dict) -> Dict[
   return {
   "status": "error",
   "message": f"Calendar appointment not found for reschedule (id='{lookup_id}')."
+  }
+ ev_aid_check = str(target_ev.get("account_id") or "").strip()
+ if owner_scope == "__unauthenticated__" or (ev_aid_check and ev_aid_check not in allowed_acc_ids) or (not ev_aid_check and owner_scope != ""):
+  return {
+  "status": "error",
+  "status_code": 403,
+  "message": "Access denied: this calendar appointment belongs to another workspace."
   }
  previous_ev = _enrich_calendar_event_date_fields(dict(target_ev))
  clean_id = str(target_ev.get("id") or lookup_id).strip()
@@ -1613,7 +1648,7 @@ def _reschedule_composio_calendar_event_sync(event_id: str, body: dict) -> Dict[
    if em and "@" in em and em not in attendee_emails:
     attendee_emails.append(em)
  attendees_objs = [{"email": em} for em in attendee_emails]
- accounts = CALENDAR_HUB_STATE.get("accounts") or []
+ accounts = scoped_accounts
  target_acc = next((a for a in accounts if str(a.get("id") or "") == acc_id), None)
  if not target_acc and ev_prov:
   target_acc = next((a for a in accounts if str(a.get("provider") or "") == ev_prov and a.get("composio_connection_id")), None)
@@ -1858,23 +1893,30 @@ def _reschedule_composio_calendar_event_sync(event_id: str, body: dict) -> Dict[
 @router.put("/api/calendar/events/{event_id}")
 async def api_reschedule_calendar_event(event_id: str, request: Request):
  """Reschedules an existing calendar appointment/meeting, updates its date/time & restructured message body, and notifies guests."""
+ caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if caller_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  try:
   body = await request.json()
  except Exception:
   body = {}
- res = await run_in_threadpool(lambda: _reschedule_composio_calendar_event_sync(event_id, body))
+ res = await run_in_threadpool(lambda: _reschedule_composio_calendar_event_sync(event_id, body, owner_scope=caller_scope))
  if res.get("status") == "error":
-  return JSONResponse(res, status_code=400)
+  sc = int(res.get("status_code") or 400)
+  return JSONResponse(res, status_code=sc)
  return res
 @router.post("/api/calendar/events/{event_id}/cancel")
 @router.delete("/api/calendar/events/{event_id}")
 async def api_delete_calendar_event(event_id: str, request: Request):
  """Cancels an appointment/meeting, removes it from Google Calendar/Outlook/Zoom, and emails a cancellation notice (with reason, invalidated meeting link, & selected sender email) to all guests."""
+ caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if caller_scope == "__unauthenticated__":
+  return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  try:
   body = await request.json()
  except Exception:
   body = {}
- return await run_in_threadpool(lambda: _delete_composio_calendar_event_sync(event_id, body))
+ return await run_in_threadpool(lambda: _delete_composio_calendar_event_sync(event_id, body, owner_scope=caller_scope))
 # --- INTERNAL API V1 ENDPOINTS FOR COMPOSIO CALENDAR & MEETINGS (N8N AUTOMATION READY) ---
 @router.get("/api/v1/calendar/events")
 async def api_v1_get_calendar_events(
@@ -1885,14 +1927,14 @@ account_id: str = "",
 meeting_filter: str = "all",
 sync: bool = True
 ):
- """List & query synced Calendar Appointments and Online Meetings for n8n workflows."""
+ """List & query synced Calendar Appointments and Online Meetings for n8n workflows (Admin workspace only)."""
  key_obj = _verify_internal_api_key(request)
  if not key_obj:
   return _unauthorized_v1_response()
- return await api_get_calendar_events(month=month, year=year, account_id=account_id, meeting_filter=meeting_filter, sync=sync)
+ return await api_get_calendar_events(request=request, month=month, year=year, account_id=account_id, meeting_filter=meeting_filter, sync=sync)
 @router.post("/api/v1/calendar/schedule")
 async def api_v1_schedule_calendar_event(request: Request):
- """Schedule / book a new Calendar Appointment or Online Meeting (Google Meet, MS Teams, Zoom) from n8n."""
+ """Schedule / book a new Calendar Appointment or Online Meeting (Google Meet, MS Teams, Zoom) from n8n (Admin workspace only)."""
  key_obj = _verify_internal_api_key(request)
  if not key_obj:
   return _unauthorized_v1_response()
@@ -1908,9 +1950,10 @@ async def api_v1_reschedule_calendar_event(request: Request):
  except Exception:
   body = {}
  ev_id = str(body.get("event_id") or body.get("id") or "").strip()
- res = await run_in_threadpool(lambda: _reschedule_composio_calendar_event_sync(ev_id, body))
+ res = await run_in_threadpool(lambda: _reschedule_composio_calendar_event_sync(ev_id, body, owner_scope=""))
  if res.get("status") == "error":
-  return JSONResponse(res, status_code=400)
+  sc = int(res.get("status_code") or 400)
+  return JSONResponse(res, status_code=sc)
  return res
 @router.post("/api/v1/calendar/cancel")
 async def api_v1_cancel_calendar_event(request: Request):
@@ -1944,10 +1987,10 @@ async def api_v1_cancel_calendar_event(request: Request):
   }
  if not ev_id:
   return JSONResponse({"status": "error", "message": "event_id (or matching subject_lookup / attendee_lookup) is required to cancel an appointment."}, status_code=400)
- return await run_in_threadpool(lambda: _delete_composio_calendar_event_sync(ev_id, body))
+ return await run_in_threadpool(lambda: _delete_composio_calendar_event_sync(ev_id, body, owner_scope=""))
 @router.delete("/api/v1/calendar/events/{event_id}")
 async def api_v1_delete_calendar_event(event_id: str, request: Request):
- """Cancel & delete a Calendar Appointment by event_id from n8n."""
+ """Cancel & delete a Calendar Appointment by event_id from n8n (Admin workspace only)."""
  key_obj = _verify_internal_api_key(request)
  if not key_obj:
   return _unauthorized_v1_response()
