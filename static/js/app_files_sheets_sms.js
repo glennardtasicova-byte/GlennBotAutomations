@@ -3451,18 +3451,34 @@
     }
    }
   }
+  function showGlennBotLoginGateForm() {
+   const gate = document.getElementById('glennbot-login-gate-overlay');
+   const card = document.getElementById('gb-login-gate-card');
+   const verifying = document.getElementById('gb-login-gate-verifying');
+   if (verifying) {
+    verifying.classList.add('hidden');
+    verifying.classList.remove('flex');
+   }
+   if (card) card.classList.remove('hidden');
+   if (gate) gate.classList.remove('hidden');
+  }
   async function unlockGlennBotDashboardWithSession(sessionToken, userObj, preloadedSettings = null, preloadedProfile = null) {
    if (sessionToken) {
     try {
      localStorage.setItem('gb_auth_session_token', sessionToken);
     } catch (_) {}
    }
+   const gate = document.getElementById('glennbot-login-gate-overlay');
+   const card = document.getElementById('gb-login-gate-card');
+   const verifying = document.getElementById('gb-login-gate-verifying');
+   if (gate) gate.classList.add('hidden');
+   if (verifying) {
+    verifying.classList.add('hidden');
+    verifying.classList.remove('flex');
+   }
+   if (card) card.classList.remove('hidden');
    applyDashboardAuthRoleUI(userObj);
    await loadUserSettings(preloadedSettings, preloadedProfile);
-   const gate = document.getElementById('glennbot-login-gate-overlay');
-   if (gate) {
-    gate.classList.add('hidden');
-   }
    await initializeGlennBotDashboardDataOnce();
   }
   async function submitGlennBotClientLogin(event) {
@@ -3586,10 +3602,8 @@
     if (typeof updateEmailBadgesAndSelectors === 'function') updateEmailBadgesAndSelectors();
     if (typeof renderEmailMessagesList === 'function') renderEmailMessagesList();
    }
-   const gate = document.getElementById('glennbot-login-gate-overlay');
-   if (gate) {
-    gate.classList.remove('hidden');
-   }
+   window.__GB_INITIAL_AUTH__ = { authenticated: false, is_popout: false, user: null };
+   showGlennBotLoginGateForm();
    const alertBox = document.getElementById('gb-login-alert-box');
    if (alertBox) alertBox.classList.add('hidden');
    showToast(wasAdminLogout
@@ -3672,39 +3686,51 @@
     await applyGlennBotPopoutModeIfPresent();
    }
   }
-  window.onload = async () => {
+  async function bootGlennBotAuthAndDashboard() {
+   if (window.__gbAuthBootStarted) return;
+   window.__gbAuthBootStarted = true;
    const popoutParamsOnLoad = typeof getUrlPopoutParams === 'function' ? getUrlPopoutParams() : null;
    const isHeadlessPopout = Boolean(popoutParamsOnLoad && popoutParamsOnLoad.mode);
-   try {
-    const sessRes = await fetch('/api/auth/session');
-    const sessData = await sessRes.json();
-    if (sessData && sessData.authenticated && sessData.user) {
-     await unlockGlennBotDashboardWithSession(null, sessData.user, sessData.user_settings || null, sessData.settings_profile || null);
-    } else if (isHeadlessPopout) {
-     await unlockGlennBotDashboardWithSession(null, {
-      role: 'client',
-      is_admin: false,
-      can_access_internal_api: false,
-      user_id: 'portfolio_live_view',
-      display_name: 'Portfolio Live View'
-     });
-    } else {
-     const gate = document.getElementById('glennbot-login-gate-overlay');
-     if (gate) gate.classList.remove('hidden');
-    }
-   } catch (_) {
+   const ssrAuth = window.__GB_INITIAL_AUTH__ || null;
+   const hydrateFromSessionEndpoint = async (alreadyUnlockedViaSsr) => {
+    try {
+     const sessRes = await fetch('/api/auth/session');
+     const sessData = await sessRes.json();
+     if (sessData && sessData.authenticated && sessData.user) {
+      if (alreadyUnlockedViaSsr) {
+       applyDashboardAuthRoleUI(sessData.user);
+       if (sessData.user_settings || sessData.settings_profile) {
+        await loadUserSettings(sessData.user_settings || null, sessData.settings_profile || null);
+       }
+      } else {
+       await unlockGlennBotDashboardWithSession(null, sessData.user, sessData.user_settings || null, sessData.settings_profile || null);
+      }
+      return;
+     }
+    } catch (_) {}
     if (isHeadlessPopout) {
-     await unlockGlennBotDashboardWithSession(null, {
-      role: 'client',
-      is_admin: false,
-      can_access_internal_api: false,
-      user_id: 'portfolio_live_view',
-      display_name: 'Portfolio Live View'
-     });
-    } else {
-     const gate = document.getElementById('glennbot-login-gate-overlay');
-     if (gate) gate.classList.remove('hidden');
+     if (!alreadyUnlockedViaSsr) {
+      await unlockGlennBotDashboardWithSession(null, {
+       role: 'client',
+       is_admin: false,
+       can_access_internal_api: false,
+       user_id: 'portfolio_live_view',
+       display_name: 'Portfolio Live View'
+      });
+     }
+     return;
     }
+    try {
+     localStorage.removeItem('gb_auth_session_token');
+    } catch (_) {}
+    window.gbCurrentAuthUser = null;
+    showGlennBotLoginGateForm();
+   };
+   if (ssrAuth && ssrAuth.authenticated && ssrAuth.user) {
+    await unlockGlennBotDashboardWithSession(null, ssrAuth.user);
+    hydrateFromSessionEndpoint(true);
+   } else {
+    await hydrateFromSessionEndpoint(false);
    }
    setInterval(() => {
     if (!window.gbCurrentAuthUser || window.gbActivePopoutMode === 'comment_thread' || window.gbActivePopoutMode === 'message_thread') return;
@@ -3786,6 +3812,11 @@
      }
     }
    });
+  }
+  if (document.readyState === 'loading') {
+   document.addEventListener('DOMContentLoaded', bootGlennBotAuthAndDashboard, { once: true });
+  } else {
+   setTimeout(bootGlennBotAuthAndDashboard, 0);
   }
   // =========================================================================
   // --- TEXTBEE.DEV SMS GATEWAY (SIM 2) + CREATE NEW SMS MODAL ---

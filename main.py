@@ -253,7 +253,10 @@ from routers.email_accounts_routes import router as email_accounts_router
 from routers.email_send_webhooks_routes import router as email_send_webhooks_router
 from routers.contacts_routes import router as contacts_router
 from routers.internal_api_routes import router as internal_api_router
-from routers.settings_rbac_routes import router as settings_rbac_router
+from routers.settings_rbac_routes import (
+router as settings_rbac_router,
+_get_authenticated_dashboard_session,
+)
 from routers.automations_routes import router as automations_router
 from routers.files_routes import router as files_router
 from routers.spreadsheet_routes import router as spreadsheet_router
@@ -335,20 +338,51 @@ async def _admin_rbac_middleware_entry(request: Request, call_next):
  return await _internal_api_admin_rbac_middleware(request, call_next)
 # --- HOME PAGE (JINJA2 TEMPLATES) & STATIC ROOT ASSETS ---
 _INDEX_HTML_CACHE = {"mtime": 0.0, "content": ""}
+def _build_home_auth_template_context(request: Request) -> dict:
+ """
+    Inspects the incoming request's signed session cookie/header on the server
+    so already-authenticated tabs and Expanded Views (?popout_mode=...) render
+    with the login gate hidden on first paint without exposing any secret tokens.
+    """
+ sess = None
+ try:
+  sess = _get_authenticated_dashboard_session(request)
+ except Exception:
+  sess = None
+ is_popout = bool(str(request.query_params.get("popout_mode") or "").strip())
+ safe_user = None
+ if isinstance(sess, dict):
+  safe_user = {
+  "role": str(sess.get("role") or "client"),
+  "is_admin": bool(sess.get("is_admin")),
+  "can_access_internal_api": bool(sess.get("can_access_internal_api")),
+  "user_id": str(sess.get("user_id") or ""),
+  "email": str(sess.get("email") or ""),
+  "display_name": str(sess.get("display_name") or ""),
+  }
+ return {
+ "request": request,
+ "initial_auth_authenticated": bool(safe_user),
+ "initial_is_popout": is_popout,
+ "initial_auth_user": safe_user,
+ }
 @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 async def home(request: Request):
  if request.method == "HEAD":
   return HTMLResponse(content="", status_code=200)
  template_index_path = os.path.join(TEMPLATES_DIR, "index.html")
  if os.path.exists(template_index_path):
+  ctx = _build_home_auth_template_context(request)
   try:
-   return templates.TemplateResponse(
+   resp = templates.TemplateResponse(
    request=request,
    name="index.html",
-   context={"request": request}
+   context=ctx
    )
   except TypeError:
-   return templates.TemplateResponse("index.html", {"request": request})
+   resp = templates.TemplateResponse("index.html", ctx)
+  resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+  return resp
  # Fallback to root index.html if templates/index.html is not yet generated
  html_path = os.path.join(BASE_DIR, "index.html")
  try:

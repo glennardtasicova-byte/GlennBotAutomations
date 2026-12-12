@@ -1,6 +1,12 @@
  <!-- ==================== PRE-DASHBOARD SECURITY LOGIN GATE (CLIENT .ENV + ADMIN GOOGLE COMPOSIO OAUTH) ==================== -->
- <div id="glennbot-login-gate-overlay" class="fixed inset-0 z-[10000] bg-[#030711] flex items-center justify-center p-4 overflow-y-auto" style="background-image: radial-gradient(at 15% 15%, rgba(0, 240, 255, 0.16) 0px, transparent 50%), radial-gradient(at 85% 85%, rgba(16, 185, 129, 0.14) 0px, transparent 50%);">
-  <div class="glass-panel rounded-2xl w-full max-w-md p-6 sm:p-8 border border-gb-cyan/50 shadow-[0_0_55px_rgba(0,240,255,0.22)] relative overflow-hidden">
+ <div id="glennbot-login-gate-overlay" class="fixed inset-0 z-[10000] bg-[#030711] flex items-center justify-center p-4 overflow-y-auto{% if initial_auth_authenticated or initial_is_popout %} hidden{% endif %}" style="background-image: radial-gradient(at 15% 15%, rgba(0, 240, 255, 0.16) 0px, transparent 50%), radial-gradient(at 85% 85%, rgba(16, 185, 129, 0.14) 0px, transparent 50%);">
+  <div id="gb-login-gate-verifying" class="hidden flex-col items-center justify-center text-center gap-3 p-6">
+   <div class="w-12 h-12 rounded-2xl border-2 border-gb-cyan/60 bg-slate-900/90 flex items-center justify-center shadow-[0_0_24px_rgba(0,240,255,0.3)]">
+    <i class="fas fa-circle-notch fa-spin text-gb-cyan text-lg"></i>
+   </div>
+   <div class="text-xs font-semibold tracking-widest uppercase text-gb-cyan">Restoring GlennBot Session...</div>
+  </div>
+  <div id="gb-login-gate-card" class="glass-panel rounded-2xl w-full max-w-md p-6 sm:p-8 border border-gb-cyan/50 shadow-[0_0_55px_rgba(0,240,255,0.22)] relative overflow-hidden">
    <!-- Top Accent Line -->
    <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-gb-cyan via-emerald-400 to-blue-500"></div>
    <!-- Branding Header -->
@@ -73,6 +79,20 @@
    </div>
   </div>
  </div>
+ <script>
+  window.__GB_INITIAL_AUTH__ = {{ {"authenticated": initial_auth_authenticated|default(false), "is_popout": initial_is_popout|default(false), "user": initial_auth_user|default(none)} | tojson }};
+  (function() {
+   try {
+    var initAuth = window.__GB_INITIAL_AUTH__ || {};
+    if (!initAuth.authenticated && !initAuth.is_popout && localStorage.getItem('gb_auth_session_token')) {
+     var card = document.getElementById('gb-login-gate-card');
+     var verifying = document.getElementById('gb-login-gate-verifying');
+     if (card) card.classList.add('hidden');
+     if (verifying) { verifying.classList.remove('hidden'); verifying.classList.add('flex'); }
+    }
+   } catch (_) {}
+  })();
+ </script>
  <!-- FLOATING POPUP BUBBLE (TOOLTIP FOR CALENDAR & MEDIA REPLACE/DELETE) -->
  <div id="gb-tooltip" class="fixed z-[9999] hidden opacity-0 bg-slate-950/95 backdrop-blur-md border border-gb-cyan/60 rounded-xl p-3 text-xs text-white w-64"></div>
  <!-- NOTIFICATION SOUND EFFECT (coin.mp3 from GitHub repo root) -->
