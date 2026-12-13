@@ -127,7 +127,9 @@ INTERNAL_API_STATE: Dict[str, Any] = {
 "calendar.rescheduled": True,
 "calendar.cancelled": True,
 "contact.saved": True,
-"post.scheduled": True
+"post.scheduled": True,
+"portfolio.batch_email": True,
+"payment.completed": True
 },
 "n8n_workflows": [],
 "deleted_workflow_ids": [],
@@ -147,6 +149,7 @@ def _default_n8n_events_dict(default_val: bool = False) -> Dict[str, bool]:
  "calendar.cancelled": bool(default_val),
  "contact.saved": bool(default_val),
  "post.scheduled": bool(default_val),
+ "portfolio.batch_email": bool(default_val),
  "payment.completed": bool(default_val)
  }
 def _get_active_internal_api_key_token() -> str:
@@ -603,9 +606,11 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
     explicit_trigger_events["sms.sent"] = True
    if "sms" in p_low and not explicit_trigger_events["sms.sent"]:
     explicit_trigger_events["sms.received"] = True
+   if any(w in p_low for w in ("portfolio-sys03", "sys03", "compose-outreach", "batch-email", "batch_email")):
+    explicit_trigger_events["portfolio.batch_email"] = True
    if any(w in p_low for w in ("paypal", "paid-customer", "paid_customer", "payment", "sys04")):
     explicit_trigger_events["payment.completed"] = True
-   if any(w in p_low for w in ("email", "gmail")) and "calendar" not in p_low and "appoint" not in p_low and "portfolio" not in p_low and "sys03" not in p_low and "compose" not in p_low and "paypal" not in p_low and "paid" not in p_low:
+   if any(w in p_low for w in ("email", "gmail")) and not explicit_trigger_events["portfolio.batch_email"] and not explicit_trigger_events["payment.completed"] and "calendar" not in p_low and "appoint" not in p_low and "portfolio" not in p_low and "sys03" not in p_low and "compose" not in p_low and "paypal" not in p_low and "paid" not in p_low:
     explicit_trigger_events["email.received"] = True
    if any(w in p_low for w in ("message", "dm", "inbox")):
     explicit_trigger_events["message.received"] = True
@@ -706,9 +711,11 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
    explicit_trigger_events["sms.sent"] = True
   if "body.sender_phone" in raw_dump_low:
    explicit_trigger_events["sms.received"] = True
-  if any(k in raw_dump_low for k in ("paid customer.xlsx", "portfolio_sys04_paypal_paid_customer", "body.order_id", "body.capture_id", "paypal_order_id")):
+  if any(k in raw_dump_low for k in ("compose.xlsx", "portfolio_sys03", "portfolio-sys03", "save_custom_message", "queue_batch_waiting", "send_and_mark_done", "batchrowkey")):
+   explicit_trigger_events["portfolio.batch_email"] = True
+  if any(k in raw_dump_low for k in ("paid customer.xlsx", "portfolio_sys04_paypal_paid_customer", "paypal-paid-customer", "body.order_id", "body.capture_id", "paypal_order_id")):
    explicit_trigger_events["payment.completed"] = True
-  if not explicit_trigger_events["payment.completed"] and any(f"body.{k}" in raw_dump_low for k in ("thread_id", "account_email", "sender_email")):
+  if not explicit_trigger_events["payment.completed"] and not explicit_trigger_events["portfolio.batch_email"] and any(f"body.{k}" in raw_dump_low for k in ("thread_id", "account_email", "sender_email")):
    explicit_trigger_events["email.received"] = True
   if any(f"body.{k}" in raw_dump_low for k in ("conversation_id", "participant_id")) and not explicit_trigger_events["sms.sent"] and not explicit_trigger_events["sms.received"]:
    explicit_trigger_events["message.received"] = True
@@ -719,6 +726,10 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
  if any(explicit_trigger_events.values()):
   detected_events.update(explicit_trigger_events)
  else:
+  if any(k in raw_dump_low for k in ("compose.xlsx", "portfolio_sys03", "portfolio-sys03", "save_custom_message", "queue_batch_waiting", "send_and_mark_done", "portfolio.batch_email")):
+   detected_events["portfolio.batch_email"] = True
+  if any(k in raw_dump_low for k in ("paid customer.xlsx", "portfolio_sys04", "paypal-paid-customer", "payment.completed")):
+   detected_events["payment.completed"] = True
   if any(k in raw_dump_low for k in ("calendar.cancelled", "/calendar/cancel", "cancellation_reason", "appointment_cancelled")):
    detected_events["calendar.cancelled"] = True
   if any(k in raw_dump_low for k in ("calendar.rescheduled", "/calendar/reschedule", "old_display_date", "reschedule_reason", "appointment_rescheduled")):
@@ -737,7 +748,7 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
    detected_events["sms.received"] = True
   if any(k in raw_dump_low for k in ("/messages/send", "/api/v1/messages", "conversation_id", "participant_id", "message.received", "glennbot-message")):
    detected_events["message.received"] = True
-  if any(k in raw_dump_low for k in ("/emails/send", "/api/v1/emails", "sender_email", "account_email", "thread_id", "email.received", "glennbot-email", "gmail")) and "compose.xlsx" not in raw_dump_low and "portfolio_sys03" not in raw_dump_low and not any(detected_events[k] for k in ("calendar.scheduled", "calendar.rescheduled", "calendar.cancelled")):
+  if any(k in raw_dump_low for k in ("/emails/send", "/api/v1/emails", "sender_email", "account_email", "thread_id", "email.received", "glennbot-email", "gmail")) and not detected_events["portfolio.batch_email"] and not detected_events["payment.completed"] and "compose.xlsx" not in raw_dump_low and "portfolio_sys03" not in raw_dump_low and "paid customer.xlsx" not in raw_dump_low and "portfolio_sys04" not in raw_dump_low and not any(detected_events[k] for k in ("calendar.scheduled", "calendar.rescheduled", "calendar.cancelled")):
    detected_events["email.received"] = True
   if any(k in raw_dump_low for k in ("/contacts", "contact.saved", "glennbot-contact")) and not any(detected_events.values()):
    detected_events["contact.saved"] = True
@@ -746,7 +757,11 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
  # Fallback if no specific event signature was matched
  if not any(detected_events.values()):
   name_low = wf_name.lower()
-  if "resched" in name_low:
+  if any(k in name_low for k in ("sys-03", "sys03", "compose.xlsx", "batch email")):
+   detected_events["portfolio.batch_email"] = True
+  elif any(k in name_low for k in ("sys-04", "sys04", "paypal", "paid customer")):
+   detected_events["payment.completed"] = True
+  elif "resched" in name_low:
    detected_events["calendar.rescheduled"] = True
   elif "cancel" in name_low and ("cal" in name_low or "meet" in name_low or "appoint" in name_low):
    detected_events["calendar.cancelled"] = True
@@ -1192,35 +1207,59 @@ override_secret: Optional[str] = None
   "id": "custom"
   })
  else:
-  # Normal live event fan-out: fire ALL enabled workflows that have `event_type` enabled and a valid URL
+  # Normal live event fan-out: fire ALL enabled workflows that have `event_type` enabled and a valid URL.
+  # Track EVERY card URL (including disabled/paused cards) so the legacy fallback NEVER resurrects a disabled card!
   n8n_base_guess = _guess_n8n_base_url()
+  managed_card_urls: set = set()
   for wf in workflows:
-   if not isinstance(wf, dict) or not wf.get("enabled", True):
+   if not isinstance(wf, dict):
     continue
    wf_path = str(wf.get("webhook_path") or "").strip().strip("/")
    wf_url = str(wf.get("webhook_url") or "").strip()
    if (not wf_url or not wf_url.startswith("http")) and wf_path:
     wf_url = f"{n8n_base_guess}/webhook/{wf_path}"
+   if wf_url and wf_url.startswith("http"):
+    managed_card_urls.add(wf_url)
+   # STRICT PAUSED GUARD: Disabled (`enabled == False`) workflow cards in Internal API (n8n) MUST NEVER fire!
+   if not bool(wf.get("enabled", True)):
+    continue
    if not wf_url or not wf_url.startswith("http"):
     continue
    wf_evts = wf.get("events") if isinstance(wf.get("events"), dict) else {}
    is_sms_evt = event_type in ("sms.sent", "sms.received")
    is_cal_evt = event_type in ("calendar.scheduled", "calendar.rescheduled", "calendar.cancelled")
+   is_portfolio_batch_evt = (event_type == "portfolio.batch_email")
+   is_payment_evt = (event_type == "payment.completed")
    wf_raw_low = (
    f"{wf.get('name', '')} {wf_path} {wf_url} {json.dumps(wf.get('workflow_json') or {}, ensure_ascii=False)}"
    ).lower()
+   is_sys03_wf = any(
+   k in wf_raw_low for k in ("compose.xlsx", "portfolio_sys03", "portfolio-sys03", "save_custom_message", "queue_batch_waiting", "send_and_mark_done", "batchrowkey")
+   )
+   is_sys04_wf = any(
+   k in wf_raw_low for k in ("paid customer.xlsx", "portfolio_sys04", "paypal-paid-customer", "paypal_paid_customer")
+   )
+   # Guard against legacy mis-tagged SYS-03/SYS-04 workflows firing on unrelated events (like email.received)
+   if is_sys03_wf and event_type not in ("portfolio.batch_email", "n8n.test"):
+    continue
+   if is_sys04_wf and event_type not in ("payment.completed", "n8n.test"):
+    continue
    has_sms_signature = is_sms_evt and any(
    k in wf_raw_low for k in ("sms.sent", "sms.received", "/sms/send", "/sms/thread-status", "textbee", "recipient_phone", "sender_phone")
    )
    has_cal_signature = is_cal_evt and any(
    k in wf_raw_low for k in ("calendar.scheduled", "calendar.rescheduled", "calendar.cancelled", "/calendar/", "appointment", "reschedule", "meeting_platform", "start_iso")
    )
+   has_portfolio_batch_signature = is_portfolio_batch_evt and is_sys03_wf
+   has_payment_signature = is_payment_evt and is_sys04_wf
    if (
    event_type == "n8n.test"
    or wf_evts.get(event_type, False)
    or (is_sms_evt and wf_evts.get("message.received", False))
    or has_sms_signature
    or has_cal_signature
+   or has_portfolio_batch_signature
+   or has_payment_signature
    ):
     if wf_url not in seen_urls:
      seen_urls.add(wf_url)
@@ -1238,7 +1277,7 @@ override_secret: Optional[str] = None
    ai_url = f"{n8n_base_guess}/webhook/{ai_path}"
    ai_evts = last_ai_wf.get("events") if isinstance(last_ai_wf.get("events"), dict) else {}
    is_sms_evt = event_type in ("sms.sent", "sms.received")
-   if ai_url not in seen_urls and (
+   if ai_url not in seen_urls and ai_url not in managed_card_urls and (
    ai_evts.get(event_type, False)
    or (is_sms_evt and ai_evts.get("message.received", False))
    or (is_sms_evt and "sms" in ai_path.lower())
@@ -1251,10 +1290,10 @@ override_secret: Optional[str] = None
     "path": ai_path,
     "secret": global_secret
     })
-  # Legacy fallback: if global `n8n_webhook_url` is set and not already covered by `n8n_workflows`
+  # Legacy fallback: ONLY fire global `n8n_webhook_url` when it is NOT already managed by any card in `n8n_workflows`
   legacy_url = str(INTERNAL_API_STATE.get("n8n_webhook_url") or "").strip()
   legacy_evts = INTERNAL_API_STATE.get("n8n_events") or {}
-  if legacy_url and legacy_url.startswith("http") and legacy_url not in seen_urls:
+  if legacy_url and legacy_url.startswith("http") and legacy_url not in seen_urls and legacy_url not in managed_card_urls:
    is_sms_evt = event_type in ("sms.sent", "sms.received")
    if (
    event_type == "n8n.test"
@@ -1308,16 +1347,13 @@ override_secret: Optional[str] = None
   "X-GlennBot-Signature": sig_hex
   }
   # Build candidate URLs smartly:
-  # In production (`event_type != "n8n.test"`), always prioritize the active `/webhook/` URL first
-  # and retry it with fast exponential backoff on transient 429/502/503/504 or connection bursts
-  # so simultaneous comments never fall through to an inactive `/webhook-test/` 404 endpoint!
+  # Always try the user's configured URL FIRST (so if the user explicitly saved `/webhook-test/...` while testing
+  # in n8n editor, it hits `/webhook-test/...` immediately; and if they saved `/webhook/...` for production, it hits
+  # `/webhook/...` first), with automatic 404 fallback to the alternate path!
   candidate_urls = [t_url]
   if "/webhook-test/" in t_url:
    prod_u = t_url.replace("/webhook-test/", "/webhook/")
-   if event_type != "n8n.test":
-    candidate_urls = [prod_u, t_url]
-   else:
-    candidate_urls.append(prod_u)
+   candidate_urls.append(prod_u)
   elif "/webhook/" in t_url:
    candidate_urls.append(t_url.replace("/webhook/", "/webhook-test/"))
   if t_path and (_is_localhost_origin(t_url) or event_type == "n8n.test"):
@@ -1609,6 +1645,44 @@ def _build_dynamic_test_payload_for_workflow(event_type: str, wf_obj: Optional[D
   "status": "Queued"
   }
   ],
+  "simulated_test": True
+  }
+ if event_type == "portfolio.batch_email":
+  ts_now = int(time.time())
+  return {
+  "event": "portfolio.batch_email",
+  "actionMode": "queue_batch_waiting",
+  "composedMessageRaw": "Hi [[First Name]] [[Last Name]] from [[Company Name]], testing SYS-03 Compose.xlsx automation!",
+  "subjectTemplate": "Custom Outreach for [[Company Name]]",
+  "firstName": "Juan",
+  "middleName": "M.",
+  "lastName": "Dela Cruz",
+  "companyName": "GlennBot Sample Co.",
+  "emailAddress": cond_map.get("sender_email") or "test.lead@example.com",
+  "contactNumber": "+639171234567",
+  "batchRowKey": f"test_sys03_row_{ts_now}",
+  "emailAccountId": "email_gmail_ca_58qp11H0JD4J",
+  "simulated_test": True
+  }
+ if event_type == "payment.completed":
+  ts_now = int(time.time())
+  now_m = datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M %p")
+  return {
+  "event": "payment.completed",
+  "order_id": f"PAYPAL-TEST-{ts_now}",
+  "capture_id": f"CAP-TEST-{ts_now}",
+  "paypal_status": "COMPLETED",
+  "mode": "sandbox",
+  "product_name": "GlennBot Automation Blueprint Pack",
+  "amount": "29.00",
+  "currency": "USD",
+  "amount_paid": "$29.00 USD (Test Payment)",
+  "customer_name": "Maria Santos",
+  "customer_email": cond_map.get("sender_email") or "maria.santos@example.com",
+  "paid_at": now_m,
+  "receipt_from_email": "glennard.tasico.va@gmail.com",
+  "receipt_subject": "Payment Confirmed — GlennBot Automation Blueprint Pack",
+  "receipt_body": "Thank you for your payment! Your digital download is ready.",
   "simulated_test": True
   }
  # Default: comment.received (uses a real FB/IG comment from store if available, injecting any IF-condition keyword)

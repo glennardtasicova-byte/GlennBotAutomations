@@ -15,6 +15,7 @@
       "name": "Webhook Trigger",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
+      "webhookId": "portfolio-sys03-compose-outreach",
       "position": [
         180,
         360
@@ -455,5 +456,8 @@
         ]
       ]
     }
+  },
+  "settings": {
+    "executionOrder": "v1"
   }
 }

@@ -2568,27 +2568,13 @@ wait_for_completion: bool = False
   else:
    dedup_key = ""
   state = _load_automations_canvas_state(force_cloud=False)
-  api_state = _load_internal_api_state(force_cloud=False)
+  # STRICT RULE: Automations Modal native engine ONLY runs workflows explicitly saved
+  # in AUTOMATIONS_CANVAS_STATE["workflows"] whose `active` flag is strictly True.
+  # Never pull workflows from Internal API (n8n) `n8n_workflows` into the native Automations Modal
+  # engine, and NEVER execute any workflow whose `active` state is False (PAUSED).
   workflows: List[Dict[str, Any]] = list(state.get("workflows") or [])
-  seen_wf_names = {str(w.get("name") or "").strip().lower() for w in workflows if isinstance(w, dict)}
-  seen_wf_slots = {_canonical_automation_slot(w) for w in workflows if isinstance(w, dict) and _canonical_automation_slot(w)}
-  # Also include any active n8n workflows that have a full workflow_json graph so they work natively in-dashboard too
-  for nw in (api_state.get("n8n_workflows") or []):
-   if not isinstance(nw, dict) or not (nw.get("active", False) or nw.get("enabled", False)):
-    continue
-   nw_json = nw.get("workflow_json")
-   if isinstance(nw_json, dict) and isinstance(nw_json.get("nodes"), list):
-    nw_name = str(nw.get("name") or nw_json.get("name") or "").strip().lower()
-    nw_slot = _canonical_automation_slot(nw)
-    if nw_slot and nw_slot in seen_wf_slots:
-     continue
-    if nw_name and nw_name not in seen_wf_names:
-     workflows.append(nw)
-     seen_wf_names.add(nw_name)
-     if nw_slot:
-      seen_wf_slots.add(nw_slot)
   for wf in workflows:
-   if not isinstance(wf, dict) or not (wf.get("active", False) or wf.get("enabled", False)):
+   if not isinstance(wf, dict) or not bool(wf.get("active", False)):
     continue
    wf_json = wf.get("workflow_json")
    if not isinstance(wf_json, dict) or not isinstance(wf_json.get("nodes"), list):
@@ -2603,6 +2589,8 @@ wait_for_completion: bool = False
    or "portfolio-sys03" in raw_wf_low
    )
    if is_portfolio_batch_wf and event_type not in ("portfolio.batch_email", "n8n.test"):
+    continue
+   if event_type == "portfolio.batch_email" and not is_portfolio_batch_wf and not evts.get("portfolio.batch_email", False):
     continue
    is_paid_customer_wf = (
    _canonical_automation_slot(wf) == "glennbot_portfolio_paid_customer"
@@ -2622,6 +2610,7 @@ wait_for_completion: bool = False
    if (
    event_type == "n8n.test"
    or evts.get(event_type, False)
+   or (event_type == "portfolio.batch_email" and is_portfolio_batch_wf)
    or (event_type == "payment.completed" and is_paid_customer_wf)
    or (is_sms_evt and evts.get("message.received", False))
    or is_comment_wf
@@ -2819,13 +2808,23 @@ async def api_save_automations_canvas_workflow(request: Request):
  "workflows": AUTOMATIONS_CANVAS_STATE.get("workflows") or []
  }
 @router.post("/api/automations/workflows/execute")
+@router.post("/api/v1/automations/workflows/execute")
 async def api_execute_automations_canvas_workflow(request: Request):
  """
-    Runs a workflow JSON directly inside the GlennBot Automations Canvas engine (Test Run or Manual Trigger)
-    and returns the node-by-node execution trace so the visual canvas can highlight every executed node!
+    Runs a workflow JSON inside the GlennBot Automations Canvas engine (ONLY if ACTIVE — never while PAUSED)
+    and, for live executions (e.g. Portfolio SYS-03 `portfolio.batch_email` / `live_execution=True`),
+    also dispatches the event payload(s) to any enabled matching workflow saved in Internal API (n8n)!
     """
  sess = _get_authenticated_dashboard_session(request)
- if not sess or not sess.get("is_admin"):
+ is_admin_sess = bool(sess and sess.get("is_admin"))
+ is_valid_api_key = False
+ if not is_admin_sess:
+  try:
+   from routers.internal_api_routes import _verify_internal_api_key
+   is_valid_api_key = bool(_verify_internal_api_key(request))
+  except Exception:
+   is_valid_api_key = False
+ if not is_admin_sess and not is_valid_api_key:
   return JSONResponse(
   {"status": "error", "read_only": True, "message": "Read-Only Mode: Only the Administrator can execute Automation workflows."},
   status_code=403
@@ -2835,25 +2834,96 @@ async def api_execute_automations_canvas_workflow(request: Request):
  except Exception:
   body = {}
  def _do_exec():
+  from routers.internal_api_routes import _dispatch_outbound_n8n_webhook_sync
   _load_automations_canvas_state(force_cloud=False)
   _load_internal_api_state(force_cloud=False)
   live_base_api = f"{get_dynamic_base_url(request=request, prefer_public=True)}/api/v1"
   wf_id = str(body.get("workflow_id") or body.get("id") or "").strip()
   wf_json = body.get("workflow_json") if isinstance(body.get("workflow_json"), dict) else None
+  canvas_wfs = list(AUTOMATIONS_CANVAS_STATE.get("workflows") or [])
   matched_wf = None
   if wf_id:
-   matched_wf = next((w for w in (AUTOMATIONS_CANVAS_STATE.get("workflows") or []) if str(w.get("id")) == wf_id), None)
-   if not wf_json and matched_wf:
-    wf_json = matched_wf.get("workflow_json")
-  if not isinstance(wf_json, dict) or not isinstance(wf_json.get("nodes"), list):
-   return None, "Please load or upload a valid .JSON workflow on the Automations Canvas first."
-  patched_json = _auto_inject_credentials_into_workflow_json(wf_json, live_base_api)
-  analysis = _analyze_n8n_workflow_json(patched_json)
+   matched_wf = next((w for w in canvas_wfs if isinstance(w, dict) and str(w.get("id")) == wf_id), None)
+  if not matched_wf and isinstance(wf_json, dict):
+   probe_slot = _canonical_automation_slot({"id": wf_id, "name": wf_json.get("name") or "", "workflow_json": wf_json})
+   probe_name = str(wf_json.get("name") or "").strip().lower()
+   if probe_slot:
+    matched_wf = next((w for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w) == probe_slot), None)
+   if not matched_wf and probe_name:
+    matched_wf = next((w for w in canvas_wfs if isinstance(w, dict) and str(w.get("name") or "").strip().lower() == probe_name), None)
+  if not matched_wf and str(body.get("event_type") or "").strip() == "portfolio.batch_email":
+   matched_wf = next((w for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w) == "glennbot_portfolio_batch_email"), None)
+  if not matched_wf and str(body.get("event_type") or "").strip() == "payment.completed":
+   matched_wf = next((w for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w) == "glennbot_portfolio_paid_customer"), None)
+  if not wf_json and matched_wf:
+   wf_json = matched_wf.get("workflow_json")
+  patched_json = _auto_inject_credentials_into_workflow_json(wf_json, live_base_api) if (isinstance(wf_json, dict) and isinstance(wf_json.get("nodes"), list)) else None
+  analysis = _analyze_n8n_workflow_json(patched_json) if patched_json else {"events": {}, "detected_conditions": []}
   evts = (matched_wf or {}).get("events") or analysis.get("events") or {}
   sim_event = str(body.get("event_type") or "").strip()
   if not sim_event:
    sim_event = next((k for k, v in evts.items() if v), "comment.received")
+  is_test_flag = bool(body.get("is_test_run", True))
+  if body.get("live_execution") is True or body.get("is_test_run") is False:
+   is_test_flag = False
   batch_payloads = body.get("batch_payloads") if isinstance(body.get("batch_payloads"), list) else None
+  is_live_dispatch = (not is_test_flag) or (sim_event in ("portfolio.batch_email", "payment.completed") and (bool(batch_payloads) or isinstance(body.get("test_payload"), dict) or isinstance(body.get("payload"), dict)))
+  # STRICT PAUSED GUARD: Never execute in Automations Modal if the saved canvas workflow is PAUSED (`active == False`)
+  if matched_wf is not None:
+   is_canvas_active = bool(matched_wf.get("active", False))
+  elif "active" in body:
+   is_canvas_active = bool(body.get("active"))
+  elif isinstance(wf_json, dict) and "active" in wf_json:
+   is_canvas_active = bool(wf_json.get("active"))
+  else:
+   is_canvas_active = False
+  # Forward live payloads to any enabled Internal API (n8n) workflow matching `sim_event`!
+  n8n_dispatch_results: List[Dict[str, Any]] = []
+  n8n_dispatched_any = False
+  if is_live_dispatch:
+   raw_live_items: List[Dict[str, Any]] = []
+   if batch_payloads:
+    raw_live_items = [copy.deepcopy(p) for p in batch_payloads if isinstance(p, dict)]
+   else:
+    single_p = body.get("test_payload") if isinstance(body.get("test_payload"), dict) else (body.get("payload") if isinstance(body.get("payload"), dict) else None)
+    if single_p:
+     raw_live_items = [copy.deepcopy(single_p)]
+   if raw_live_items:
+    for live_item in raw_live_items:
+     try:
+      n8n_res = _dispatch_outbound_n8n_webhook_sync(sim_event, live_item)
+      n8n_dispatch_results.append(n8n_res)
+      if n8n_res.get("dispatched"):
+       n8n_dispatched_any = True
+     except Exception as n8n_exc:
+      n8n_dispatch_results.append({"dispatched": False, "error": str(n8n_exc)})
+  if not is_canvas_active:
+   wf_label = str((matched_wf or {}).get("name") or (patched_json or {}).get("name") or "Automation Workflow")
+   if n8n_dispatched_any:
+    return {
+    "status": "success",
+    "skipped_canvas_paused": True,
+    "dispatched_to_n8n": True,
+    "n8n_results": n8n_dispatch_results,
+    "workflow_name": wf_label,
+    "event_type": sim_event,
+    "steps_count": 0,
+    "duration_ms": 0,
+    "message": f"Automations Modal '{wf_label}' is PAUSED (skipped native run) — forwarded '{sim_event}' to Internal API (n8n) webhook!"
+    }, None
+   return {
+   "status": "paused",
+   "skipped_canvas_paused": True,
+   "dispatched_to_n8n": False,
+   "n8n_results": n8n_dispatch_results,
+   "workflow_name": wf_label,
+   "event_type": sim_event,
+   "steps_count": 0,
+   "duration_ms": 0,
+   "message": f"Workflow '{wf_label}' is PAUSED in Automations Modal and will never execute while paused."
+   }, None
+  if not patched_json:
+   return None, "Please load or upload a valid .JSON workflow on the Automations Canvas first."
   if batch_payloads:
    clean_batch = [copy.deepcopy(p) for p in batch_payloads if isinstance(p, dict)]
    futures = [
@@ -2862,7 +2932,7 @@ async def api_execute_automations_canvas_workflow(request: Request):
    patched_json,
    sim_event,
    p_item,
-   True
+   is_test_flag
    )
    for p_item in clean_batch
    ]
@@ -2876,8 +2946,10 @@ async def api_execute_automations_canvas_workflow(request: Request):
    primary_res = batch_results[0] if batch_results else {}
    primary_res["batch_count"] = len(batch_results)
    primary_res["batch_results"] = batch_results
+   primary_res["dispatched_to_n8n"] = n8n_dispatched_any
+   primary_res["n8n_results"] = n8n_dispatch_results
    return primary_res, None
-  custom_payload = body.get("test_payload") if isinstance(body.get("test_payload"), dict) else None
+  custom_payload = body.get("test_payload") if isinstance(body.get("test_payload"), dict) else (body.get("payload") if isinstance(body.get("payload"), dict) else None)
   if not custom_payload:
    custom_payload = _build_dynamic_test_payload_for_workflow(sim_event, {
    "name": patched_json.get("name"),
@@ -2894,23 +2966,35 @@ async def api_execute_automations_canvas_workflow(request: Request):
     auth_n = str(custom_payload.get("author_name") or "Maria Santos").strip()
     msg_t = str(custom_payload.get("message") or "Hm po ito? Available pa ba?").strip()
     custom_payload.setdefault("thread_transcript", f"{auth_n}: {msg_t}")
-  is_test_flag = bool(body.get("is_test_run", True))
-  if body.get("live_execution") is True or body.get("is_test_run") is False:
-   is_test_flag = False
   exec_result = _execute_n8n_workflow_json_natively(
   patched_json,
   sim_event,
   custom_payload,
   is_test_run=is_test_flag
   )
+  exec_result["dispatched_to_n8n"] = n8n_dispatched_any
+  exec_result["n8n_results"] = n8n_dispatch_results
   _schedule_debounced_automations_canvas_save()
   return exec_result, None
  res_obj, err_str = await run_in_threadpool(_do_exec)
  if err_str:
   return JSONResponse({"status": "error", "message": err_str}, status_code=400)
+ if res_obj.get("skipped_canvas_paused"):
+  return {
+  "status": res_obj.get("status", "paused"),
+  "paused": True,
+  "skipped_canvas_paused": True,
+  "dispatched_to_n8n": bool(res_obj.get("dispatched_to_n8n", False)),
+  "n8n_results": res_obj.get("n8n_results") or [],
+  "message": res_obj.get("message") or "Workflow is PAUSED in Automations Modal.",
+  "execution": None,
+  "execution_history": AUTOMATIONS_CANVAS_STATE.get("execution_history") or []
+  }
  return {
  "status": "success",
  "message": f"Executed '{res_obj.get('workflow_name')}' ({res_obj.get('steps_count')} nodes in {res_obj.get('duration_ms')}ms)!",
+ "dispatched_to_n8n": bool(res_obj.get("dispatched_to_n8n", False)),
+ "n8n_results": res_obj.get("n8n_results") or [],
  "execution": res_obj,
  "batch_results": res_obj.get("batch_results"),
  "execution_history": AUTOMATIONS_CANVAS_STATE.get("execution_history") or []

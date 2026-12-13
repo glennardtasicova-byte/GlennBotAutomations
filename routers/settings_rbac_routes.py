@@ -1003,22 +1003,31 @@ async def _internal_api_admin_rbac_middleware(request: Request, call_next):
    status_code=403,
    content={"status": "error", "message": "Restricted Access: Logs are strictly reserved for the Administrator (glennardtasico@gmail.com)."}
    )
- # 3. Automations Canvas Write/Delete/Execute — Administrator ONLY (Read-Only mode for all non-admins)
+ # 3. Automations Canvas Write/Delete/Execute — Administrator ONLY (Read-Only mode for all non-admins;
+ #    external Portfolio/n8n callers on /api/automations/workflows/execute may authenticate via valid X-API-Key)
  if (
  (path == "/api/automations/workflows/save" and method == "POST")
  or (path == "/api/automations/workflows/execute" and method == "POST")
  or (path.startswith("/api/automations/workflows/") and method == "DELETE")
  ):
-  if not sess:
-   return JSONResponse(
-   status_code=401,
-   content={"status": "error", "message": "Authentication required. Only the Administrator can edit, upload, or delete Automations."}
-   )
-  if not sess.get("is_admin"):
-   return JSONResponse(
-   status_code=403,
-   content={"status": "error", "read_only": True, "message": "Read-Only Mode: Only the Administrator (glennardtasico@gmail.com) can edit, upload, run, or delete Automation JSON workflows."}
-   )
+  has_valid_internal_key = False
+  if path == "/api/automations/workflows/execute" and method == "POST":
+   try:
+    from routers.internal_api_routes import _verify_internal_api_key
+    has_valid_internal_key = bool(_verify_internal_api_key(request))
+   except Exception:
+    has_valid_internal_key = False
+  if not has_valid_internal_key:
+   if not sess:
+    return JSONResponse(
+    status_code=401,
+    content={"status": "error", "message": "Authentication required. Only the Administrator can edit, upload, or delete Automations."}
+    )
+   if not sess.get("is_admin"):
+    return JSONResponse(
+    status_code=403,
+    content={"status": "error", "read_only": True, "message": "Read-Only Mode: Only the Administrator (glennardtasico@gmail.com) can edit, upload, run, or delete Automation JSON workflows."}
+    )
  # 4. Protect shared Google Drive OAuth & global Composio key/webhook reconfiguration — Administrator ONLY
  if (
  path in ("/api/gdrive/auth-url", "/api/gdrive/exchange-code")
@@ -2997,6 +3006,12 @@ def _test_outbound_n8n_webhook_sync(body: Dict[str, Any]):
  override_sec = str(body.get("webhook_secret") or "").strip()
  workflows = list(INTERNAL_API_STATE.get("n8n_workflows") or [])
  matched_wf = next((w for w in workflows if str(w.get("id")) == wf_id), None) if wf_id else None
+ if matched_wf and not bool(matched_wf.get("enabled", True)):
+  return JSONResponse({
+  "status": "paused",
+  "paused": True,
+  "message": f"Workflow '{matched_wf.get('name') or 'n8n Workflow'}' is PAUSED (disabled) in Internal API (n8n). Enable it first before testing."
+  }, status_code=400)
  if matched_wf and override_url:
   matched_wf["webhook_url"] = override_url
   _upsert_n8n_workflow_in_db(matched_wf, sync_cloud=True)
@@ -3011,6 +3026,9 @@ def _test_outbound_n8n_webhook_sync(body: Dict[str, Any]):
  if not sim_event and matched_wf:
   wf_evts = matched_wf.get("events") if isinstance(matched_wf.get("events"), dict) else {}
   sim_event = next((k for k, v in wf_evts.items() if v), "")
+  if not sim_event and isinstance(matched_wf.get("workflow_json"), dict):
+   re_analysis = _analyze_n8n_workflow_json(matched_wf.get("workflow_json"))
+   sim_event = str(re_analysis.get("primary_event") or "")
  if not sim_event:
   sim_event = "comment.received"
  sample_data = _build_dynamic_test_payload_for_workflow(sim_event, matched_wf or body)

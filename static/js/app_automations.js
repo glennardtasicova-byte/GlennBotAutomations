@@ -1674,6 +1674,10 @@
   async function executeAutomationsCanvasWorkflowTest() {
    if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson) return;
+   if (!automationsCanvasIsActive) {
+    showToast('⏸️ Workflow is PAUSED. Toggle it to ACTIVE first before running in Automations Modal.');
+    return;
+   }
    const runBtn = document.getElementById('auto-canvas-run-btn');
    const fsRunBtn = document.getElementById('auto-canvas-fs-run-btn');
    const summaryEl = document.getElementById('auto-canvas-last-trace-summary');
@@ -1691,11 +1695,14 @@
      headers: { 'Content-Type': 'application/json' },
      body: JSON.stringify({
       workflow_id: automationsCanvasCurrentId || undefined,
+      active: Boolean(automationsCanvasIsActive),
       workflow_json: automationsCanvasCurrentJson
      })
     });
     const data = await res.json();
-    if (data.status === 'success' && data.execution) {
+    if (data.status === 'paused' || data.skipped_canvas_paused) {
+     showToast(`⏸️ ${data.message || 'Workflow is PAUSED and will not run in Automations Modal.'}`);
+    } else if (data.status === 'success' && data.execution) {
      const exec = data.execution;
      automationsCanvasLastTraceByNode = {};
      (exec.trace || []).forEach(step => {

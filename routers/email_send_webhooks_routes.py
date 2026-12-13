@@ -341,10 +341,18 @@ async def api_send_single_account_email(request: Request):
  """
     Sends a new or forwarded email (with optional multi-recipient To/CC and file attachments)
     strictly from the currently active email account owned by the caller.
+    Accepts dashboard session cookies, visitor_session_token, or a valid Internal API X-API-Key (for n8n SYS-03).
     """
  body = await request.json()
  visitor_token = str(body.get("visitor_session_token") or body.get("visitorSessionToken") or "").strip()
  caller_scope = "" if visitor_token else _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ if not visitor_token and caller_scope == "__unauthenticated__":
+  try:
+   from routers.internal_api_routes import _verify_internal_api_key
+   if _verify_internal_api_key(request):
+    caller_scope = ""
+  except Exception:
+   pass
  if not visitor_token and caller_scope == "__unauthenticated__":
   return JSONResponse({"status": "error", "message": "Authentication required to send emails."}, status_code=401)
  return await run_in_threadpool(lambda: _send_single_account_email_sync(body, owner_scope=caller_scope))
