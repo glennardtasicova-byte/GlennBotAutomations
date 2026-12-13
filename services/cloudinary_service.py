@@ -1,9 +1,11 @@
+import os
 import io
 import re
 import json
 import time
 import hashlib
 import threading
+import contextvars
 from datetime import datetime
 from typing import List, Optional, Dict, Any
 import pytz
@@ -11,6 +13,7 @@ import cloudinary
 import cloudinary.uploader
 import cloudinary.api
 from core.config import (
+BASE_DIR,
 HTTP_SESSION,
 CLOUDINARY_CLOUD_NAME,
 CLOUDINARY_API_KEY,
@@ -34,6 +37,29 @@ api_secret=CLOUDINARY_API_SECRET,
 secure=True
 )
 # ==============================================================================
+# --- 3-TIER TENANT CONTEXT FOR ZERNIO / SOCIAL / MESSAGES / COMMENTS ---
+#   - "__admin_all__" : Master Admin (glennardtasico@gmail.com) -> base + ALL registered users
+#   - ""              : Base Client (DASHBOARD_USER / Portfolio /api/v1/*) -> base keys/accounts ONLY
+#   - "<username>"    : Registered User (Accounts.xlsx / Google OAuth) -> own keys/accounts ONLY
+#   - "__unauthenticated__" : No session -> empty
+# ==============================================================================
+ZERNIO_SCOPE_ADMIN_ALL = "__admin_all__"
+ZERNIO_SCOPE_UNAUTH = "__unauthenticated__"
+CURRENT_ZERNIO_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("glennbot_zernio_scope", default="")
+
+def get_current_zernio_scope() -> str:
+ return str(CURRENT_ZERNIO_SCOPE.get() or "").strip().lower()
+
+def set_current_zernio_scope(scope: str):
+ return CURRENT_ZERNIO_SCOPE.set(str(scope or "").strip().lower())
+
+def reset_current_zernio_scope(token) -> None:
+ try:
+  CURRENT_ZERNIO_SCOPE.reset(token)
+ except Exception:
+  pass
+
+# ==============================================================================
 # --- EXTERNAL API KEY POOL & BUFFER MANAGER (CLOUDINARY + .ENV PROTECTED) ---
 # ==============================================================================
 def _make_key_id(raw_key: str) -> str:
@@ -48,6 +74,109 @@ EXTERNAL_KEYS_STATE: Dict[str, Any] = {
 "preferred_active_key": "",
 "loaded_from_cloudinary": False
 }
+USER_EXT_KEYS_LOCK = threading.Lock()
+USER_EXT_KEYS_CACHE_PATH = os.path.join(BASE_DIR, "registered_user_external_keys_cache.json")
+USER_EXT_KEYS_CLOUDINARY_ID = "glennbot_config/registered_user_external_keys_v1.json"
+USER_EXT_KEYS_STORE: Dict[str, Any] = {"loaded": False, "by_user": {}}
+
+def load_registered_user_ext_keys_store(force_cloud: bool = False) -> Dict[str, Any]:
+ with USER_EXT_KEYS_LOCK:
+  if USER_EXT_KEYS_STORE.get("loaded") and not force_cloud:
+   return USER_EXT_KEYS_STORE
+ by_user: Dict[str, Any] = {}
+ loaded_cloud = False
+ if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  try:
+   res = cloudinary.api.resource(USER_EXT_KEYS_CLOUDINARY_ID, resource_type="raw")
+   sec_url = (res or {}).get("secure_url")
+   if sec_url:
+    sep = "&" if "?" in sec_url else "?"
+    r = HTTP_SESSION.get(f"{sec_url}{sep}_t={int(time.time())}", timeout=10)
+    if r.status_code == 200:
+     d = r.json() or {}
+     if isinstance(d.get("by_user"), dict):
+      by_user = d["by_user"]
+      loaded_cloud = True
+  except Exception:
+   pass
+ if not loaded_cloud and os.path.exists(USER_EXT_KEYS_CACHE_PATH):
+  try:
+   with open(USER_EXT_KEYS_CACHE_PATH, "r", encoding="utf-8") as f:
+    d = json.load(f) or {}
+    if isinstance(d.get("by_user"), dict):
+     by_user = d["by_user"]
+  except Exception:
+   pass
+ with USER_EXT_KEYS_LOCK:
+  USER_EXT_KEYS_STORE["by_user"] = by_user
+  USER_EXT_KEYS_STORE["loaded"] = True
+  return USER_EXT_KEYS_STORE
+
+def save_registered_user_ext_keys_store() -> bool:
+ with USER_EXT_KEYS_LOCK:
+  payload = {
+  "version": 1,
+  "updated_at": datetime.now(pytz.timezone("Asia/Manila")).isoformat(),
+  "by_user": USER_EXT_KEYS_STORE.get("by_user") or {}
+  }
+  raw_bytes = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+  try:
+   with open(USER_EXT_KEYS_CACHE_PATH, "w", encoding="utf-8") as f:
+    f.write(raw_bytes.decode("utf-8"))
+  except Exception:
+   pass
+ if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  try:
+   cloudinary.uploader.upload(
+   io.BytesIO(raw_bytes),
+   resource_type="raw",
+   public_id=USER_EXT_KEYS_CLOUDINARY_ID,
+   overwrite=True,
+   invalidate=True
+   )
+   return True
+  except Exception:
+   pass
+ return True
+
+def user_has_registered_zernio_key(username: str) -> bool:
+ clean_u = str(username or "").strip().lower()
+ if not clean_u:
+  return False
+ store = load_registered_user_ext_keys_store(force_cloud=False)
+ u_bucket = (store.get("by_user") or {}).get(clean_u) or {}
+ entries = u_bucket.get("entries") or []
+ return any(str(e.get("api_key") or "").strip() for e in entries if isinstance(e, dict))
+
+def get_owner_scope_for_zernio_key(api_key: str) -> str:
+ """Returns '' if the key is a base/env/admin key, or '<username>' if owned by a registered user."""
+ k = str(api_key or "").strip()
+ if not k:
+  return ""
+ if ENV_EXTERNAL_API_KEY and k == ENV_EXTERNAL_API_KEY.strip():
+  return ""
+ for entry in (EXTERNAL_KEYS_STATE.get("cloudinary_entries") or []):
+  if str(entry.get("api_key") or "").strip() == k:
+   return ""
+ store = load_registered_user_ext_keys_store(force_cloud=False)
+ for uname, u_bucket in (store.get("by_user") or {}).items():
+  if not isinstance(u_bucket, dict):
+   continue
+  for entry in (u_bucket.get("entries") or []):
+   if isinstance(entry, dict) and str(entry.get("api_key") or "").strip() == k:
+    return str(uname or "").strip().lower()
+ return ""
+
+def get_preferred_active_zernio_key_for_scope(scope: Optional[str] = None) -> str:
+ eff_scope = get_current_zernio_scope() if scope is None else str(scope or "").strip().lower()
+ if eff_scope in ("", ZERNIO_SCOPE_ADMIN_ALL):
+  return (EXTERNAL_KEYS_STATE.get("preferred_active_key") or "").strip()
+ if eff_scope == ZERNIO_SCOPE_UNAUTH:
+  return ""
+ store = load_registered_user_ext_keys_store(force_cloud=False)
+ u_bucket = (store.get("by_user") or {}).get(eff_scope) or {}
+ return str(u_bucket.get("preferred_active_key") or "").strip()
+
 def load_external_keys_from_cloudinary() -> Dict[str, Any]:
  try:
   res = cloudinary.api.resource(ZERNIO_CLOUDINARY_PUBLIC_ID, resource_type="raw")
@@ -111,35 +240,73 @@ def sync_external_keys_to_cloudinary() -> bool:
  except Exception as e:
   print(f"[❌ CLOUDINARY SYNC KEYS ERROR]: {e}")
   return False
-def get_all_external_key_records() -> List[Dict[str, Any]]:
+def get_all_external_key_records(scope: Optional[str] = None) -> List[Dict[str, Any]]:
+ eff_scope = get_current_zernio_scope() if scope is None else str(scope or "").strip().lower()
+ if eff_scope == ZERNIO_SCOPE_UNAUTH:
+  return []
  if not EXTERNAL_KEYS_STATE["loaded_from_cloudinary"]:
   load_external_keys_from_cloudinary()
- records = []
+ records: List[Dict[str, Any]] = []
  seen = set()
- if ENV_EXTERNAL_API_KEY:
-  seen.add(ENV_EXTERNAL_API_KEY)
-  records.append({
-  "id": "env_default",
-  "api_key": ENV_EXTERNAL_API_KEY,
-  "is_env": True,
-  "added_at": "Default (.env)",
-  "forced_in_use": True
-  })
- for entry in (EXTERNAL_KEYS_STATE.get("cloudinary_entries") or []):
-  k_str = (entry.get("api_key") or "").strip()
-  if k_str and k_str not in seen:
-   seen.add(k_str)
+ include_base = eff_scope in ("", ZERNIO_SCOPE_ADMIN_ALL)
+ if include_base:
+  if ENV_EXTERNAL_API_KEY:
+   seen.add(ENV_EXTERNAL_API_KEY)
    records.append({
-   "id": entry.get("id") or _make_key_id(k_str),
-   "api_key": k_str,
-   "is_env": False,
-   "added_at": entry.get("added_at") or "Saved in Cloudinary",
-   "forced_in_use": bool(entry.get("forced_in_use", False))
+   "id": "env_default",
+   "api_key": ENV_EXTERNAL_API_KEY,
+   "is_env": True,
+   "added_at": "Default (.env)",
+   "forced_in_use": True,
+   "owner_scope": "",
+   "owner_username": "",
+   "is_user_key": False
    })
+  for entry in (EXTERNAL_KEYS_STATE.get("cloudinary_entries") or []):
+   k_str = (entry.get("api_key") or "").strip()
+   if k_str and k_str not in seen:
+    seen.add(k_str)
+    records.append({
+    "id": entry.get("id") or _make_key_id(k_str),
+    "api_key": k_str,
+    "is_env": False,
+    "added_at": entry.get("added_at") or "Saved in Cloudinary",
+    "forced_in_use": bool(entry.get("forced_in_use", False)),
+    "owner_scope": "",
+    "owner_username": "",
+    "is_user_key": False
+    })
+ if eff_scope == ZERNIO_SCOPE_ADMIN_ALL or (eff_scope and eff_scope != ZERNIO_SCOPE_UNAUTH):
+  u_store = load_registered_user_ext_keys_store(force_cloud=False)
+  by_user = u_store.get("by_user") or {}
+  target_users = sorted(by_user.keys()) if eff_scope == ZERNIO_SCOPE_ADMIN_ALL else ([eff_scope] if eff_scope in by_user else [])
+  for uname in target_users:
+   u_bucket = by_user.get(uname) or {}
+   pref_u = str(u_bucket.get("preferred_active_key") or "").strip()
+   for entry in (u_bucket.get("entries") or []):
+    if not isinstance(entry, dict):
+     continue
+    k_str = str(entry.get("api_key") or "").strip()
+    if not k_str or k_str in seen:
+     continue
+    seen.add(k_str)
+    records.append({
+    "id": str(entry.get("id") or _make_key_id(k_str)),
+    "api_key": k_str,
+    "is_env": False,
+    "added_at": str(entry.get("added_at") or f"User ({uname})"),
+    "forced_in_use": bool(entry.get("forced_in_use", True)) or (pref_u == k_str),
+    "owner_scope": str(uname).strip().lower(),
+    "owner_username": str(uname).strip(),
+    "is_user_key": True
+    })
  return records
-def get_all_zernio_keys() -> List[str]:
- return [r["api_key"] for r in get_all_external_key_records() if r.get("api_key")]
+def get_all_zernio_keys(scope: Optional[str] = None) -> List[str]:
+ return [r["api_key"] for r in get_all_external_key_records(scope=scope) if r.get("api_key")]
+def get_all_zernio_keys_global() -> List[str]:
+ return get_all_zernio_keys(scope=ZERNIO_SCOPE_ADMIN_ALL)
 threading.Thread(target=load_external_keys_from_cloudinary, daemon=True).start()
+threading.Thread(target=load_registered_user_ext_keys_store, daemon=True).start()
 # ==============================================================================
 # --- CLOUDINARY COMMENTS & NOTIFICATIONS STORAGE MANAGER ---
 # ==============================================================================

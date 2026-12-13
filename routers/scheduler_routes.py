@@ -113,9 +113,24 @@ router = APIRouter()
 class PresetPayload(BaseModel):
  preset_name: str
  selection: Dict[str, Any]
+def _parse_preset_owner_scope(preset_id: str) -> str:
+ pid = str(preset_id or "").strip()
+ if pid.startswith("gbuser_") and "__" in pid:
+  return pid.split("__", 1)[0][len("gbuser_"):].strip().lower()
+ return ""
+def _preset_visible_to_scope(preset_id: str, cur_scope: str) -> bool:
+ if cur_scope == ZERNIO_SCOPE_UNAUTH:
+  return False
+ if cur_scope == ZERNIO_SCOPE_ADMIN_ALL:
+  return True
+ owner = _parse_preset_owner_scope(preset_id)
+ if cur_scope == "":
+  return owner == ""
+ return owner == cur_scope
 @router.get("/api/presets")
 def get_presets():
  try:
+  cur_scope = get_current_zernio_scope()
   with db_engine.connect() as conn:
    rows = conn.execute(text("""
                 SELECT id, preset_name, selection_json, created_at 
@@ -124,17 +139,26 @@ def get_presets():
             """)).mappings().all()
    presets = []
    for r in rows:
+    pid = str(r["id"] or "")
+    if not _preset_visible_to_scope(pid, cur_scope):
+     continue
+    owner_u = _parse_preset_owner_scope(pid)
     presets.append({
-    "id": r["id"],
+    "id": pid,
     "preset_name": r["preset_name"],
-    "selection": json.loads(r["selection_json"]) if r["selection_json"] else {}
+    "selection": json.loads(r["selection_json"]) if r["selection_json"] else {},
+    "owner_username": owner_u,
     })
    return {"status": "success", "presets": presets}
  except Exception as e:
   return {"status": "error", "presets": [], "message": str(e)}
 @router.post("/api/presets")
 def save_preset(payload: PresetPayload):
- preset_id = f"preset_{uuid.uuid4().hex[:10]}"
+ cur_scope = get_current_zernio_scope()
+ if cur_scope == ZERNIO_SCOPE_UNAUTH:
+  raise HTTPException(status_code=401, detail="Authentication required.")
+ raw_pid = f"preset_{uuid.uuid4().hex[:10]}"
+ preset_id = f"gbuser_{cur_scope}__{raw_pid}" if cur_scope not in ("", ZERNIO_SCOPE_ADMIN_ALL) else raw_pid
  try:
   with db_engine.begin() as conn:
    conn.execute(
@@ -153,6 +177,9 @@ def save_preset(payload: PresetPayload):
   return {"status": "error", "message": str(e)}
 @router.delete("/api/presets/{preset_id}")
 def delete_preset(preset_id: str):
+ cur_scope = get_current_zernio_scope()
+ if not _preset_visible_to_scope(preset_id, cur_scope):
+  raise HTTPException(status_code=403, detail="You do not have permission to delete this preset.")
  try:
   with db_engine.begin() as conn:
    conn.execute(text("DELETE FROM glennbot_presets WHERE id = :id"), {"id": preset_id})
@@ -501,6 +528,19 @@ def get_gdrive_storage_status():
 @router.delete("/api/scheduled/{record_id}")
 def delete_scheduled_post(record_id: str):
  try:
+  cur_scope = get_current_zernio_scope()
+  row_del = None
+  try:
+   with db_engine.connect() as conn:
+    row_del = conn.execute(
+    text("SELECT status, external_post_id, status_message, platform, page_id, account_name FROM glennbot_scheduled_posts WHERE id = :id"),
+    {"id": record_id}
+    ).mappings().first()
+  except Exception:
+   row_del = None
+  if row_del and cur_scope != ZERNIO_SCOPE_ADMIN_ALL:
+   if not is_post_account_connected(dict(row_del)):
+    raise HTTPException(status_code=403, detail="You do not have permission to delete this scheduled post.")
   queued_media_to_clean = []
   try:
    existing_job = scheduler.get_job(record_id)
@@ -516,20 +556,15 @@ def delete_scheduled_post(record_id: str):
    threading.Thread(target=cleanup_cloudinary, args=(queued_media_to_clean,), daemon=True).start()
   # Also cancel pre-registered scheduled post on Zernio if it has not been published yet
   try:
-   with db_engine.connect() as conn:
-    row_del = conn.execute(
-    text("SELECT status, external_post_id, status_message, platform, page_id FROM glennbot_scheduled_posts WHERE id = :id"),
-    {"id": record_id}
-    ).fetchone()
-   if row_del and str(row_del[0] or "").strip().lower() != "published":
-    cand_zid = str(row_del[1] or "").strip()
-    s_msg_del = str(row_del[2] or "").strip()
+   if row_del and str(row_del.get("status") or "").strip().lower() != "published":
+    cand_zid = str(row_del.get("external_post_id") or "").strip()
+    s_msg_del = str(row_del.get("status_message") or "").strip()
     m_z_del = re.search(r"(?:External API ID|Zernio ID):\s*([^\s,|]+)", s_msg_del)
     z_to_cancel = m_z_del.group(1).strip() if m_z_del else cand_zid
     if z_to_cancel:
      threading.Thread(
      target=_cancel_zernio_scheduled_post,
-     args=(z_to_cancel, str(row_del[3] or ""), str(row_del[4] or "")),
+     args=(z_to_cancel, str(row_del.get("platform") or ""), str(row_del.get("page_id") or "")),
      daemon=True
      ).start()
   except Exception:
@@ -540,6 +575,8 @@ def delete_scheduled_post(record_id: str):
    CLOUDINARY_COMMENTS_STORE["posts"].pop(record_id, None)
    save_comments_store_async()
   return {"status": "success"}
+ except HTTPException:
+  raise
  except Exception as e:
   return {"status": "error", "message": str(e)}
 _VAULT_TRANSFER_LOCKS_GUARD = threading.Lock()

@@ -384,12 +384,13 @@ def _sync_external_analytics_snapshot(force: bool = False) -> None:
   if not force and snap["ts"] > 0 and (now_ts - snap["ts"] < 180):
    return
   snap["is_syncing"] = True
+ _scope_tok = set_current_zernio_scope(ZERNIO_SCOPE_ADMIN_ALL)
  try:
   manila_tz = pytz.timezone("Asia/Manila")
   now_m = datetime.now(manila_tz)
   from_date_str = (now_m - timedelta(days=365)).strftime("%Y-%m-%d")
   to_date_str = now_m.strftime("%Y-%m-%d")
-  all_keys = get_all_zernio_keys()
+  all_keys = get_all_zernio_keys_global()
   analytics_posts_raw: List[Dict[str, Any]] = []
   follower_stats_by_acc: Dict[str, Dict[str, Any]] = {}
   api_permissions_notes: List[str] = []
@@ -463,10 +464,10 @@ def _sync_external_analytics_snapshot(force: bool = False) -> None:
   # Execute all external cache refreshes & Zernio analytics calls concurrently in ONE pool
   max_workers = max(4, len(all_keys) * 2 + 4)
   with ThreadPoolExecutor(max_workers=max_workers) as ex:
-   fut_conn = ex.submit(refresh_connected_accounts_cache, force)
-   fut_z_acc = ex.submit(fetch_zernio_connected_accounts, force) if all_keys else None
-   fut_z_posts = ex.submit(get_zernio_posts_map, force) if all_keys else None
-   fut_z_inbox = ex.submit(get_zernio_commented_posts_list, force) if all_keys else None
+   fut_conn = ex.submit(refresh_connected_accounts_cache, force, ZERNIO_SCOPE_ADMIN_ALL)
+   fut_z_acc = ex.submit(fetch_zernio_connected_accounts, None, force, ZERNIO_SCOPE_ADMIN_ALL) if all_keys else None
+   fut_z_posts = ex.submit(get_zernio_posts_map, force, ZERNIO_SCOPE_ADMIN_ALL) if all_keys else None
+   fut_z_inbox = ex.submit(get_zernio_commented_posts_list, force, ZERNIO_SCOPE_ADMIN_ALL) if all_keys else None
    ana_futures = [ex.submit(_fetch_analytics_for_key, k) for k in all_keys]
    fol_futures = [ex.submit(_fetch_followers_for_key, k) for k in all_keys]
    for fut in as_completed(ana_futures):
@@ -495,6 +496,7 @@ def _sync_external_analytics_snapshot(force: bool = False) -> None:
   # Clear computed period cache so next read uses the fresh external snapshot
   ANALYTICS_CACHE["by_period"].clear()
  finally:
+  reset_current_zernio_scope(_scope_tok)
   snap["is_syncing"] = False
 def _trigger_background_analytics_sync(force: bool = False) -> None:
  snap = ANALYTICS_CACHE["ext_snapshot"]
@@ -519,6 +521,8 @@ def get_social_media_analytics(period: str = "90d", force: bool = False):
  clean_period = (period or "90d").strip().lower()
  if clean_period not in ("7d", "30d", "90d", "all"):
   clean_period = "90d"
+ cur_scope = get_current_zernio_scope()
+ cache_key = f"{cur_scope}:{clean_period}"
  snap = ANALYTICS_CACHE["ext_snapshot"]
  # 1. If user clicked "Refresh Data" (force=True), run parallel external sync now (~2s)
  if force:
@@ -526,7 +530,7 @@ def get_social_media_analytics(period: str = "90d", force: bool = False):
   now_ts = time.time()
  else:
   # 2. Fast-path: return cached period payload immediately (< 5ms) if available
-  cached_entry = ANALYTICS_CACHE["by_period"].get(clean_period)
+  cached_entry = ANALYTICS_CACHE["by_period"].get(cache_key)
   if cached_entry and (now_ts - cached_entry.get("ts", 0) < 180):
    payload_out = dict(cached_entry["payload"])
    payload_out["syncing_external"] = bool(snap.get("is_syncing", False))
@@ -540,12 +544,16 @@ def get_social_media_analytics(period: str = "90d", force: bool = False):
  cutoff_dt = now_m - timedelta(days=days_back)
  from_date_str = cutoff_dt.strftime("%Y-%m-%d")
  to_date_str = now_m.strftime("%Y-%m-%d")
- # Read from warm in-memory caches without blocking on sequential HTTP requests
- connected_items = CONNECTED_ACCOUNTS_CACHE.get("items") or refresh_connected_accounts_cache(force=False)
- z_accounts = ZERNIO_ACCOUNTS_CACHE.get("accounts") or []
- z_posts_map = ZERNIO_POSTS_CACHE.get("posts_map") or {}
- z_commented_posts = ZERNIO_COMMENTED_POSTS_CACHE.get("items") or []
- analytics_posts_raw: List[Dict[str, Any]] = list(snap.get("analytics_posts") or [])
+ # Read strictly scoped data for the caller's tier (Admin=All, Base Client=Base only, Registered=Own only)
+ allowed_keys = set(get_all_zernio_keys())
+ connected_items = refresh_connected_accounts_cache(force=False)
+ z_accounts = fetch_zernio_connected_accounts(force=False) if allowed_keys else []
+ z_posts_map = get_zernio_posts_map(force=False) if allowed_keys else {}
+ z_commented_posts = get_zernio_commented_posts_list(force=False) if allowed_keys else []
+ analytics_posts_raw: List[Dict[str, Any]] = [
+ p for p in (snap.get("analytics_posts") or [])
+ if isinstance(p, dict) and str(p.get("_zernio_api_key") or "").strip() in allowed_keys
+ ]
  follower_stats_by_acc: Dict[str, Dict[str, Any]] = dict(snap.get("follower_stats") or {})
  api_permissions_notes: List[str] = list(snap.get("permissions_notes") or [])
  # Build lookup of connected pages in GlennBot
@@ -1108,7 +1116,7 @@ def get_social_media_analytics(period: str = "90d", force: bool = False):
  "posts": all_posts_list
  }
  if snap["ts"] > 0.0:
-  ANALYTICS_CACHE["by_period"][clean_period] = {
+  ANALYTICS_CACHE["by_period"][cache_key] = {
   "ts": now_ts,
   "payload": response_payload
   }

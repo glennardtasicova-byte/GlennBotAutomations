@@ -1313,12 +1313,40 @@ participant_name: str = ""
   if part_name_norm and c_pname_norm and part_name_norm == c_pname_norm:
    return c_obj
  return None
+def _is_conversation_allowed_for_current_scope(conv_obj: Optional[Dict[str, Any]], req_acc_id: str = "", conv_id: str = "") -> bool:
+ cur_scope = get_current_zernio_scope()
+ if cur_scope == ZERNIO_SCOPE_UNAUTH:
+  return False
+ if cur_scope == ZERNIO_SCOPE_ADMIN_ALL:
+  return True
+ c_acc = str((conv_obj or {}).get("account_id") or req_acc_id or "").strip()
+ c_plat = str((conv_obj or {}).get("platform") or "").strip().lower()
+ c_cid = str((conv_obj or {}).get("conversation_id") or conv_id or "").strip()
+ is_tb_or_portfolio = (
+ c_plat == "sms"
+ or c_acc == TEXTBEE_ACCOUNT_ID
+ or c_cid.startswith(("sms_", "fb_live_", "ig_live_", "wa_live_", "portfolio_"))
+ or bool((conv_obj or {}).get("is_portfolio_live_dm"))
+ )
+ if cur_scope != "":
+  if is_tb_or_portfolio:
+   return False
+  allowed_aids = {str(a.get("account_id") or "").strip() for a in refresh_connected_accounts_cache(force=False)}
+  return bool(c_acc and c_acc in allowed_aids)
+ # Base Client ("") scope: allow TextBee/Portfolio or any base connected account (never registered users' accounts)
+ if is_tb_or_portfolio:
+  return True
+ allowed_aids = {str(a.get("account_id") or "").strip() for a in refresh_connected_accounts_cache(force=False)}
+ if not c_acc:
+  return True
+ return c_acc in allowed_aids
 def sync_all_messages_to_cloudinary(force_refresh: bool = False) -> bool:
- if not get_all_zernio_keys():
+ if not get_all_zernio_keys_global():
   return False
  acquired = MESSAGES_SYNC_LOCK.acquire(blocking=force_refresh, timeout=10 if force_refresh else 0)
  if not acquired:
   return False
+ _scope_tok = set_current_zernio_scope(ZERNIO_SCOPE_ADMIN_ALL)
  try:
   if not CLOUDINARY_MESSAGES_STORE.get("loaded") and "load_messages_store_from_cloudinary" in globals():
    try:
@@ -1330,7 +1358,7 @@ def sync_all_messages_to_cloudinary(force_refresh: bool = False) -> bool:
     _seed_existing_message_ids_for_n8n()
    except Exception:
     pass
-  connected_items = refresh_connected_accounts_cache(force=force_refresh)
+  connected_items = refresh_connected_accounts_cache(force=force_refresh, scope=ZERNIO_SCOPE_ADMIN_ALL)
   if not connected_items:
    return True
   with db_engine.connect() as conn:
@@ -1470,6 +1498,7 @@ def sync_all_messages_to_cloudinary(force_refresh: bool = False) -> bool:
   print(f"[❌ MESSAGES SYNC ERROR]: {e}")
   return False
  finally:
+  reset_current_zernio_scope(_scope_tok)
   MESSAGES_SYNC_LOCK.release()
 def _conversation_sort_key(c_obj: Dict[str, Any]):
  iso_str = str(c_obj.get("updated_iso") or "")
@@ -1537,7 +1566,7 @@ page_limits: str = ""
    if c_acc_id == "6adda70399e7b30829e8859c" and (c_plat == "whatsapp" or c_cid.startswith("wa_live_")):
     c_acc_id = "6af6210fb722435238788b8f"
     c_obj["account_id"] = "6af6210fb722435238788b8f"
-   if c_acc_id and c_acc_id not in connected_by_acc_id and (
+   if get_current_zernio_scope() in ("", ZERNIO_SCOPE_ADMIN_ALL) and c_acc_id and c_acc_id not in connected_by_acc_id and (
    c_acc_id == TEXTBEE_ACCOUNT_ID
    or c_plat in ("sms", "whatsapp")
    or c_obj.get("is_portfolio_live_dm")
@@ -1700,7 +1729,7 @@ force: bool = True
        break
      if target_conv:
       break
-  if not target_conv and is_req_portfolio_dm:
+  if not target_conv and is_req_portfolio_dm and get_current_zernio_scope() in ("", ZERNIO_SCOPE_ADMIN_ALL):
    clean_cid = clean_req_cid
    eff_plat = (
    "whatsapp" if clean_cid.startswith("wa_live_")
@@ -1755,6 +1784,8 @@ force: bool = True
    convs_store[target_key] = target_conv
   if not target_conv:
    return {"status": "error", "message": "Conversation not found."}
+  if not _is_conversation_allowed_for_current_scope(target_conv, clean_req_aid, clean_req_cid):
+   return JSONResponse({"status": "error", "message": "You do not have access to this conversation."}, status_code=403)
   acc_id = str(target_conv.get("account_id") or clean_req_aid or account_id or "")
   if acc_id == "6adda70399e7b30829e8859c":
    acc_id = "6af6210fb722435238788b8f"
@@ -2281,6 +2312,8 @@ def send_direct_message_reply(payload: SendMessagePayload, trigger_n8n_webhook: 
       target_conv = c_obj
       conv_key = k
       break
+  if not _is_conversation_allowed_for_current_scope(target_conv, req_aid_clean, str(payload.conversation_id or "")):
+   return JSONResponse({"status": "error", "message": "You do not have permission to send messages from this account."}, status_code=403)
   default_plat = "whatsapp" if req_aid_clean in ("6af6210fb722435238788b8f", "6adda70399e7b30829e8859c") or str(payload.conversation_id).startswith("wa_live_") else (
   "instagram" if req_aid_clean == "6ad9e9b2e5d470e468e58d87" or str(payload.conversation_id).startswith("ig_live_") else "facebook"
   )
@@ -3126,6 +3159,8 @@ def mark_conversations_as_read(payload: MarkMessagesReadPayload):
   target_ids = set(str(x) for x in (payload.conversation_ids or []) if x)
   if payload.mark_all:
    for ckey, c_obj in convs_store.items():
+    if not _is_conversation_allowed_for_current_scope(c_obj):
+     continue
     c_obj["is_read"] = True
     c_obj["unread_count"] = 0
     target_ids.add(ckey)
@@ -3134,6 +3169,8 @@ def mark_conversations_as_read(payload: MarkMessagesReadPayload):
   else:
    for ckey, c_obj in convs_store.items():
     if ckey in target_ids or str(c_obj.get("conversation_id")) in target_ids:
+     if not _is_conversation_allowed_for_current_scope(c_obj):
+      continue
      c_obj["is_read"] = True
      c_obj["unread_count"] = 0
      target_ids.add(ckey)
@@ -3194,6 +3231,8 @@ def delete_messages_or_conversations(payload: DeleteMessagesPayload):
    for ckey, c_obj in list(convs_store.items()):
     if not isinstance(c_obj, dict):
      continue
+    if not _is_conversation_allowed_for_current_scope(c_obj):
+     continue
     c_plat = str(c_obj.get("platform") or "").strip().lower()
     c_acc = str(c_obj.get("account_id") or "").strip()
     if plat_filter not in ("", "all") and c_plat != plat_filter:
@@ -3249,6 +3288,8 @@ def delete_messages_or_conversations(payload: DeleteMessagesPayload):
       break
   if not target_conv:
    return JSONResponse({"status": "error", "message": "Conversation not found."}, status_code=404)
+  if not _is_conversation_allowed_for_current_scope(target_conv, aid_req, cid_req):
+   return JSONResponse({"status": "error", "message": "You do not have permission to delete messages from this conversation."}, status_code=403)
   msg_id_req = str(payload.message_id or "").strip()
   # CASE 2: DELETE SINGLE MESSAGE BUBBLE INSIDE CONVERSATION
   if msg_id_req:

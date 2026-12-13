@@ -770,52 +770,106 @@ def _make_composio_entity_id(owner_scope: str, suffix: str) -> str:
  if clean_scope and clean_scope != "__unauthenticated__":
   return f"gbuser_{clean_scope}__{clean_suffix}"
  return f"glennbot_{clean_suffix}"
-def _resolve_composio_owner_scope(request: Optional[Request], default_admin_if_none: bool = True) -> str:
+CALLER_SCOPE_ADMIN_ALL = "__admin_all__"
+
+def _resolve_composio_owner_scope(
+ request: Optional[Request],
+ default_admin_if_none: bool = True,
+ for_creation: bool = False
+) -> str:
  """
- Resolves the tenant scope for shared-Composio features (Email, Calendar, Google Contacts):
- - Admin ('glennardtasico@gmail.com') & .env DASHBOARD_USER ('client') -> '' (shared default workspace)
- - Registered users (Accounts.xlsx / non-admin Google OAuth) -> sanitized lowercase username
- - Unauthenticated dashboard requests -> '__unauthenticated__' (matches zero accounts)
+ Resolves the 3-tier tenant scope for shared-Composio features (Email, Calendar, Google Contacts):
+ - Master Admin ('glennardtasico@gmail.com', role=='admin'):
+     * for_creation=False (reads/manage/delete): '__admin_all__' (base + ALL registered users' records!)
+     * for_creation=True  (new OAuth/IMAP/contact): '' (base workspace, staying synced with DASHBOARD_USER)
+ - Base Client (.env DASHBOARD_USER / role=='client') & Portfolio /api/v1/*:
+     * ALWAYS '' (original/base workspace ONLY — never polluted by registered users!)
+ - Registered Users (Accounts.xlsx / non-admin Google OAuth, role=='registered'):
+     * Sanitized lowercase username (isolated from Admin, Client, and other users; synced upward to Master Admin!)
+ - Unauthenticated dashboard requests:
+     * '__unauthenticated__' (matches zero accounts)
  """
  if request is None:
   return "" if default_admin_if_none else "__unauthenticated__"
- # Internal API v1 routes authenticated via X-API-Key always operate on the Admin workspace (Portfolio SYS-01~04 / n8n)
+ # Internal API v1 routes authenticated via X-API-Key always operate on the Base/Original workspace (Portfolio SYS-01~04 / n8n)
  if str(request.url.path or "").startswith("/api/v1/"):
   return ""
  sess = _get_authenticated_dashboard_session(request)
  if not sess:
   return "__unauthenticated__"
+ if bool(sess.get("is_admin")):
+  return "" if for_creation else CALLER_SCOPE_ADMIN_ALL
  if sess.get("role") == "registered":
   uid = str(sess.get("user_id") or sess.get("email") or "").strip()
   clean_uid = sanitize_user_drive_folder_name(uid).lower()
   return clean_uid or "__unauthenticated__"
  return ""
+
 def _account_belongs_to_owner_scope(account: Optional[Dict[str, Any]], owner_scope: str) -> bool:
  if not isinstance(account, dict):
   return False
- if owner_scope == "__unauthenticated__":
+ clean_caller = str(owner_scope or "").strip().lower()
+ if clean_caller == "__unauthenticated__":
   return False
+ if clean_caller == CALLER_SCOPE_ADMIN_ALL:
+  return True
  explicit_scope = str(account.get("owner_scope") or "").strip().lower()
  if explicit_scope:
-  return explicit_scope == str(owner_scope or "").strip().lower()
+  return explicit_scope == clean_caller
  acc_entity = str(account.get("composio_entity_id") or account.get("entity_id") or "").strip()
  acc_scope = _extract_composio_owner_scope(acc_entity)
  if not acc_scope:
   acc_scope = _extract_composio_owner_scope(str(account.get("id") or ""))
- return acc_scope == str(owner_scope or "").strip().lower()
-def _build_registered_user_isolated_response(path: str, method: str) -> Optional[JSONResponse]:
+ return acc_scope == clean_caller
+
+def _get_account_owner_username(account: Optional[Dict[str, Any]]) -> str:
+ """Returns the registered username that owns an account/contact, or '' for base/admin workspace."""
+ if not isinstance(account, dict):
+  return ""
+ explicit = str(account.get("owner_scope") or "").strip().lower()
+ if explicit:
+  return explicit
+ acc_entity = str(account.get("composio_entity_id") or account.get("entity_id") or "").strip()
+ scope = _extract_composio_owner_scope(acc_entity)
+ if not scope:
+  scope = _extract_composio_owner_scope(str(account.get("id") or ""))
+ return scope
+
+def _build_registered_user_isolated_response(path: str, method: str, has_own_zernio_key: bool = False) -> Optional[JSONResponse]:
  """
  For accounts registered via Accounts.xlsx or Google OAuth (role == 'registered'):
- - Social Medias (Zernio), Messages (Zernio/TextBee SMS), Comments, Scheduled Queue, Presets,
-   and Analytics remain isolated from Admin's Zernio/TextBee accounts (each user brings their
-   own Zernio API key in Manage API).
- - Email (Gmail/Outlook/IMAP), Calendar (Google Calendar/Outlook/Zoom), and Contacts (Google
-   Contacts/CRM) are NOT blocked here — they share the backend COMPOSIO_API_KEY and enforce
-   strict per-user tenant isolation via `gbuser_<username>__` entity scoping in their routers!
- - Backend Admin credentials & Portfolio SYS-01 ~ SYS-04 stay 100% loaded and active.
+ - Always blocks TextBee SMS routes (Admin's .env SMS device).
+ - Email, Calendar, and Google Contacts use shared backend Composio key with per-user gbuser_<username>__ isolation.
+ - Zernio Social Medias, Messages, Comments, Scheduled Queue, Presets, and Analytics:
+     * When the user has NO Zernio API key yet: returns empty isolated GETs and 403 on mutations.
+     * Once the user adds their own Zernio API key in Manage API: ALLOWS live Zernio routes through,
+       strictly scoped via CURRENT_ZERNIO_SCOPE to ONLY that user's Zernio key(s) (while syncing upward to Master Admin!).
  """
  m = str(method or "GET").upper()
  p = str(path or "")
+ # TextBee SMS Gateway uses Admin's .env SIM device — keep isolated for registered users
+ if p.startswith("/api/sms/"):
+  if m == "GET":
+   return JSONResponse({
+   "status": "success",
+   "configured": False,
+   "connected": False,
+   "api_key": "",
+   "device_id": "",
+   "sim_subscription_id": "2",
+   "devices": [],
+   "messages": [],
+   "conversations": [],
+   "isolated": True
+   })
+  return JSONResponse(
+  status_code=403,
+  content={
+  "status": "error",
+  "isolated": True,
+  "message": "TextBee SMS Gateway is reserved for the Administrator's device. Connect your own Zernio Social Media accounts or Email/Calendar/Contacts instead."
+  }
+  )
  # Never block public / Portfolio / n8n / auth / files / spreadsheets / Manage API / automations / AI / settings / shared-Composio Email, Calendar, Contacts routes
  bypass_prefixes = (
  "/api/v1/",
@@ -846,14 +900,18 @@ def _build_registered_user_isolated_response(path: str, method: str) -> Optional
  )
  if any(p.startswith(bp) for bp in bypass_prefixes):
   return None
- # Read endpoints returning empty isolated frontend payloads (Zernio / Social / SMS / Comments / Analytics)
+ # If this registered user has already added their own Zernio API key in Manage API,
+ # let Zernio routes run live — CURRENT_ZERNIO_SCOPE strictly restricts them to ONLY their own key(s)!
+ if has_own_zernio_key:
+  return None
+ # Read endpoints returning empty isolated frontend payloads when user has no Zernio API key yet
  if m == "GET":
   if p == "/api/social/accounts":
    return JSONResponse({"facebook": [], "instagram": [], "tiktok": [], "youtube": [], "whatsapp": [], "telegram": [], "total_connected": 0, "isolated": True})
   if p == "/api/connected_accounts":
    return JSONResponse({"status": "success", "accounts": [], "isolated": True})
   if p == "/api/scheduled":
-   return JSONResponse({"status": "success", "posts": [], "records": [], "total": 0, "isolated": True})
+   return JSONResponse({"status": "success", "items": [], "posts": [], "records": [], "total": 0, "isolated": True})
   if p == "/api/presets":
    return JSONResponse({"status": "success", "presets": [], "isolated": True})
   if p == "/api/comments":
@@ -861,20 +919,7 @@ def _build_registered_user_isolated_response(path: str, method: str) -> Optional
   if p.startswith("/api/posts/") and p.endswith("/live_details"):
    return JSONResponse({"status": "success", "comments": [], "likes": 0, "isolated": True})
   if p == "/api/messages/conversations" or p.startswith("/api/messages/"):
-   return JSONResponse({"status": "success", "conversations": [], "messages": [], "unread_count": 0, "total_count": 0, "isolated": True})
-  if p.startswith("/api/sms/"):
-   return JSONResponse({
-   "status": "success",
-   "configured": False,
-   "connected": False,
-   "api_key": "",
-   "device_id": "",
-   "sim_subscription_id": "2",
-   "devices": [],
-   "messages": [],
-   "conversations": [],
-   "isolated": True
-   })
+   return JSONResponse({"status": "success", "conversations": [], "connected_pages": [], "messages": [], "unread_count": 0, "total_unread": 0, "total_count": 0, "isolated": True})
   if p == "/api/analytics":
    return JSONResponse({
    "status": "success",
@@ -889,7 +934,7 @@ def _build_registered_user_isolated_response(path: str, method: str) -> Optional
   if p.startswith("/api/oauth/") and p.endswith("/discover"):
    return JSONResponse({"status": "success", "accounts": [], "tiktok_accounts": [], "youtube_accounts": [], "whatsapp_accounts": [], "telegram_accounts": [], "facebook_pages": [], "instagram_accounts": [], "isolated": True})
   return None
- # Protect Admin's live Zernio/Social/SMS accounts from mutations by registered users
+ # Protect Admin's live Zernio/Social accounts from mutations when user has not added their own Zernio key
  protected_mutation_prefixes = (
  "/api/connected_accounts",
  "/api/social/",
@@ -899,7 +944,6 @@ def _build_registered_user_isolated_response(path: str, method: str) -> Optional
  "/api/presets",
  "/api/comments/",
  "/api/messages/",
- "/api/sms/",
  )
  if any(p.startswith(mp) for mp in protected_mutation_prefixes):
   return JSONResponse(
@@ -907,29 +951,30 @@ def _build_registered_user_isolated_response(path: str, method: str) -> Optional
   content={
   "status": "error",
   "isolated": True,
-  "message": "Social Media, Messages, Comments, and SMS use per-account Zernio API keys. Add your own Zernio API key in Manage API, or connect your own Email, Calendar, and Contacts using our shared Composio integration."
+  "message": "Social Media, Messages, and Comments use your own Zernio API key. Add your Zernio API key in 'Manage API' first, or connect your Email, Calendar, and Contacts using our shared Composio integration."
   }
   )
  return None
 async def _internal_api_admin_rbac_middleware(request: Request, call_next):
  """
-    Enforces strict 3-Tier RBAC across the GlennBot Dashboard:
-    1. '/api/internal-api/*' -> Administrator ONLY (glennardtasico@gmail.com).
-    2. '/api/python-logs' & '/api/python-logs/clear' -> Administrator ONLY.
-    3. '/api/automations/workflows/save', '/api/automations/workflows/execute',
-       and DELETE '/api/automations/workflows/*' -> Administrator ONLY (Read-Only for all non-admins).
-    4. '/api/gdrive/auth-url', '/api/gdrive/exchange-code', POST '/api/email/config',
-       POST '/api/email/webhook/setup', POST '/api/email/webhook/test' -> Administrator ONLY.
-    5. Registered Accounts (Accounts.xlsx / Google OAuth, role='registered') ->
-       - Zernio / Social / Messages / SMS / Comments / Analytics isolated per user (separate Zernio API key in Manage API).
-       - Composio (Email, Calendar, Google Contacts) uses the SHARED backend COMPOSIO_API_KEY with strict per-user account/data isolation.
-    (Note: External '/api/v1/*' routes used by n8n & Portfolio SYS-01~04 continue to authenticate via X-API-Key.)
+    Enforces strict 3-Tier RBAC and sets per-request Zernio tenant ContextVar across GlennBot:
+    1. Tier 1 — Master Admin ('glennardtasico@gmail.com', role='admin'):
+       - Sees & controls EVERYTHING (original/base + all registered users' Zernio keys, Socials,
+         Messages, Comments, Scheduled Posts, Composio Email/Calendar/Contacts, and Drive folders).
+       - Exclusive access to Logs, Internal API (n8n), Automations edit/delete, and shared config.
+    2. Tier 2 — Base Client (.env DASHBOARD_USER, role='client') & Portfolio /api/v1/*:
+       - Sticks strictly to original/base connected accounts (never polluted by registered users!).
+       - Private '<username>' Drive folder; Read-only Automations; no Logs/Internal API.
+    3. Tier 3 — Registered Users (Accounts.xlsx / non-admin Google OAuth, role='registered'):
+       - Isolated from Admin, Client, and other users; synced upward to Master Admin ONLY!
+       - Per-user Zernio API keys in Manage API unlock live Social/Messages/Comments/Schedule/Analytics.
+       - Shared Composio API key with strict per-user gbuser_<username>__ isolation for Email/Calendar/Contacts.
     """
  path = str(request.url.path or "")
  method = str(request.method or "GET").upper()
+ sess = _get_authenticated_dashboard_session(request) if path.startswith("/api/") else None
  # 1. Internal API (n8n) — Administrator ONLY
  if path.startswith("/api/internal-api"):
-  sess = _get_authenticated_dashboard_session(request)
   if not sess:
    return JSONResponse(
    status_code=401,
@@ -948,7 +993,6 @@ async def _internal_api_admin_rbac_middleware(request: Request, call_next):
    )
  # 2. Live Python Logs — Administrator ONLY (dashboard routes; /api/v1/python-logs stays X-API-Key)
  if path in ("/api/python-logs", "/api/python-logs/clear"):
-  sess = _get_authenticated_dashboard_session(request)
   if not sess:
    return JSONResponse(
    status_code=401,
@@ -965,7 +1009,6 @@ async def _internal_api_admin_rbac_middleware(request: Request, call_next):
  or (path == "/api/automations/workflows/execute" and method == "POST")
  or (path.startswith("/api/automations/workflows/") and method == "DELETE")
  ):
-  sess = _get_authenticated_dashboard_session(request)
   if not sess:
    return JSONResponse(
    status_code=401,
@@ -981,20 +1024,38 @@ async def _internal_api_admin_rbac_middleware(request: Request, call_next):
  path in ("/api/gdrive/auth-url", "/api/gdrive/exchange-code")
  or (path in ("/api/email/config", "/api/email/webhook/setup", "/api/email/webhook/test") and method == "POST")
  ):
-  sess = _get_authenticated_dashboard_session(request)
   if not sess or not sess.get("is_admin"):
    return JSONResponse(
    status_code=403,
    content={"status": "error", "message": "Only the Administrator (glennardtasico@gmail.com) can modify shared backend OAuth, Composio API key, or webhook settings."}
    )
- # 5. Registered Accounts (Accounts.xlsx / Google OAuth) — Zernio/Social/SMS Frontend Isolation
- if path.startswith("/api/"):
-  sess = _get_authenticated_dashboard_session(request)
-  if sess and sess.get("role") == "registered":
-   isolated_resp = _build_registered_user_isolated_response(path, method)
-   if isolated_resp is not None:
-    return isolated_resp
- return await call_next(request)
+ # 5. Resolve per-request 3-tier Zernio tenant scope ContextVar
+ req_zernio_scope = ""
+ if path.startswith("/api/v1/") or path.startswith("/api/webhooks/") or path.startswith("/api/portfolio/"):
+  # Portfolio SYS-01 ~ SYS-04 & n8n & webhooks operate on base/original accounts
+  req_zernio_scope = ""
+ elif sess:
+  if bool(sess.get("is_admin")):
+   req_zernio_scope = ZERNIO_SCOPE_ADMIN_ALL
+  elif str(sess.get("role") or "").lower() == "registered":
+   raw_uid = str(sess.get("user_id") or sess.get("email") or "").strip()
+   req_zernio_scope = sanitize_user_drive_folder_name(raw_uid).lower() or ZERNIO_SCOPE_UNAUTH
+  else:
+   # Base Client (DASHBOARD_USER / glennbot_client) sticks strictly to original/base accounts
+   req_zernio_scope = ""
+ else:
+  req_zernio_scope = ""
+ # 6. Registered Accounts (Accounts.xlsx / Google OAuth) — Zernio/Social/SMS Isolation Gate
+ if path.startswith("/api/") and sess and str(sess.get("role") or "").lower() == "registered":
+  has_own_z_key = user_has_registered_zernio_key(req_zernio_scope)
+  isolated_resp = _build_registered_user_isolated_response(path, method, has_own_zernio_key=has_own_z_key)
+  if isolated_resp is not None:
+   return isolated_resp
+ scope_tok = set_current_zernio_scope(req_zernio_scope)
+ try:
+  return await call_next(request)
+ finally:
+  reset_current_zernio_scope(scope_tok)
 @router.get("/api/auth/session")
 async def api_get_dashboard_auth_session(request: Request):
  cfg = _get_live_env_auth_config()

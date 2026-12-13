@@ -2460,7 +2460,7 @@ _FULL_COMMENTS_SYNC_STATE: Dict[str, Any] = {
 "per_record_ts": {}
 }
 def sync_all_connected_posts_to_cloudinary(force_refresh: bool = False, target_record_id: str = "") -> bool:
- if not get_all_zernio_keys():
+ if not get_all_zernio_keys_global():
   return False
  clean_target_rec = (target_record_id or "").strip()
  now_sync_ts = time.time()
@@ -2496,14 +2496,15 @@ def sync_all_connected_posts_to_cloudinary(force_refresh: bool = False, target_r
  # Non-blocking lock & cooldown so overlapping force=true calls never stack multiple ThreadPoolExecutors in RAM
  if not _FULL_COMMENTS_SYNC_LOCK.acquire(blocking=False):
   return True
+ _scope_tok = set_current_zernio_scope(ZERNIO_SCOPE_ADMIN_ALL)
  try:
   if (time.time() - float(_FULL_COMMENTS_SYNC_STATE.get("last_full_sync_ts") or 0.0)) < 8.0:
    return True
   _FULL_COMMENTS_SYNC_STATE["last_full_sync_ts"] = time.time()
-  connected_items = refresh_connected_accounts_cache(force=force_refresh)
-  fetch_zernio_connected_accounts(force=force_refresh)
-  get_zernio_posts_map(force=force_refresh)
-  commented_posts = get_zernio_commented_posts_list(force=force_refresh)
+  connected_items = refresh_connected_accounts_cache(force=force_refresh, scope=ZERNIO_SCOPE_ADMIN_ALL)
+  fetch_zernio_connected_accounts(force=force_refresh, scope=ZERNIO_SCOPE_ADMIN_ALL)
+  get_zernio_posts_map(force=force_refresh, scope=ZERNIO_SCOPE_ADMIN_ALL)
+  commented_posts = get_zernio_commented_posts_list(force=force_refresh, scope=ZERNIO_SCOPE_ADMIN_ALL)
   sync_pending_scheduled_posts_with_zernio()
   _ensure_recent_youtube_channel_videos_registered(connected_items, max_per_channel=6)
   try:
@@ -2659,6 +2660,7 @@ def sync_all_connected_posts_to_cloudinary(force_refresh: bool = False, target_r
   print(f"[❌ SYNC TO CLOUDINARY ERROR]: {e}")
   return False
  finally:
+  reset_current_zernio_scope(_scope_tok)
   try:
    _FULL_COMMENTS_SYNC_LOCK.release()
   except Exception:
@@ -2698,10 +2700,13 @@ def dismiss_or_clear_comment_notifications(payload: DismissCommentsPayload):
      for c_k in (p_entry_for_rec.get("comments") or {}).keys():
       ids_to_mark_seen.add(str(c_k))
     norm_targets_pre = {_normalize_comment_key(tc) for tc in ids_to_mark_seen if tc}
+    connected_scoped = refresh_connected_accounts_cache(force=False)
     for p_key, p_entry in posts_store.items():
      if not isinstance(p_entry, dict):
       continue
      if rec_id and p_key != rec_id:
+      continue
+     if not is_post_account_connected(p_entry, connected_items=connected_scoped):
       continue
      plat_check = str(p_entry.get("platform") or "").strip().lower()
      c_map = p_entry.get("comments") or {}
@@ -2765,8 +2770,11 @@ def dismiss_or_clear_comment_notifications(payload: DismissCommentsPayload):
   # STEP 2: Remove confirmed-deleted comments from CLOUDINARY_COMMENTS_STORE under lock and save to Cloudinary
   with COMMENTS_STORE_LOCK:
    posts_store = CLOUDINARY_COMMENTS_STORE.setdefault("posts", {})
+   connected_scoped_s2 = refresh_connected_accounts_cache(force=False)
    if payload.clear_all:
     for p_key, p_entry in posts_store.items():
+     if not isinstance(p_entry, dict) or not is_post_account_connected(p_entry, connected_items=connected_scoped_s2):
+      continue
      p_entry["notification_hidden"] = True
      for c_key, c_obj in (p_entry.get("comments") or {}).items():
       ids_to_mark_seen.add(str(c_key))
@@ -2782,9 +2790,11 @@ def dismiss_or_clear_comment_notifications(payload: DismissCommentsPayload):
      if str(r.get("id") or "") not in ids_to_mark_seen
      and _normalize_comment_key(str(r.get("id") or "")) not in norm_targets
      ]
-    # Purge matching comments and replies across ALL post entries in CLOUDINARY_COMMENTS_STORE
+    # Purge matching comments and replies across caller's scoped post entries in CLOUDINARY_COMMENTS_STORE
     for p_key, p_entry in posts_store.items():
      if not isinstance(p_entry, dict):
+      continue
+     if not is_post_account_connected(p_entry, connected_items=connected_scoped_s2):
       continue
      c_map = p_entry.get("comments") or {}
      del_list = list(p_entry.get("deleted_comment_ids") or [])

@@ -14,13 +14,22 @@ HTTP_SESSION,
 from core.database import db_engine
 from services.cloudinary_service import (
 EXTERNAL_KEYS_STATE,
+USER_EXT_KEYS_LOCK,
+USER_EXT_KEYS_STORE,
+ZERNIO_SCOPE_ADMIN_ALL,
+ZERNIO_SCOPE_UNAUTH,
 CLOUDINARY_COMMENTS_STORE,
 CLOUDINARY_MESSAGES_STORE,
 _mask_api_key,
 _make_key_id,
+get_current_zernio_scope,
 load_external_keys_from_cloudinary,
 sync_external_keys_to_cloudinary,
+load_registered_user_ext_keys_store,
+save_registered_user_ext_keys_store,
 get_all_zernio_keys,
+get_all_zernio_keys_global,
+get_owner_scope_for_zernio_key,
 save_comments_store_async,
 save_messages_store_async,
 )
@@ -39,6 +48,7 @@ refresh_connected_accounts_cache,
 get_zernio_key_for_account,
 _is_same_social_page_name,
 )
+from fastapi.responses import JSONResponse
 router = APIRouter()
 ANALYTICS_CACHE: Dict[str, Any] = {
 "by_period": {},
@@ -53,315 +63,33 @@ ANALYTICS_CACHE: Dict[str, Any] = {
 }
 ANALYTICS_SYNC_LOCK = threading.Lock()
 # ==============================================================================
-# --- MANAGE EXTERNAL API KEYS ENDPOINTS (WITH PER-USER ISOLATION FOR REGISTERED ACCOUNTS) ---
+# --- MANAGE EXTERNAL API KEYS ENDPOINTS (3-TIER: MASTER ADMIN / BASE CLIENT / REGISTERED USER) ---
 # ==============================================================================
-import os as _ak_os
-import io as _ak_io
-import json as _ak_json
-import time as _ak_time
-import cloudinary.api as _ak_cloud_api
-import cloudinary.uploader as _ak_cloud_uploader
-from core.config import (
- BASE_DIR as _AK_BASE_DIR,
- CLOUDINARY_CLOUD_NAME as _AK_CLOUD_NAME,
- CLOUDINARY_API_KEY as _AK_CLOUD_KEY,
- CLOUDINARY_API_SECRET as _AK_CLOUD_SECRET,
-)
-_USER_EXT_KEYS_LOCK = threading.Lock()
-_USER_EXT_KEYS_CACHE_PATH = _ak_os.path.join(_AK_BASE_DIR, "registered_user_external_keys_cache.json")
-_USER_EXT_KEYS_CLOUDINARY_ID = "glennbot_config/registered_user_external_keys_v1.json"
-_USER_EXT_KEYS_STORE: Dict[str, Any] = {"loaded": False, "by_user": {}}
-
-def _resolve_registered_user_scope_from_request(request: Optional[Request]) -> str:
- """Returns lowercase username if the request is from a registered Accounts.xlsx user, else ''."""
+def _resolve_caller_tier_from_request(request: Optional[Request]):
+ """Returns (role, username_lower, is_admin) for the authenticated session."""
  if request is None:
-  return ""
+  return "client", "", False
  try:
   import routers.settings_rbac_routes as _rbac_mod
   sess = _rbac_mod._get_authenticated_dashboard_session(request)
-  if sess and str(sess.get("role") or "").lower() == "registered":
-   return str(sess.get("user_id") or "").strip().lower()
+  if sess:
+   is_adm = bool(sess.get("is_admin"))
+   role_v = str(sess.get("role") or "client").lower()
+   uid_v = str(sess.get("user_id") or "").strip().lower()
+   return role_v, uid_v, is_adm
  except Exception:
   pass
+ return "client", "", False
+
+def _resolve_registered_user_scope_from_request(request: Optional[Request]) -> str:
+ """Returns lowercase username if the request is from a registered Accounts.xlsx/Google user, else ''."""
+ role_v, uid_v, is_adm = _resolve_caller_tier_from_request(request)
+ if not is_adm and role_v == "registered" and uid_v:
+  return uid_v
  return ""
 
-def _load_registered_user_ext_keys_store(force_cloud: bool = False) -> Dict[str, Any]:
- with _USER_EXT_KEYS_LOCK:
-  if _USER_EXT_KEYS_STORE.get("loaded") and not force_cloud:
-   return _USER_EXT_KEYS_STORE
-  by_user: Dict[str, Any] = {}
-  loaded_cloud = False
-  if _AK_CLOUD_NAME and _AK_CLOUD_KEY and _AK_CLOUD_SECRET:
-   try:
-    res = _ak_cloud_api.resource(_USER_EXT_KEYS_CLOUDINARY_ID, resource_type="raw")
-    sec_url = (res or {}).get("secure_url")
-    if sec_url:
-     sep = "&" if "?" in sec_url else "?"
-     r = HTTP_SESSION.get(f"{sec_url}{sep}_t={int(_ak_time.time())}", timeout=10)
-     if r.status_code == 200:
-      d = r.json() or {}
-      if isinstance(d.get("by_user"), dict):
-       by_user = d["by_user"]
-       loaded_cloud = True
-   except Exception:
-    pass
-  if not loaded_cloud and _ak_os.path.exists(_USER_EXT_KEYS_CACHE_PATH):
-   try:
-    with open(_USER_EXT_KEYS_CACHE_PATH, "r", encoding="utf-8") as f:
-     d = _ak_json.load(f) or {}
-     if isinstance(d.get("by_user"), dict):
-      by_user = d["by_user"]
-   except Exception:
-    pass
-  _USER_EXT_KEYS_STORE["by_user"] = by_user
-  _USER_EXT_KEYS_STORE["loaded"] = True
-  return _USER_EXT_KEYS_STORE
-
-def _save_registered_user_ext_keys_store() -> bool:
- with _USER_EXT_KEYS_LOCK:
-  payload = {
-  "version": 1,
-  "updated_at": datetime.now(pytz.timezone("Asia/Manila")).isoformat(),
-  "by_user": _USER_EXT_KEYS_STORE.get("by_user") or {}
-  }
-  raw_bytes = _ak_json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
-  try:
-   with open(_USER_EXT_KEYS_CACHE_PATH, "w", encoding="utf-8") as f:
-    f.write(raw_bytes.decode("utf-8"))
-  except Exception:
-   pass
- if _AK_CLOUD_NAME and _AK_CLOUD_KEY and _AK_CLOUD_SECRET:
-  try:
-   _ak_cloud_uploader.upload(
-   _ak_io.BytesIO(raw_bytes),
-   resource_type="raw",
-   public_id=_USER_EXT_KEYS_CLOUDINARY_ID,
-   overwrite=True,
-   invalidate=True
-   )
-   return True
-  except Exception:
-   pass
- return True
-
-def _format_registered_user_ext_keys_response(username: str) -> Dict[str, Any]:
- store = _load_registered_user_ext_keys_store(force_cloud=False)
- u_bucket = (store.get("by_user") or {}).get(username) or {"entries": [], "preferred_active_key": ""}
- entries = list(u_bucket.get("entries") or [])
- pref_key = str(u_bucket.get("preferred_active_key") or "").strip()
- active_key = pref_key or (str(entries[0].get("api_key") or "") if entries else "")
- out_keys = []
- for idx, item in enumerate(entries):
-  raw_k = str(item.get("api_key") or "").strip()
-  is_cur = (raw_k == active_key) if active_key else (idx == 0)
-  out_keys.append({
-  "id": str(item.get("id") or _make_key_id(raw_k)),
-  "masked_key": _mask_api_key(raw_k),
-  "is_env": False,
-  "added_at": str(item.get("added_at") or ""),
-  "connected_count": 0,
-  "max_limit": MAX_ACCOUNTS_PER_EXTERNAL_API,
-  "is_full": False,
-  "is_current_slot": is_cur,
-  "status": "In use" if is_cur else "Buffer",
-  "account_names": [],
-  "order_index": idx
-  })
- return {
- "status": "success",
- "isolated_user_scope": username,
- "masked_active_key": _mask_api_key(active_key) if active_key else "None configured",
- "total_saved_keys": len(out_keys),
- "keys": out_keys
- }
-
-class ExternalApiKeyPayload(BaseModel):
- api_key: str
-@router.get("/api/external_api/keys")
-@router.get("/api/zernio/api_key")
-def get_external_api_keys_history(request: Request, refresh: bool = True):
- reg_user = _resolve_registered_user_scope_from_request(request)
- if reg_user:
-  return _format_registered_user_ext_keys_response(reg_user)
- pool = evaluate_external_api_pool_status(force_refresh=refresh)
- active_key = get_active_zernio_key()
- return {
- "status": "success",
- "masked_active_key": _mask_api_key(active_key),
- "total_saved_keys": len(pool),
- "keys": [
- {
- "id": item["id"],
- "masked_key": item["masked_key"],
- "is_env": item["is_env"],
- "added_at": item["added_at"],
- "connected_count": item["connected_count"],
- "max_limit": item["max_limit"],
- "is_full": item["is_full"],
- "is_current_slot": item["is_current_slot"],
- "status": item["status"],
- "account_names": item["account_names"],
- "order_index": item["order_index"]
- }
- for item in pool
- ]
- }
-@router.post("/api/external_api/keys")
-@router.post("/api/zernio/api_key")
-def add_external_api_key_to_pool(payload: ExternalApiKeyPayload, request: Request):
- new_key = (payload.api_key or "").strip()
- if not new_key:
-  return {"status": "error", "message": "Please paste your External API Key."}
- reg_user = _resolve_registered_user_scope_from_request(request)
- if reg_user:
-  store = _load_registered_user_ext_keys_store(force_cloud=False)
-  with _USER_EXT_KEYS_LOCK:
-   u_bucket = store.setdefault("by_user", {}).setdefault(reg_user, {"entries": [], "preferred_active_key": ""})
-   entries = list(u_bucket.get("entries") or [])
-   if any(str(e.get("api_key") or "").strip() == new_key for e in entries):
-    return {"status": "error", "message": "This External API Key is already listed in your Manage API history."}
-  prof_check = get_zernio_default_profile_id(api_key=new_key)
-  if not prof_check.get("profile_id"):
-   return {"status": "error", "message": f"Invalid External API Key: {prof_check.get('error')}"}
-  now_label = datetime.now(pytz.timezone("Asia/Manila")).strftime("%b %d, %Y • %I:%M %p")
-  new_entry = {
-  "id": _make_key_id(new_key),
-  "api_key": new_key,
-  "added_at": now_label,
-  "forced_in_use": True
-  }
-  with _USER_EXT_KEYS_LOCK:
-   u_bucket = _USER_EXT_KEYS_STORE.setdefault("by_user", {}).setdefault(reg_user, {"entries": [], "preferred_active_key": ""})
-   u_bucket.setdefault("entries", []).append(new_entry)
-   if not u_bucket.get("preferred_active_key"):
-    u_bucket["preferred_active_key"] = new_key
-  _save_registered_user_ext_keys_store()
-  resp_data = _format_registered_user_ext_keys_response(reg_user)
-  resp_data["message"] = "External API Key saved to your personal Manage API workspace!"
-  resp_data["masked_key"] = _mask_api_key(new_key)
-  resp_data["assigned_status"] = "In use"
-  resp_data["total_keys"] = resp_data["total_saved_keys"]
-  return resp_data
- existing_keys = get_all_zernio_keys()
- if new_key in existing_keys:
-  return {"status": "error", "message": "This External API Key is already listed in your Manage API history."}
- prof_check = get_zernio_default_profile_id(api_key=new_key)
- if not prof_check.get("profile_id"):
-  return {
-  "status": "error",
-  "message": f"Invalid External API Key: {prof_check.get('error')}"
-  }
- current_pool = evaluate_external_api_pool_status(force_refresh=True)
- all_previous_full = all(item["is_full"] for item in current_pool) if current_pool else True
- now_label = datetime.now(pytz.timezone("Asia/Manila")).strftime("%b %d, %Y • %I:%M %p")
- new_entry = {
- "id": _make_key_id(new_key),
- "api_key": new_key,
- "added_at": now_label,
- "forced_in_use": all_previous_full
- }
- EXTERNAL_KEYS_STATE["cloudinary_entries"].append(new_entry)
- if all_previous_full:
-  EXTERNAL_KEYS_STATE["preferred_active_key"] = new_key
- saved_ok = sync_external_keys_to_cloudinary()
- if not saved_ok:
-  return {"status": "error", "message": "Failed to save External API Key to Cloudinary."}
- ZERNIO_ACCOUNTS_CACHE["last_fetched"] = 0.0
- ZERNIO_POSTS_CACHE["last_fetched"] = 0.0
- ZERNIO_COMMENTED_POSTS_CACHE["last_fetched"] = 0.0
- updated_pool = evaluate_external_api_pool_status(force_refresh=True)
- added_info = next((x for x in updated_pool if x["id"] == new_entry["id"]), None)
- assigned_status = added_info["status"] if added_info else ("In use" if all_previous_full else "Buffer")
- return {
- "status": "success",
- "message": f"External API Key saved to Cloudinary as '{assigned_status}'!",
- "masked_key": _mask_api_key(new_key),
- "assigned_status": assigned_status,
- "total_keys": len(updated_pool),
- "keys": [
- {
- "id": item["id"],
- "masked_key": item["masked_key"],
- "is_env": item["is_env"],
- "added_at": item["added_at"],
- "connected_count": item["connected_count"],
- "max_limit": item["max_limit"],
- "is_full": item["is_full"],
- "is_current_slot": item["is_current_slot"],
- "status": item["status"],
- "account_names": item["account_names"],
- "order_index": item["order_index"]
- }
- for item in updated_pool
- ]
- }
-@router.post("/api/external_api/keys/{key_id}/activate")
-def set_external_api_key_in_use(key_id: str, request: Request):
- reg_user = _resolve_registered_user_scope_from_request(request)
- if reg_user:
-  _load_registered_user_ext_keys_store(force_cloud=False)
-  found = False
-  with _USER_EXT_KEYS_LOCK:
-   u_bucket = (_USER_EXT_KEYS_STORE.get("by_user") or {}).get(reg_user) or {}
-   for entry in (u_bucket.get("entries") or []):
-    if str(entry.get("id") or "") == key_id:
-     u_bucket["preferred_active_key"] = entry["api_key"]
-     found = True
-     break
-  if not found:
-   return {"status": "error", "message": "API Key not found."}
-  _save_registered_user_ext_keys_store()
-  return _format_registered_user_ext_keys_response(reg_user)
- if not EXTERNAL_KEYS_STATE["loaded_from_cloudinary"]:
-  load_external_keys_from_cloudinary()
- if key_id == "env_default" and ENV_EXTERNAL_API_KEY:
-  EXTERNAL_KEYS_STATE["preferred_active_key"] = ENV_EXTERNAL_API_KEY
-  sync_external_keys_to_cloudinary()
-  return get_external_api_keys_history(request=request, refresh=True)
- found = False
- for entry in EXTERNAL_KEYS_STATE.get("cloudinary_entries", []):
-  if entry.get("id") == key_id:
-   entry["forced_in_use"] = True
-   EXTERNAL_KEYS_STATE["preferred_active_key"] = entry["api_key"]
-   found = True
-   break
- if not found:
-  return {"status": "error", "message": "API Key not found."}
- sync_external_keys_to_cloudinary()
- return get_external_api_keys_history(request=request, refresh=True)
-@router.delete("/api/external_api/keys/{key_id}")
-def delete_external_api_key_from_cloudinary(key_id: str, request: Request):
- reg_user = _resolve_registered_user_scope_from_request(request)
- if reg_user:
-  _load_registered_user_ext_keys_store(force_cloud=False)
-  removed = False
-  with _USER_EXT_KEYS_LOCK:
-   u_bucket = (_USER_EXT_KEYS_STORE.get("by_user") or {}).get(reg_user) or {}
-   before = list(u_bucket.get("entries") or [])
-   target = next((e for e in before if str(e.get("id") or "") == key_id), None)
-   if target:
-    u_bucket["entries"] = [e for e in before if str(e.get("id") or "") != key_id]
-    if u_bucket.get("preferred_active_key") == target.get("api_key"):
-     u_bucket["preferred_active_key"] = ""
-    removed = True
-  if not removed:
-   return {"status": "error", "message": "API key not found."}
-  _save_registered_user_ext_keys_store()
-  res_obj = _format_registered_user_ext_keys_response(reg_user)
-  res_obj["removed_accounts_count"] = 0
-  return res_obj
- if key_id == "env_default":
-  return {
-  "status": "error",
-  "message": "The default .env API key is protected and cannot be deleted."
-  }
- if not EXTERNAL_KEYS_STATE["loaded_from_cloudinary"]:
-  load_external_keys_from_cloudinary()
- before_list = EXTERNAL_KEYS_STATE.get("cloudinary_entries") or []
- target_entry = next((e for e in before_list if e.get("id") == key_id), None)
- if not target_entry:
-  return {"status": "error", "message": "API key not found in Cloudinary."}
- deleted_api_key = (target_entry.get("api_key") or "").strip()
+def _cascade_cleanup_for_deleted_zernio_key(deleted_api_key: str) -> int:
+ """Removes connected accounts, comments, and messages tied to a deleted Zernio API key."""
  owned_account_ids = set()
  owned_usernames = set()
  cached_by_key = (ZERNIO_ACCOUNTS_CACHE.get("accounts_by_key") or {}).get(deleted_api_key) or []
@@ -382,12 +110,9 @@ def delete_external_api_key_from_cloudinary(key_id: str, request: Request):
    nval = (a.get(name_field) or "").strip().lstrip("@").lower()
    if nval:
     owned_usernames.add(nval)
- EXTERNAL_KEYS_STATE["cloudinary_entries"] = [e for e in before_list if e.get("id") != key_id]
- if EXTERNAL_KEYS_STATE.get("preferred_active_key") == deleted_api_key:
-  EXTERNAL_KEYS_STATE["preferred_active_key"] = ""
- sync_external_keys_to_cloudinary()
  ZERNIO_ACCOUNTS_CACHE["last_fetched"] = 0.0
- remaining_accs = fetch_zernio_connected_accounts(force=True)
+ (ZERNIO_ACCOUNTS_CACHE.get("accounts_by_key") or {}).pop(deleted_api_key, None)
+ remaining_accs = fetch_zernio_connected_accounts(force=True, scope=ZERNIO_SCOPE_ADMIN_ALL)
  still_active_acc_ids = {
  str(a.get("_id") or a.get("id") or "").strip()
  for a in remaining_accs if isinstance(a, dict)
@@ -430,7 +155,6 @@ def delete_external_api_key_from_cloudinary(key_id: str, request: Request):
       removed_account_names.add(uname)
  except Exception as e:
   print(f"[⚠️ CASCADE DELETE ACCOUNTS WARNING]: {e}")
- # Clean up Cloudinary Comments Store
  posts_store = CLOUDINARY_COMMENTS_STORE.get("posts") or {}
  removed_from_store = False
  for rec_id, p_entry in list(posts_store.items()):
@@ -441,7 +165,6 @@ def delete_external_api_key_from_cloudinary(key_id: str, request: Request):
    removed_from_store = True
  if removed_from_store:
   save_comments_store_async()
- # Clean up Cloudinary Messages Store
  convs_store = CLOUDINARY_MESSAGES_STORE.get("conversations") or {}
  removed_msgs = False
  for c_key, c_entry in list(convs_store.items()):
@@ -452,13 +175,248 @@ def delete_external_api_key_from_cloudinary(key_id: str, request: Request):
    removed_msgs = True
  if removed_msgs:
   save_messages_store_async()
+ CONNECTED_ACCOUNTS_CACHE["last_fetched"] = 0.0
  refresh_connected_accounts_cache(force=True)
  ZERNIO_POSTS_CACHE["last_fetched"] = 0.0
  ZERNIO_COMMENTED_POSTS_CACHE["last_fetched"] = 0.0
  ANALYTICS_CACHE["by_period"].clear()
- history_res = get_external_api_keys_history(request=request, refresh=True)
- history_res["removed_accounts_count"] = removed_accounts_count
- return history_res
+ return removed_accounts_count
+
+def _serialize_pool_key_item(item: Dict[str, Any]) -> Dict[str, Any]:
+ return {
+ "id": item["id"],
+ "masked_key": item["masked_key"],
+ "is_env": item["is_env"],
+ "added_at": item["added_at"],
+ "connected_count": item["connected_count"],
+ "max_limit": item["max_limit"],
+ "is_full": item["is_full"],
+ "is_current_slot": item["is_current_slot"],
+ "status": item["status"],
+ "account_names": item["account_names"],
+ "order_index": item["order_index"],
+ "owner_scope": item.get("owner_scope") or "",
+ "owner_username": item.get("owner_username") or "",
+ "is_user_key": bool(item.get("is_user_key", False))
+ }
+
+class ExternalApiKeyPayload(BaseModel):
+ api_key: str
+@router.get("/api/external_api/keys")
+@router.get("/api/zernio/api_key")
+def get_external_api_keys_history(request: Request, refresh: bool = True):
+ reg_user = _resolve_registered_user_scope_from_request(request)
+ pool = evaluate_external_api_pool_status(force_refresh=refresh)
+ active_key = get_active_zernio_key(for_creation=True)
+ resp = {
+ "status": "success",
+ "masked_active_key": _mask_api_key(active_key) if active_key else "None configured",
+ "total_saved_keys": len(pool),
+ "keys": [_serialize_pool_key_item(item) for item in pool]
+ }
+ if reg_user:
+  resp["isolated_user_scope"] = reg_user
+ return resp
+@router.post("/api/external_api/keys")
+@router.post("/api/zernio/api_key")
+def add_external_api_key_to_pool(payload: ExternalApiKeyPayload, request: Request):
+ new_key = (payload.api_key or "").strip()
+ if not new_key:
+  return {"status": "error", "message": "Please paste your External API Key."}
+ reg_user = _resolve_registered_user_scope_from_request(request)
+ all_global = set(get_all_zernio_keys_global())
+ if new_key in all_global:
+  return {"status": "error", "message": "This External API Key is already registered in Manage API."}
+ prof_check = get_zernio_default_profile_id(api_key=new_key)
+ if not prof_check.get("profile_id"):
+  return {
+  "status": "error",
+  "message": f"Invalid External API Key: {prof_check.get('error')}"
+  }
+ now_label = datetime.now(pytz.timezone("Asia/Manila")).strftime("%b %d, %Y • %I:%M %p")
+ if reg_user:
+  store = load_registered_user_ext_keys_store(force_cloud=False)
+  new_entry = {
+  "id": _make_key_id(new_key),
+  "api_key": new_key,
+  "added_at": now_label,
+  "forced_in_use": True
+  }
+  with USER_EXT_KEYS_LOCK:
+   u_bucket = store.setdefault("by_user", {}).setdefault(reg_user, {"entries": [], "preferred_active_key": ""})
+   u_bucket.setdefault("entries", []).append(new_entry)
+   if not u_bucket.get("preferred_active_key"):
+    u_bucket["preferred_active_key"] = new_key
+  save_registered_user_ext_keys_store()
+  ZERNIO_ACCOUNTS_CACHE["last_fetched"] = 0.0
+  CONNECTED_ACCOUNTS_CACHE["last_fetched"] = 0.0
+  ZERNIO_POSTS_CACHE["last_fetched"] = 0.0
+  ZERNIO_COMMENTED_POSTS_CACHE["last_fetched"] = 0.0
+  ANALYTICS_CACHE["by_period"].clear()
+  updated_pool = evaluate_external_api_pool_status(force_refresh=True, scope=reg_user)
+  refresh_connected_accounts_cache(force=True)
+  added_info = next((x for x in updated_pool if x["id"] == new_entry["id"]), None)
+  assigned_status = added_info["status"] if added_info else "In use"
+  return {
+  "status": "success",
+  "isolated_user_scope": reg_user,
+  "message": "External API Key saved! Your Social Media accounts, Messages, and Comments are now active.",
+  "masked_key": _mask_api_key(new_key),
+  "assigned_status": assigned_status,
+  "total_keys": len(updated_pool),
+  "total_saved_keys": len(updated_pool),
+  "keys": [_serialize_pool_key_item(item) for item in updated_pool]
+  }
+ current_pool = evaluate_external_api_pool_status(force_refresh=True, scope="")
+ all_previous_full = all(item["is_full"] for item in current_pool) if current_pool else True
+ new_entry = {
+ "id": _make_key_id(new_key),
+ "api_key": new_key,
+ "added_at": now_label,
+ "forced_in_use": all_previous_full
+ }
+ EXTERNAL_KEYS_STATE["cloudinary_entries"].append(new_entry)
+ if all_previous_full:
+  EXTERNAL_KEYS_STATE["preferred_active_key"] = new_key
+ saved_ok = sync_external_keys_to_cloudinary()
+ if not saved_ok:
+  return {"status": "error", "message": "Failed to save External API Key to Cloudinary."}
+ ZERNIO_ACCOUNTS_CACHE["last_fetched"] = 0.0
+ CONNECTED_ACCOUNTS_CACHE["last_fetched"] = 0.0
+ ZERNIO_POSTS_CACHE["last_fetched"] = 0.0
+ ZERNIO_COMMENTED_POSTS_CACHE["last_fetched"] = 0.0
+ ANALYTICS_CACHE["by_period"].clear()
+ updated_pool = evaluate_external_api_pool_status(force_refresh=True)
+ refresh_connected_accounts_cache(force=True)
+ added_info = next((x for x in updated_pool if x["id"] == new_entry["id"]), None)
+ assigned_status = added_info["status"] if added_info else ("In use" if all_previous_full else "Buffer")
+ return {
+ "status": "success",
+ "message": f"External API Key saved to Cloudinary as '{assigned_status}'!",
+ "masked_key": _mask_api_key(new_key),
+ "assigned_status": assigned_status,
+ "total_keys": len(updated_pool),
+ "total_saved_keys": len(updated_pool),
+ "keys": [_serialize_pool_key_item(item) for item in updated_pool]
+ }
+@router.post("/api/external_api/keys/{key_id}/activate")
+def set_external_api_key_in_use(key_id: str, request: Request):
+ role_v, uid_v, is_admin = _resolve_caller_tier_from_request(request)
+ if not is_admin and role_v == "registered":
+  load_registered_user_ext_keys_store(force_cloud=False)
+  found = False
+  with USER_EXT_KEYS_LOCK:
+   u_bucket = (USER_EXT_KEYS_STORE.get("by_user") or {}).get(uid_v) or {}
+   for entry in (u_bucket.get("entries") or []):
+    if str(entry.get("id") or "") == key_id:
+     entry["forced_in_use"] = True
+     u_bucket["preferred_active_key"] = entry["api_key"]
+     found = True
+     break
+  if not found:
+   return JSONResponse({"status": "error", "message": "API Key not found in your workspace."}, status_code=403)
+  save_registered_user_ext_keys_store()
+  return get_external_api_keys_history(request=request, refresh=True)
+ if not EXTERNAL_KEYS_STATE["loaded_from_cloudinary"]:
+  load_external_keys_from_cloudinary()
+ if key_id == "env_default" and ENV_EXTERNAL_API_KEY:
+  EXTERNAL_KEYS_STATE["preferred_active_key"] = ENV_EXTERNAL_API_KEY
+  sync_external_keys_to_cloudinary()
+  return get_external_api_keys_history(request=request, refresh=True)
+ found = False
+ for entry in EXTERNAL_KEYS_STATE.get("cloudinary_entries", []):
+  if entry.get("id") == key_id:
+   entry["forced_in_use"] = True
+   EXTERNAL_KEYS_STATE["preferred_active_key"] = entry["api_key"]
+   found = True
+   break
+ if found:
+  sync_external_keys_to_cloudinary()
+  return get_external_api_keys_history(request=request, refresh=True)
+ # Master Admin can also activate any registered user's Zernio API key
+ if is_admin:
+  load_registered_user_ext_keys_store(force_cloud=False)
+  found_user_key = False
+  with USER_EXT_KEYS_LOCK:
+   for uname, u_bucket in (USER_EXT_KEYS_STORE.get("by_user") or {}).items():
+    if not isinstance(u_bucket, dict):
+     continue
+    for entry in (u_bucket.get("entries") or []):
+     if str(entry.get("id") or "") == key_id:
+      entry["forced_in_use"] = True
+      u_bucket["preferred_active_key"] = entry["api_key"]
+      found_user_key = True
+      break
+    if found_user_key:
+     break
+  if found_user_key:
+   save_registered_user_ext_keys_store()
+   return get_external_api_keys_history(request=request, refresh=True)
+ return JSONResponse({"status": "error", "message": "API Key not found."}, status_code=404)
+@router.delete("/api/external_api/keys/{key_id}")
+def delete_external_api_key_from_cloudinary(key_id: str, request: Request):
+ role_v, uid_v, is_admin = _resolve_caller_tier_from_request(request)
+ if not is_admin and role_v == "registered":
+  load_registered_user_ext_keys_store(force_cloud=False)
+  deleted_api_key = ""
+  with USER_EXT_KEYS_LOCK:
+   u_bucket = (USER_EXT_KEYS_STORE.get("by_user") or {}).get(uid_v) or {}
+   before = list(u_bucket.get("entries") or [])
+   target = next((e for e in before if str(e.get("id") or "") == key_id), None)
+   if target:
+    deleted_api_key = str(target.get("api_key") or "").strip()
+    u_bucket["entries"] = [e for e in before if str(e.get("id") or "") != key_id]
+    if u_bucket.get("preferred_active_key") == deleted_api_key:
+     u_bucket["preferred_active_key"] = ""
+  if not deleted_api_key:
+   return JSONResponse({"status": "error", "message": "Access denied or API key not found in your workspace."}, status_code=403)
+  save_registered_user_ext_keys_store()
+  removed_count = _cascade_cleanup_for_deleted_zernio_key(deleted_api_key)
+  res_obj = get_external_api_keys_history(request=request, refresh=True)
+  res_obj["removed_accounts_count"] = removed_count
+  return res_obj
+ if key_id == "env_default":
+  return {
+  "status": "error",
+  "message": "The default .env API key is protected and cannot be deleted."
+  }
+ if not EXTERNAL_KEYS_STATE["loaded_from_cloudinary"]:
+  load_external_keys_from_cloudinary()
+ before_list = EXTERNAL_KEYS_STATE.get("cloudinary_entries") or []
+ target_entry = next((e for e in before_list if e.get("id") == key_id), None)
+ if target_entry:
+  deleted_api_key = (target_entry.get("api_key") or "").strip()
+  EXTERNAL_KEYS_STATE["cloudinary_entries"] = [e for e in before_list if e.get("id") != key_id]
+  if EXTERNAL_KEYS_STATE.get("preferred_active_key") == deleted_api_key:
+   EXTERNAL_KEYS_STATE["preferred_active_key"] = ""
+  sync_external_keys_to_cloudinary()
+  removed_accounts_count = _cascade_cleanup_for_deleted_zernio_key(deleted_api_key)
+  history_res = get_external_api_keys_history(request=request, refresh=True)
+  history_res["removed_accounts_count"] = removed_accounts_count
+  return history_res
+ # Master Admin can also delete ANY registered user's Zernio key with full cascade cleanup
+ if is_admin:
+  load_registered_user_ext_keys_store(force_cloud=False)
+  deleted_user_key = ""
+  with USER_EXT_KEYS_LOCK:
+   for uname, u_bucket in (USER_EXT_KEYS_STORE.get("by_user") or {}).items():
+    if not isinstance(u_bucket, dict):
+     continue
+    u_before = list(u_bucket.get("entries") or [])
+    u_target = next((e for e in u_before if str(e.get("id") or "") == key_id), None)
+    if u_target:
+     deleted_user_key = str(u_target.get("api_key") or "").strip()
+     u_bucket["entries"] = [e for e in u_before if str(e.get("id") or "") != key_id]
+     if u_bucket.get("preferred_active_key") == deleted_user_key:
+      u_bucket["preferred_active_key"] = ""
+     break
+  if deleted_user_key:
+   save_registered_user_ext_keys_store()
+   removed_accounts_count = _cascade_cleanup_for_deleted_zernio_key(deleted_user_key)
+   history_res = get_external_api_keys_history(request=request, refresh=True)
+   history_res["removed_accounts_count"] = removed_accounts_count
+   return history_res
+ return JSONResponse({"status": "error", "message": "API key not found in Cloudinary."}, status_code=404)
 @router.get("/api/social/accounts")
 def get_social_accounts():
  connected = refresh_connected_accounts_cache(force=True)
@@ -475,59 +433,28 @@ def get_social_accounts():
   uname = item.get("username") or ""
   avatar = item.get("avatar_url") or ""
   db_id = item.get("id") or f"{plat}_{acc_id}"
+  owner_u = str(item.get("owner_username") or item.get("owner_scope") or "").strip()
+  base_obj = {
+  "id": acc_id,
+  "name": acc_name or uname,
+  "avatar": avatar,
+  "connected_by": f"External API ({owner_u})" if owner_u else "External API",
+  "owner_scope": owner_u,
+  "owner_username": owner_u,
+  "db_id": db_id
+  }
   if plat == "facebook":
-   fb_pages.append({
-   "id": acc_id,
-   "name": acc_name,
-   "avatar": avatar,
-   "connected_by": "External API",
-   "db_id": db_id
-   })
+   fb_pages.append({**base_obj, "name": acc_name})
   elif plat == "instagram":
-   ig_accounts.append({
-   "id": acc_id,
-   "name": acc_name,
-   "username": uname or acc_name,
-   "avatar": avatar,
-   "connected_by": "External API",
-   "db_id": db_id
-   })
+   ig_accounts.append({**base_obj, "name": acc_name, "username": uname or acc_name})
   elif plat == "tiktok":
-   tiktok_accounts.append({
-   "id": acc_id,
-   "name": acc_name or uname,
-   "username": uname or acc_name,
-   "avatar": avatar,
-   "connected_by": "External API",
-   "db_id": db_id
-   })
+   tiktok_accounts.append({**base_obj, "username": uname or acc_name})
   elif plat == "youtube":
-   youtube_accounts.append({
-   "id": acc_id,
-   "name": acc_name or uname,
-   "username": uname or acc_name,
-   "avatar": avatar,
-   "connected_by": "External API",
-   "db_id": db_id
-   })
+   youtube_accounts.append({**base_obj, "username": uname or acc_name})
   elif plat == "whatsapp":
-   whatsapp_accounts.append({
-   "id": acc_id,
-   "name": acc_name or uname,
-   "username": uname or acc_name,
-   "avatar": avatar,
-   "connected_by": "External API",
-   "db_id": db_id
-   })
+   whatsapp_accounts.append({**base_obj, "username": uname or acc_name})
   elif plat == "telegram":
-   telegram_accounts.append({
-   "id": acc_id,
-   "name": acc_name or uname,
-   "username": uname or acc_name,
-   "avatar": avatar,
-   "connected_by": "External API",
-   "db_id": db_id
-   })
+   telegram_accounts.append({**base_obj, "username": uname or acc_name})
  return {
  "facebook": fb_pages,
  "instagram": ig_accounts,
@@ -561,6 +488,7 @@ def list_connected_accounts():
  safe_items = []
  for r in items:
   plat = str(r.get("platform") or "").strip().lower()
+  owner_u = str(r.get("owner_username") or r.get("owner_scope") or "").strip()
   safe_items.append({
   "id": r.get("id"),
   "platform": plat,
@@ -568,14 +496,18 @@ def list_connected_accounts():
   "account_name": r.get("account_name"),
   "username": r.get("username") or "",
   "avatar_url": r.get("avatar_url") or "",
-  "connected_by": "TextBee.dev API" if plat == "sms" else (r.get("connected_by") or "External API"),
+  "connected_by": "TextBee.dev API" if plat == "sms" else (f"External API ({owner_u})" if owner_u else (r.get("connected_by") or "External API")),
+  "owner_scope": owner_u,
+  "owner_username": owner_u,
   "has_token": True
   })
  return {"status": "success", "accounts": safe_items}
 @router.post("/api/connected_accounts/save")
-def save_connected_accounts(payload: SaveConnectedAccountsPayload):
+def save_connected_accounts(payload: SaveConnectedAccountsPayload, request: Request):
  if not payload.accounts:
   return {"status": "error", "message": "No accounts selected."}
+ cur_scope = get_current_zernio_scope()
+ valid_caller_keys = set(get_all_zernio_keys())
  try:
   with db_engine.begin() as conn:
    for acc in payload.accounts:
@@ -585,8 +517,15 @@ def save_connected_accounts(payload: SaveConnectedAccountsPayload):
      continue
     row_id = f"{plat}_{aid}"
     tok_val = (acc.access_token or "").strip()
-    if not tok_val.startswith("EXTERNAL_API_MANAGED:"):
+    bound_k = ""
+    for pref in ("EXTERNAL_API_MANAGED:", "ZERNIO_MANAGED:"):
+     if tok_val.startswith(pref):
+      bound_k = tok_val.split(pref, 1)[1].strip()
+      break
+    if not bound_k or bound_k not in valid_caller_keys:
      owner_k = get_zernio_key_for_account(aid, account_name=acc.account_name, platform=plat)
+     if cur_scope not in ("", ZERNIO_SCOPE_ADMIN_ALL) and owner_k not in valid_caller_keys:
+      return JSONResponse({"status": "error", "message": "Access denied: this social account does not belong to your Zernio API key."}, status_code=403)
      tok_val = f"EXTERNAL_API_MANAGED:{owner_k}" if owner_k else "EXTERNAL_API_MANAGED"
     conn.execute(
     text("""
@@ -611,19 +550,31 @@ def save_connected_accounts(payload: SaveConnectedAccountsPayload):
     "cby": "External API"
     }
     )
+  CONNECTED_ACCOUNTS_CACHE["last_fetched"] = 0.0
   refresh_connected_accounts_cache(force=True)
   ANALYTICS_CACHE["by_period"].clear()
   return {"status": "success", "saved_count": len(payload.accounts)}
  except Exception as e:
   return {"status": "error", "message": str(e)}
 @router.delete("/api/connected_accounts/{item_id}")
-def delete_connected_account(item_id: str, disconnect_remote: bool = False):
+def delete_connected_account(item_id: str, request: Request, disconnect_remote: bool = False):
+ cur_scope = get_current_zernio_scope()
  try:
   with db_engine.begin() as conn:
    row = conn.execute(
-   text("SELECT id, platform, account_id FROM glennbot_connected_accounts WHERE id = :id"),
+   text("SELECT id, platform, account_id, access_token FROM glennbot_connected_accounts WHERE id = :id"),
    {"id": item_id}
    ).mappings().first()
+   if row and cur_scope != ZERNIO_SCOPE_ADMIN_ALL:
+    raw_t = str(row.get("access_token") or "").strip()
+    bk = ""
+    for pref in ("EXTERNAL_API_MANAGED:", "ZERNIO_MANAGED:"):
+     if raw_t.startswith(pref):
+      bk = raw_t.split(pref, 1)[1].strip()
+      break
+    row_owner = get_owner_scope_for_zernio_key(bk) if bk else ""
+    if row_owner != cur_scope:
+     return JSONResponse({"status": "error", "message": "Access denied: this social account belongs to another workspace."}, status_code=403)
    conn.execute(
    text("DELETE FROM glennbot_connected_accounts WHERE id = :id"),
    {"id": item_id}
@@ -639,6 +590,7 @@ def delete_connected_account(item_id: str, disconnect_remote: bool = False):
      )
     except Exception:
      pass
+  CONNECTED_ACCOUNTS_CACHE["last_fetched"] = 0.0
   refresh_connected_accounts_cache(force=True)
   ANALYTICS_CACHE["by_period"].clear()
   return {"status": "success"}
@@ -649,7 +601,10 @@ def start_verified_oauth_popup(platform: str, request: Request):
  plat = platform.strip().lower()
  if plat not in ("facebook", "instagram", "tiktok", "youtube", "whatsapp", "telegram"):
   return {"status": "error", "message": f"Unsupported platform: {plat}"}
- pool = evaluate_external_api_pool_status(force_refresh=True)
+ reg_user = _resolve_registered_user_scope_from_request(request)
+ # Master Admin creates new OAuth connections on its own base pool (""); Registered Users use ONLY their own pool (reg_user)
+ target_pool_scope = reg_user if reg_user else ""
+ pool = evaluate_external_api_pool_status(force_refresh=True, scope=target_pool_scope)
  if not pool:
   return {
   "status": "error",
@@ -684,18 +639,30 @@ def start_verified_oauth_popup(platform: str, request: Request):
    verif_code = str(conn_res.get("code") or data_sub.get("code") or "").strip()
    bot_uname = str(conn_res.get("botUsername") or data_sub.get("botUsername") or "").strip().lstrip("@")
    instructions = conn_res.get("instructions") or data_sub.get("instructions") or []
+   def _promote_selected_key():
+    if reg_user:
+     with USER_EXT_KEYS_LOCK:
+      ub = (USER_EXT_KEYS_STORE.get("by_user") or {}).get(reg_user)
+      if isinstance(ub, dict):
+       ub["preferred_active_key"] = cand_key
+       for ent in (ub.get("entries") or []):
+        if ent.get("api_key") == cand_key:
+         ent["forced_in_use"] = True
+     save_registered_user_ext_keys_store()
+    else:
+     promoted = False
+     for entry in EXTERNAL_KEYS_STATE.get("cloudinary_entries", []):
+      if entry.get("api_key") == cand_key and not entry.get("forced_in_use"):
+       entry["forced_in_use"] = True
+       promoted = True
+     EXTERNAL_KEYS_STATE["preferred_active_key"] = cand_key
+     if promoted:
+      sync_external_keys_to_cloudinary()
    # Telegram in Zernio uses a Bot Verification Code flow (@LateScheduleBot + ZRN-XXXXXX code)
    if not auth_url and (verif_code or bot_uname):
     bot_uname = bot_uname or "LateScheduleBot"
     bot_url = f"https://t.me/{bot_uname}"
-    promoted = False
-    for entry in EXTERNAL_KEYS_STATE.get("cloudinary_entries", []):
-     if entry.get("api_key") == cand_key and not entry.get("forced_in_use"):
-      entry["forced_in_use"] = True
-      promoted = True
-    EXTERNAL_KEYS_STATE["preferred_active_key"] = cand_key
-    if promoted:
-     sync_external_keys_to_cloudinary()
+    _promote_selected_key()
     return {
     "status": "success",
     "connection_type": "telegram_bot_code",
@@ -713,14 +680,7 @@ def start_verified_oauth_popup(platform: str, request: Request):
    if not auth_url:
     last_error = conn_res.get("message") or conn_res.get("error") or str(conn_res)
     continue
-   promoted = False
-   for entry in EXTERNAL_KEYS_STATE.get("cloudinary_entries", []):
-    if entry.get("api_key") == cand_key and not entry.get("forced_in_use"):
-     entry["forced_in_use"] = True
-     promoted = True
-   EXTERNAL_KEYS_STATE["preferred_active_key"] = cand_key
-   if promoted:
-    sync_external_keys_to_cloudinary()
+   _promote_selected_key()
    return {
    "status": "success",
    "connection_type": "oauth_popup",
@@ -796,7 +756,7 @@ def discover_meta_accounts(payload: MetaDiscoverPayload):
  "instagram_accounts": ig_accounts
  }
 @router.post("/api/oauth/tiktok/start")
-def start_tiktok_oauth(provider: str = "external_api", request: Request = None):
+def start_tiktok_oauth(request: Request, provider: str = "external_api"):
  res = start_verified_oauth_popup("tiktok", request)
  if res.get("status") == "success":
   return {
@@ -817,10 +777,13 @@ def is_post_account_connected(r_dict: Dict[str, Any], connected_items: Optional[
  page_id = str(r_dict.get("page_id") or r_dict.get("account_id") or "").strip()
  raw_acc_name = str(r_dict.get("account_name") or "").strip()
  acc_name = raw_acc_name.lstrip("@").lower()
- # Also include any cross-mapped Zernio _id <-> platformAccountId from ZERNIO_ACCOUNTS_CACHE
+ # Also include any cross-mapped Zernio _id <-> platformAccountId from ZERNIO_ACCOUNTS_CACHE within caller's allowed keys
  equiv_ids = {page_id} if page_id else set()
  for za in (ZERNIO_ACCOUNTS_CACHE.get("accounts") or []):
   if not isinstance(za, dict):
+   continue
+  za_k = str(za.get("_zernio_api_key") or "").strip()
+  if za_k and za_k not in active_valid_keys:
    continue
   za_id = str(za.get("_id") or za.get("id") or "").strip()
   za_plat_id = str(za.get("platformAccountId") or za.get("platformId") or za.get("pageId") or "").strip()
@@ -890,7 +853,7 @@ def discover_tiktok_accounts(refresh: bool = True):
  except Exception as e:
   return {"status": "error", "tiktok_accounts": [], "message": str(e)}
 @router.post("/api/oauth/youtube/start")
-def start_youtube_oauth(provider: str = "external_api", request: Request = None):
+def start_youtube_oauth(request: Request, provider: str = "external_api"):
  res = start_verified_oauth_popup("youtube", request)
  if res.get("status") == "success":
   return {
@@ -936,7 +899,7 @@ def discover_youtube_accounts(refresh: bool = True):
  except Exception as e:
   return {"status": "error", "youtube_accounts": [], "message": str(e)}
 @router.post("/api/oauth/whatsapp/start")
-def start_whatsapp_oauth(provider: str = "external_api", request: Request = None):
+def start_whatsapp_oauth(request: Request, provider: str = "external_api"):
  res = start_verified_oauth_popup("whatsapp", request)
  if res.get("status") == "success":
   return {
@@ -976,7 +939,7 @@ def discover_whatsapp_accounts(refresh: bool = True):
  except Exception as e:
   return {"status": "error", "whatsapp_accounts": [], "message": str(e)}
 @router.post("/api/oauth/telegram/start")
-def start_telegram_oauth(provider: str = "external_api", request: Request = None):
+def start_telegram_oauth(request: Request, provider: str = "external_api"):
  res = start_verified_oauth_popup("telegram", request)
  if res.get("status") == "success":
   return {

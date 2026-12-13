@@ -40,8 +40,14 @@ extract_gdrive_file_id_from_url,
 from services.cloudinary_service import (
 _mask_api_key,
 EXTERNAL_KEYS_STATE,
+ZERNIO_SCOPE_ADMIN_ALL,
+ZERNIO_SCOPE_UNAUTH,
+get_current_zernio_scope,
 get_all_external_key_records,
 get_all_zernio_keys,
+get_all_zernio_keys_global,
+get_owner_scope_for_zernio_key,
+get_preferred_active_zernio_key_for_scope,
 fetch_tikwm_video_metadata,
 )
 # --- IN-MEMORY CACHING ---
@@ -105,21 +111,20 @@ def get_zernio_headers(api_key: Optional[str] = None) -> Dict[str, str]:
  "Authorization": f"Bearer {key_to_use}",
  "Content-Type": "application/json"
  }
-def fetch_zernio_connected_accounts(platform: Optional[str] = None, force: bool = False) -> List[Dict[str, Any]]:
- all_keys = get_all_zernio_keys()
- if not all_keys:
-  ZERNIO_ACCOUNTS_CACHE["accounts"] = []
-  ZERNIO_ACCOUNTS_CACHE["accounts_by_key"] = {}
-  ZERNIO_ACCOUNTS_CACHE["had_fetch_error"] = False
+def fetch_zernio_connected_accounts(platform: Optional[str] = None, force: bool = False, scope: Optional[str] = None) -> List[Dict[str, Any]]:
+ scoped_keys = get_all_zernio_keys(scope=scope)
+ if not scoped_keys:
   return []
+ scoped_key_set = set(scoped_keys)
+ all_global_keys = get_all_zernio_keys_global()
  now_ts = time.time()
- if not force and ZERNIO_ACCOUNTS_CACHE["accounts"] and (now_ts - ZERNIO_ACCOUNTS_CACHE["last_fetched"] < 45):
-  all_accs = ZERNIO_ACCOUNTS_CACHE["accounts"]
- else:
-  merged_accs = []
-  prev_by_key: Dict[str, List[Dict[str, Any]]] = ZERNIO_ACCOUNTS_CACHE.get("accounts_by_key") or {}
-  by_key: Dict[str, List[Dict[str, Any]]] = {}
-  seen_acc_keys = set()
+ existing_by_key: Dict[str, List[Dict[str, Any]]] = ZERNIO_ACCOUNTS_CACHE.get("accounts_by_key") or {}
+ missing_scoped_keys = [k for k in scoped_keys if k not in existing_by_key]
+ cache_fresh = bool(not force and ZERNIO_ACCOUNTS_CACHE["last_fetched"] > 0 and (now_ts - ZERNIO_ACCOUNTS_CACHE["last_fetched"] < 45) and not missing_scoped_keys)
+ if not cache_fresh:
+  keys_to_fetch = list(dict.fromkeys(all_global_keys + scoped_keys)) if (force or not ZERNIO_ACCOUNTS_CACHE["last_fetched"] or (now_ts - ZERNIO_ACCOUNTS_CACHE["last_fetched"] >= 45)) else missing_scoped_keys
+  prev_by_key: Dict[str, List[Dict[str, Any]]] = dict(existing_by_key)
+  by_key: Dict[str, List[Dict[str, Any]]] = dict(existing_by_key) if keys_to_fetch == missing_scoped_keys else {}
   any_error = False
   def _fetch_accs_for_key(k: str):
    try:
@@ -128,12 +133,13 @@ def fetch_zernio_connected_accounts(platform: Optional[str] = None, force: bool 
    except Exception as e:
     print(f"[⚠️ EXTERNAL API ACCOUNTS TIMEOUT/RETRY ({_mask_api_key(k)})]: Using cached accounts ({e})")
     return k, prev_by_key.get(k, []), True
-  with ThreadPoolExecutor(max_workers=max(1, len(all_keys))) as ex:
-   futures = [ex.submit(_fetch_accs_for_key, k) for k in all_keys]
+  with ThreadPoolExecutor(max_workers=max(1, len(keys_to_fetch))) as ex:
+   futures = [ex.submit(_fetch_accs_for_key, k) for k in keys_to_fetch]
    for fut in as_completed(futures):
     k, k_accs, had_err = fut.result()
     if had_err:
      any_error = True
+    k_owner = get_owner_scope_for_zernio_key(k)
     by_key[k] = []
     for a in k_accs:
      if not isinstance(a, dict) or a.get("enabled", True) is False:
@@ -142,29 +148,47 @@ def fetch_zernio_connected_accounts(platform: Optional[str] = None, force: bool 
      plat_aid = str(a.get("platformAccountId") or a.get("platformId") or a.get("pageId") or "")
      a_copy = dict(a)
      a_copy["_zernio_api_key"] = k
+     a_copy["_owner_scope"] = k_owner
      by_key[k].append(a_copy)
      if aid:
       CONNECTED_ACCOUNTS_CACHE["zernio_key_by_account"][aid] = k
      if plat_aid:
       CONNECTED_ACCOUNTS_CACHE["zernio_key_by_account"][plat_aid] = k
-     dedup_pair = f"{aid}_{k}"
-     if aid and dedup_pair not in seen_acc_keys:
-      seen_acc_keys.add(dedup_pair)
-      merged_accs.append(a_copy)
-  ZERNIO_ACCOUNTS_CACHE["accounts"] = merged_accs
+  merged_global: List[Dict[str, Any]] = []
+  seen_global_pairs = set()
+  for gk in all_global_keys:
+   for a_item in (by_key.get(gk) or []):
+    aid = str(a_item.get("_id") or a_item.get("id") or "")
+    dedup_pair = f"{aid}_{gk}"
+    if aid and dedup_pair not in seen_global_pairs:
+     seen_global_pairs.add(dedup_pair)
+     merged_global.append(a_item)
+  ZERNIO_ACCOUNTS_CACHE["accounts"] = merged_global
   ZERNIO_ACCOUNTS_CACHE["accounts_by_key"] = by_key
   ZERNIO_ACCOUNTS_CACHE["had_fetch_error"] = any_error
-  ZERNIO_ACCOUNTS_CACHE["last_fetched"] = now_ts
-  all_accs = merged_accs
+  if keys_to_fetch != missing_scoped_keys or ZERNIO_ACCOUNTS_CACHE["last_fetched"] == 0.0:
+   ZERNIO_ACCOUNTS_CACHE["last_fetched"] = now_ts
+ by_key_now = ZERNIO_ACCOUNTS_CACHE.get("accounts_by_key") or {}
+ scoped_accs: List[Dict[str, Any]] = []
+ seen_scoped_pairs = set()
+ for sk in scoped_keys:
+  for a_item in (by_key_now.get(sk) or []):
+   if not isinstance(a_item, dict) or a_item.get("enabled", True) is False:
+    continue
+   aid = str(a_item.get("_id") or a_item.get("id") or "")
+   dedup_pair = f"{aid}_{sk}"
+   if aid and dedup_pair not in seen_scoped_pairs:
+    seen_scoped_pairs.add(dedup_pair)
+    scoped_accs.append(a_item)
  if platform:
   plat_lower = platform.strip().lower()
-  return [a for a in all_accs if (a.get("platform") or "").strip().lower() == plat_lower and a.get("enabled", True) is not False]
- return [a for a in all_accs if a.get("enabled", True) is not False]
-def evaluate_external_api_pool_status(force_refresh: bool = False) -> List[Dict[str, Any]]:
- fetch_zernio_connected_accounts(force=force_refresh)
+  return [a for a in scoped_accs if (a.get("platform") or "").strip().lower() == plat_lower and a.get("enabled", True) is not False]
+ return [a for a in scoped_accs if a.get("enabled", True) is not False]
+def evaluate_external_api_pool_status(force_refresh: bool = False, scope: Optional[str] = None) -> List[Dict[str, Any]]:
+ fetch_zernio_connected_accounts(force=force_refresh, scope=scope)
  by_key = ZERNIO_ACCOUNTS_CACHE.get("accounts_by_key") or {}
- records = get_all_external_key_records()
- preferred = (EXTERNAL_KEYS_STATE.get("preferred_active_key") or "").strip()
+ records = get_all_external_key_records(scope=scope)
+ preferred = get_preferred_active_zernio_key_for_scope(scope=scope)
  evaluated = []
  active_slot_assigned = False
  for idx, rec in enumerate(records):
@@ -199,18 +223,25 @@ def evaluate_external_api_pool_status(force_refresh: bool = False) -> List[Dict[
   "is_current_slot": is_current_slot,
   "status": status_tag,
   "account_names": acc_names,
-  "order_index": idx + 1
+  "order_index": idx + 1,
+  "owner_scope": str(rec.get("owner_scope") or ""),
+  "owner_username": str(rec.get("owner_username") or ""),
+  "is_user_key": bool(rec.get("is_user_key", False))
   })
  return evaluated
-def get_active_zernio_key() -> str:
- records = get_all_external_key_records()
+def get_active_zernio_key(scope: Optional[str] = None, for_creation: bool = False) -> str:
+ eff_scope = get_current_zernio_scope() if scope is None else str(scope or "").strip().lower()
+ if for_creation and eff_scope == ZERNIO_SCOPE_ADMIN_ALL:
+  eff_scope = ""
+ records = get_all_external_key_records(scope=eff_scope)
  if not records:
   return ""
  by_key = ZERNIO_ACCOUNTS_CACHE.get("accounts_by_key") or {}
- preferred = (EXTERNAL_KEYS_STATE.get("preferred_active_key") or "").strip()
- if preferred:
+ preferred = get_preferred_active_zernio_key_for_scope(scope=eff_scope)
+ valid_keys = {r["api_key"] for r in records if r.get("api_key")}
+ if preferred and preferred in valid_keys:
   pref_accs = by_key.get(preferred)
-  if pref_accs is not None and len(pref_accs) < MAX_ACCOUNTS_PER_EXTERNAL_API:
+  if pref_accs is None or len(pref_accs) < MAX_ACCOUNTS_PER_EXTERNAL_API:
    return preferred
  for r in records:
   k = r["api_key"]
@@ -451,13 +482,47 @@ preferred_key: str = ""
     if cid:
      _add_pair(ck, cid)
  return matched_pairs
-def refresh_connected_accounts_cache(force: bool = False) -> List[Dict[str, Any]]:
+def _filter_connected_accounts_for_scope(items: List[Dict[str, Any]], eff_scope: str) -> List[Dict[str, Any]]:
+ if eff_scope == ZERNIO_SCOPE_UNAUTH:
+  return []
+ if eff_scope == ZERNIO_SCOPE_ADMIN_ALL:
+  return list(items)
+ filtered = []
+ for it in items:
+  if not isinstance(it, dict):
+   continue
+  it_plat = str(it.get("platform") or "").strip().lower()
+  it_aid = str(it.get("account_id") or "").strip()
+  it_tok = str(it.get("access_token") or "").strip()
+  is_tb = (it_plat == "sms" or it_aid == TEXTBEE_ACCOUNT_ID or it_tok.startswith("TEXTBEE_API_MANAGED"))
+  it_owner = str(it.get("owner_scope") or "").strip().lower()
+  if not it_owner and not is_tb:
+   bound_k = ""
+   for prefix in ("EXTERNAL_API_MANAGED:", "ZERNIO_MANAGED:"):
+    if it_tok.startswith(prefix):
+     bound_k = it_tok.split(prefix, 1)[1].strip()
+     break
+   if not bound_k and it_aid:
+    bound_k = str(CONNECTED_ACCOUNTS_CACHE.get("zernio_key_by_account", {}).get(it_aid) or "").strip()
+   if bound_k:
+    it_owner = get_owner_scope_for_zernio_key(bound_k)
+  if eff_scope == "":
+   if is_tb or it_owner == "":
+    filtered.append(it)
+  else:
+   if not is_tb and it_owner == eff_scope:
+    filtered.append(it)
+ return filtered
+def refresh_connected_accounts_cache(force: bool = False, scope: Optional[str] = None) -> List[Dict[str, Any]]:
+ eff_scope = get_current_zernio_scope() if scope is None else scope
+ if eff_scope == ZERNIO_SCOPE_UNAUTH:
+  return []
  now_ts = time.time()
- if not force and (now_ts - CONNECTED_ACCOUNTS_CACHE["last_fetched"] < 15):
-  return CONNECTED_ACCOUNTS_CACHE["items"]
+ if not force and CONNECTED_ACCOUNTS_CACHE["last_fetched"] > 0 and (now_ts - CONNECTED_ACCOUNTS_CACHE["last_fetched"] < 15):
+  return _filter_connected_accounts_for_scope(CONNECTED_ACCOUNTS_CACHE["items"], eff_scope)
  try:
-  active_valid_keys = set(get_all_zernio_keys())
-  live_zernio_accs = fetch_zernio_connected_accounts(force=force)
+  all_global_keys = set(get_all_zernio_keys_global())
+  live_zernio_accs = fetch_zernio_connected_accounts(force=force, scope=ZERNIO_SCOPE_ADMIN_ALL)
   had_fetch_error = ZERNIO_ACCOUNTS_CACHE.get("had_fetch_error", False)
   valid_live_acc_ids = set()
   live_key_map = {}
@@ -498,28 +563,33 @@ def refresh_connected_accounts_cache(force: bool = False) -> List[Dict[str, Any]
      )
      if is_textbee_sms_row:
       if TEXTBEE_API_KEY:
+       d["owner_scope"] = ""
+       d["owner_username"] = ""
        items.append(d)
        raw_toks[acc_id] = raw_tok
       elif row_id:
        stale_row_ids.append(row_id)
       continue
      is_old_meta_row = not (raw_tok.startswith("EXTERNAL_API_MANAGED") or raw_tok.startswith("ZERNIO_MANAGED"))
-     is_deleted_key = bool(active_valid_keys and bound_key and bound_key not in active_valid_keys)
+     is_deleted_key = bool(all_global_keys and bound_key and bound_key not in all_global_keys)
      is_not_in_live_pool = bool(not had_fetch_error and valid_live_acc_ids and acc_id not in valid_live_acc_ids)
-     if active_valid_keys and (is_old_meta_row or is_deleted_key or is_not_in_live_pool):
+     if all_global_keys and (is_old_meta_row or is_deleted_key or is_not_in_live_pool):
       if row_id:
        stale_row_ids.append(row_id)
       continue
+     resolved_k = bound_key or live_key_map.get(acc_id, "")
+     row_owner_scope = get_owner_scope_for_zernio_key(resolved_k) if resolved_k else ""
+     d["owner_scope"] = row_owner_scope
+     d["owner_username"] = row_owner_scope
      items.append(d)
      if acc_id:
       raw_toks[acc_id] = raw_tok
-      resolved_k = bound_key or live_key_map.get(acc_id, "")
       if resolved_k:
        CONNECTED_ACCOUNTS_CACHE["zernio_key_by_account"][acc_id] = resolved_k
   except Exception as db_read_err:
    print(f"[⚠️ CONNECTED ACCOUNTS DB READ WARNING]: {db_read_err}")
   # Auto-enroll all live social accounts (Facebook, Instagram, TikTok, YouTube, WhatsApp, Telegram)
-  # linked on active External API keys so they immediately appear in Create Post, Messages, and Contacts
+  # linked on active External API keys (both base and registered user keys)
   existing_acc_ids = {str(it.get("account_id") or "").strip() for it in items}
   new_auto_enrolled = []
   for za in live_zernio_accs:
@@ -534,7 +604,8 @@ def refresh_connected_accounts_cache(force: bool = False) -> List[Dict[str, Any]
    z_uname = (za.get("username") or za.get("phoneNumber") or za.get("phone") or za.get("displayName") or z_plat).strip().lstrip("@")
    z_dname = (za.get("displayName") or za.get("name") or z_uname or z_aid).strip()
    z_avatar = (za.get("avatarUrl") or za.get("profilePictureUrl") or "").strip()
-   z_key = (za.get("_zernio_api_key") or get_active_zernio_key()).strip()
+   z_key = (za.get("_zernio_api_key") or get_active_zernio_key(scope="", for_creation=True)).strip()
+   z_owner_scope = str(za.get("_owner_scope") or get_owner_scope_for_zernio_key(z_key) or "").strip().lower()
    tok_val = f"EXTERNAL_API_MANAGED:{z_key}" if z_key else "EXTERNAL_API_MANAGED"
    row_id = f"{z_plat}_{z_aid}"
    new_row = {
@@ -545,7 +616,9 @@ def refresh_connected_accounts_cache(force: bool = False) -> List[Dict[str, Any]
    "username": z_uname,
    "avatar_url": z_avatar,
    "access_token": tok_val,
-   "connected_by": "External API"
+   "connected_by": f"External API ({z_owner_scope})" if z_owner_scope else "External API",
+   "owner_scope": z_owner_scope,
+   "owner_username": z_owner_scope,
    }
    new_auto_enrolled.append(new_row)
    existing_acc_ids.add(z_aid)
@@ -553,7 +626,7 @@ def refresh_connected_accounts_cache(force: bool = False) -> List[Dict[str, Any]
    raw_toks[z_aid] = tok_val
    if z_key:
     CONNECTED_ACCOUNTS_CACHE["zernio_key_by_account"][z_aid] = z_key
-  # Auto-enroll TextBee.dev SMS Gateway (SIM 2) when TEXTBEE_API_KEY is configured
+  # Auto-enroll TextBee.dev SMS Gateway (SIM 2) when TEXTBEE_API_KEY is configured (Base + Admin only)
   if TEXTBEE_API_KEY and TEXTBEE_ACCOUNT_ID not in existing_acc_ids:
    tb_sim = str(TEXTBEE_SIM_SUBSCRIPTION_ID or "2").strip()
    tb_tok = f"TEXTBEE_API_MANAGED:{TEXTBEE_API_KEY}"
@@ -565,7 +638,9 @@ def refresh_connected_accounts_cache(force: bool = False) -> List[Dict[str, Any]
    "username": f"SIM {tb_sim} • TextBee.dev",
    "avatar_url": "",
    "access_token": tb_tok,
-   "connected_by": "TextBee.dev API"
+   "connected_by": "TextBee.dev API",
+   "owner_scope": "",
+   "owner_username": "",
    }
    new_auto_enrolled.append(tb_row)
    existing_acc_ids.add(TEXTBEE_ACCOUNT_ID)
@@ -612,82 +687,93 @@ def refresh_connected_accounts_cache(force: bool = False) -> List[Dict[str, Any]
   CONNECTED_ACCOUNTS_CACHE["items"] = items
   CONNECTED_ACCOUNTS_CACHE["raw_tokens"] = raw_toks
   CONNECTED_ACCOUNTS_CACHE["last_fetched"] = now_ts
-  return items
+  return _filter_connected_accounts_for_scope(items, eff_scope)
  except Exception as e:
   print(f"[⚠️ CONNECTED ACCOUNTS CACHE ERROR]: {e}")
-  return CONNECTED_ACCOUNTS_CACHE["items"]
-def get_zernio_posts_map(force: bool = False) -> Dict[str, Dict[str, Any]]:
- now_ts = time.time()
- if not force and ZERNIO_POSTS_CACHE["posts_map"] and (now_ts - ZERNIO_POSTS_CACHE["last_fetched"] < 15):
-  return ZERNIO_POSTS_CACHE["posts_map"]
- all_keys = get_all_zernio_keys()
- if not all_keys:
+  return _filter_connected_accounts_for_scope(CONNECTED_ACCOUNTS_CACHE["items"], eff_scope)
+def get_zernio_posts_map(force: bool = False, scope: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+ allowed_keys = set(get_all_zernio_keys(scope=scope))
+ if not allowed_keys:
   return {}
- pmap = {}
- merged_list = []
- def _fetch_posts_for_key(k: str):
-  try:
-   res = HTTP_SESSION.get(f"{ZERNIO_BASE_URL}/posts", headers=get_zernio_headers(k), timeout=20)
-   if res.status_code == 200:
-    return k, extract_list_from_api_payload(res.json()) or []
-  except Exception:
-   pass
-  return k, []
- with ThreadPoolExecutor(max_workers=max(1, len(all_keys))) as ex:
-  futures = [ex.submit(_fetch_posts_for_key, k) for k in all_keys]
-  for fut in as_completed(futures):
-   k, posts_list = fut.result()
-   for p in posts_list:
-    if not isinstance(p, dict):
-     continue
-    p_copy = dict(p)
-    p_copy["_zernio_api_key"] = k
-    merged_list.append(p_copy)
-    pid = str(p.get("_id") or p.get("id") or "")
-    if pid:
-     pmap[pid] = p_copy
-    plat_pid = str(p.get("platformPostId") or "")
-    if plat_pid:
-     pmap[plat_pid] = p_copy
-    for pl in (p.get("platforms") or []):
-     if isinstance(pl, dict):
-      sub_pid = str(pl.get("platformPostId") or "")
-      if sub_pid:
-       pmap[sub_pid] = p_copy
- if pmap or not ZERNIO_POSTS_CACHE["posts_map"]:
-  ZERNIO_POSTS_CACHE["posts_map"] = pmap
-  ZERNIO_POSTS_CACHE["posts_list"] = merged_list
-  ZERNIO_POSTS_CACHE["last_fetched"] = now_ts
- return ZERNIO_POSTS_CACHE["posts_map"]
-def get_zernio_commented_posts_list(force: bool = False) -> List[Dict[str, Any]]:
  now_ts = time.time()
- if not force and ZERNIO_COMMENTED_POSTS_CACHE["items"] and (now_ts - ZERNIO_COMMENTED_POSTS_CACHE["last_fetched"] < 15):
-  return ZERNIO_COMMENTED_POSTS_CACHE["items"]
- all_keys = get_all_zernio_keys()
- if not all_keys:
+ if force or not ZERNIO_POSTS_CACHE["posts_map"] or (now_ts - ZERNIO_POSTS_CACHE["last_fetched"] >= 15):
+  all_keys = get_all_zernio_keys_global()
+  if not all_keys:
+   return {}
+  pmap = {}
+  merged_list = []
+  def _fetch_posts_for_key(k: str):
+   try:
+    res = HTTP_SESSION.get(f"{ZERNIO_BASE_URL}/posts", headers=get_zernio_headers(k), timeout=20)
+    if res.status_code == 200:
+     return k, extract_list_from_api_payload(res.json()) or []
+   except Exception:
+    pass
+   return k, []
+  with ThreadPoolExecutor(max_workers=max(1, len(all_keys))) as ex:
+   futures = [ex.submit(_fetch_posts_for_key, k) for k in all_keys]
+   for fut in as_completed(futures):
+    k, posts_list = fut.result()
+    for p in posts_list:
+     if not isinstance(p, dict):
+      continue
+     p_copy = dict(p)
+     p_copy["_zernio_api_key"] = k
+     merged_list.append(p_copy)
+     pid = str(p.get("_id") or p.get("id") or "")
+     if pid:
+      pmap[pid] = p_copy
+     plat_pid = str(p.get("platformPostId") or "")
+     if plat_pid:
+      pmap[plat_pid] = p_copy
+     for pl in (p.get("platforms") or []):
+      if isinstance(pl, dict):
+       sub_pid = str(pl.get("platformPostId") or "")
+       if sub_pid:
+        pmap[sub_pid] = p_copy
+  if pmap or not ZERNIO_POSTS_CACHE["posts_map"]:
+   ZERNIO_POSTS_CACHE["posts_map"] = pmap
+   ZERNIO_POSTS_CACHE["posts_list"] = merged_list
+   ZERNIO_POSTS_CACHE["last_fetched"] = now_ts
+ return {
+ k_id: p_obj
+ for k_id, p_obj in (ZERNIO_POSTS_CACHE.get("posts_map") or {}).items()
+ if isinstance(p_obj, dict) and str(p_obj.get("_zernio_api_key") or "").strip() in allowed_keys
+ }
+def get_zernio_commented_posts_list(force: bool = False, scope: Optional[str] = None) -> List[Dict[str, Any]]:
+ allowed_keys = set(get_all_zernio_keys(scope=scope))
+ if not allowed_keys:
   return []
- merged_items = []
- def _fetch_inbox_for_key(k: str):
-  try:
-   res = HTTP_SESSION.get(f"{ZERNIO_BASE_URL}/inbox/comments", headers=get_zernio_headers(k), timeout=20)
-   if res.status_code == 200:
-    return k, extract_list_from_api_payload(res.json()) or []
-  except Exception:
-   pass
-  return k, []
- with ThreadPoolExecutor(max_workers=max(1, len(all_keys))) as ex:
-  futures = [ex.submit(_fetch_inbox_for_key, k) for k in all_keys]
-  for fut in as_completed(futures):
-   k, items = fut.result()
-   for it in items:
-    if isinstance(it, dict):
-     it_copy = dict(it)
-     it_copy["_zernio_api_key"] = k
-     merged_items.append(it_copy)
- if merged_items or not ZERNIO_COMMENTED_POSTS_CACHE["items"]:
-  ZERNIO_COMMENTED_POSTS_CACHE["items"] = merged_items
-  ZERNIO_COMMENTED_POSTS_CACHE["last_fetched"] = now_ts
- return ZERNIO_COMMENTED_POSTS_CACHE["items"]
+ now_ts = time.time()
+ if force or not ZERNIO_COMMENTED_POSTS_CACHE["items"] or (now_ts - ZERNIO_COMMENTED_POSTS_CACHE["last_fetched"] >= 15):
+  all_keys = get_all_zernio_keys_global()
+  if not all_keys:
+   return []
+  merged_items = []
+  def _fetch_inbox_for_key(k: str):
+   try:
+    res = HTTP_SESSION.get(f"{ZERNIO_BASE_URL}/inbox/comments", headers=get_zernio_headers(k), timeout=20)
+    if res.status_code == 200:
+     return k, extract_list_from_api_payload(res.json()) or []
+   except Exception:
+    pass
+   return k, []
+  with ThreadPoolExecutor(max_workers=max(1, len(all_keys))) as ex:
+   futures = [ex.submit(_fetch_inbox_for_key, k) for k in all_keys]
+   for fut in as_completed(futures):
+    k, items = fut.result()
+    for it in items:
+     if isinstance(it, dict):
+      it_copy = dict(it)
+      it_copy["_zernio_api_key"] = k
+      merged_items.append(it_copy)
+  if merged_items or not ZERNIO_COMMENTED_POSTS_CACHE["items"]:
+   ZERNIO_COMMENTED_POSTS_CACHE["items"] = merged_items
+   ZERNIO_COMMENTED_POSTS_CACHE["last_fetched"] = now_ts
+ return [
+ it for it in (ZERNIO_COMMENTED_POSTS_CACHE.get("items") or [])
+ if isinstance(it, dict) and str(it.get("_zernio_api_key") or "").strip() in allowed_keys
+ ]
 # ==============================================================================
 # --- ZERNIO NATIVE PRESIGNED MEDIA CLOUD ENGINE (UP TO 5GB / 4GB FACEBOOK) ---
 # ==============================================================================
