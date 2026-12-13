@@ -1196,6 +1196,52 @@ override_secret: Optional[str] = None
  if event_type == "portfolio.batch_email":
   event_type = "email.batch"
  _load_internal_api_state(force_cloud=False)
+ # Multi-worker freshness: re-read glennbot_n8n_workflows from Postgres (skipping in offline/unit-test mode)
+ # so cards enabled/saved on another worker are IMMEDIATELY visible to live webhook dispatch!
+ if os.getenv("GLENNBOT_SKIP_GDRIVE_ACCOUNT_SYNC", "").strip() != "1":
+  try:
+   with db_engine.connect() as conn:
+    wf_rows = conn.execute(text("""
+     SELECT id, name, enabled, webhook_url, webhook_path, webhook_secret, events_json, detected_conditions_json, workflow_json, updated_at
+     FROM glennbot_n8n_workflows
+     ORDER BY updated_at ASC
+    """)).mappings().all()
+   if wf_rows:
+    deleted_set = set(INTERNAL_API_STATE.get("deleted_workflow_ids") or [])
+    fresh_wfs: List[Dict[str, Any]] = []
+    for wr in wf_rows:
+     wid = str(wr.get("id") or "").strip()
+     if not wid or wid in deleted_set:
+      continue
+     try:
+      ev_obj = json.loads(wr.get("events_json") or "{}")
+     except Exception:
+      ev_obj = {}
+     try:
+      dc_obj = json.loads(wr.get("detected_conditions_json") or "[]")
+     except Exception:
+      dc_obj = []
+     try:
+      wj_obj = json.loads(wr.get("workflow_json") or "{}")
+     except Exception:
+      wj_obj = {}
+     fresh_wfs.append({
+      "id": wid,
+      "name": str(wr.get("name") or "n8n Workflow"),
+      "enabled": bool(wr.get("enabled", True)),
+      "webhook_url": str(wr.get("webhook_url") or ""),
+      "webhook_path": str(wr.get("webhook_path") or ""),
+      "webhook_secret": str(wr.get("webhook_secret") or ""),
+      "events": ev_obj if isinstance(ev_obj, dict) else _default_n8n_events_dict(False),
+      "detected_conditions": dc_obj if isinstance(dc_obj, list) else [],
+      "workflow_json": wj_obj if isinstance(wj_obj, dict) else {},
+      "updated_at": str(wr.get("updated_at") or "")
+     })
+    if fresh_wfs:
+     with INTERNAL_API_LOCK:
+      INTERNAL_API_STATE["n8n_workflows"] = fresh_wfs
+  except Exception:
+   pass
  global_secret = str(INTERNAL_API_STATE.get("n8n_webhook_secret") or "gb_whsec_n8n_automation_2026").strip()
  workflows = list(INTERNAL_API_STATE.get("n8n_workflows") or [])
  targets_to_fire: List[Dict[str, str]] = []
@@ -1205,6 +1251,8 @@ override_secret: Optional[str] = None
   u_val = str(override_url or (matched_wf or {}).get("webhook_url") or "").strip()
   s_val = str(override_secret or (matched_wf or {}).get("webhook_secret") or global_secret).strip() or global_secret
   w_name = str((matched_wf or {}).get("name") or "n8n Workflow Test").strip()
+  if u_val and not u_val.startswith("http") and "." in u_val and "/" in u_val:
+   u_val = f"https://{u_val.lstrip('/')}"
   if u_val and u_val.startswith("http"):
    targets_to_fire.append({"name": w_name, "url": u_val, "secret": s_val, "id": str(target_workflow_id)})
  elif override_url and override_url.startswith("http"):
@@ -1223,7 +1271,17 @@ override_secret: Optional[str] = None
    if not isinstance(wf, dict):
     continue
    wf_path = str(wf.get("webhook_path") or "").strip().strip("/")
+   if not wf_path and isinstance(wf.get("workflow_json"), dict):
+    for nd in (wf["workflow_json"].get("nodes") or []):
+     if isinstance(nd, dict) and "webhook" in str(nd.get("type") or "").lower():
+      nd_p = nd.get("parameters") if isinstance(nd.get("parameters"), dict) else {}
+      p_cand = str(nd_p.get("path") or nd.get("webhookId") or "").strip().strip("/")
+      if p_cand:
+       wf_path = p_cand
+       break
    wf_url = str(wf.get("webhook_url") or "").strip()
+   if wf_url and not wf_url.startswith("http") and "." in wf_url and "/" in wf_url:
+    wf_url = f"https://{wf_url.lstrip('/')}"
    if (not wf_url or not wf_url.startswith("http")) and wf_path:
     wf_url = f"{n8n_base_guess}/webhook/{wf_path}"
    if wf_url and wf_url.startswith("http"):
@@ -1247,6 +1305,8 @@ override_secret: Optional[str] = None
    is_payment_wf = any(
    k in wf_raw_low for k in ("paid customer.xlsx", "portfolio_sys04", "paypal-paid-customer", "paypal_paid_customer")
    )
+   has_batch_evt_flag = bool(wf_evts.get("email.batch", False) or wf_evts.get("portfolio.batch_email", False))
+   has_payment_evt_flag = bool(wf_evts.get("payment.completed", False))
    # Guard against mis-tagged batch email or payment workflows firing on unrelated events (like email.received)
    if is_batch_email_wf and event_type not in ("email.batch", "n8n.test"):
     continue
@@ -1258,9 +1318,8 @@ override_secret: Optional[str] = None
    has_cal_signature = is_cal_evt and any(
    k in wf_raw_low for k in ("calendar.scheduled", "calendar.rescheduled", "calendar.cancelled", "/calendar/", "appointment", "reschedule", "meeting_platform", "start_iso")
    )
-   has_batch_evt_flag = bool(wf_evts.get("email.batch", False) or wf_evts.get("portfolio.batch_email", False))
    has_batch_email_signature = is_batch_email_evt and (is_batch_email_wf or has_batch_evt_flag)
-   has_payment_signature = is_payment_evt and is_payment_wf
+   has_payment_signature = is_payment_evt and (is_payment_wf or has_payment_evt_flag)
    if (
    event_type == "n8n.test"
    or wf_evts.get(event_type, False)

@@ -395,6 +395,64 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
             self.assertEqual(res_v1.json().get("sender_mode"), "visitor_oauth")
             mock_vis.assert_called_once()
 
+    def test_08_n8n_failure_diagnostics_url_normalization_and_independent_delete(self):
+        # 1. Automations Modal is PAUSED, n8n card exists with scheme-less URL, and n8n returns HTTP 404 -> exact diagnostic surfaced!
+        automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"] = [
+            {
+                "id": "wf_shared_id_sys03",
+                "name": "Portfolio SYS-03 — Custom Message & Batch Email Automation (Compose.xlsx)",
+                "active": False,
+                "events": {"email.batch": True},
+                "workflow_json": self.sys03_json,
+            }
+        ]
+        internal_api_routes.INTERNAL_API_STATE["n8n_workflows"] = [
+            {
+                "id": "wf_shared_id_sys03",
+                "name": "SYS-03 n8n Card",
+                "enabled": True,
+                "webhook_url": "n8n.example.test/webhook/portfolio-sys03-compose-outreach",
+                "events": {"email.batch": True},
+                "workflow_json": self.sys03_json,
+            }
+        ]
+        resp_404 = MagicMock(status_code=404, text='{"code":404,"message":"The requested webhook is not registered"}')
+        with patch.object(internal_api_routes.N8N_HTTP_SESSION, "post", return_value=resp_404) as mock_post, \
+             patch.object(internal_api_routes, "_upsert_internal_api_key_in_db"):
+            res = self.client.post(
+                "/api/automations/workflows/execute",
+                headers={"X-API-Key": "gb_live_test_master_key_2026"},
+                json={
+                    "event_type": "email.batch",
+                    "live_execution": True,
+                    "is_test_run": False,
+                    "payload": {"actionMode": "save_custom_message", "composedMessageRaw": "Hi [[First Name]]"},
+                },
+            )
+            self.assertEqual(res.status_code, 200)
+            body = res.json()
+            self.assertEqual(body.get("status"), "paused")
+            self.assertFalse(body.get("dispatched_to_n8n"))
+            self.assertIn("HTTP 404", body.get("message", ""))
+            self.assertIn("https://n8n.example.test/", body.get("message", ""))
+            # Verify scheme-less URL was normalized to https://
+            self.assertTrue(mock_post.call_args_list[0][0][0].startswith("https://n8n.example.test/"))
+
+        # 2. Deleting workflow in Automations Modal must NEVER delete the card from INTERNAL_API_STATE["n8n_workflows"]!
+        admin_email = settings_rbac_routes._get_live_env_auth_config()["admin_email"]
+        admin_tok = settings_rbac_routes._create_dashboard_session_token(
+            role="admin", user_id=admin_email, email=admin_email, display_name="Master Admin"
+        )
+        with patch.object(automations_routes, "_save_automations_canvas_state"):
+            res_del = self.client.delete(
+                "/api/automations/workflows/wf_shared_id_sys03",
+                headers={"X-GlennBot-Session": admin_tok},
+            )
+            self.assertEqual(res_del.status_code, 200)
+            self.assertEqual(len(automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"]), 0)
+            self.assertEqual(len(internal_api_routes.INTERNAL_API_STATE["n8n_workflows"]), 1)
+            self.assertEqual(internal_api_routes.INTERNAL_API_STATE["n8n_workflows"][0]["id"], "wf_shared_id_sys03")
+
 
 if __name__ == "__main__":
     unittest.main()

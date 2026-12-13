@@ -2925,6 +2925,7 @@ async def api_execute_automations_canvas_workflow(request: Request):
    wf_label = str((matched_wf or {}).get("name") or (patched_json or {}).get("name") or "Automation Workflow")
    state_word = "NOT INSTALLED (deleted)" if is_deleted_or_missing else "PAUSED"
    if n8n_dispatched_any:
+    print(f"[Automations->n8n] '{wf_label}' is {state_word} in Automations Modal -> DISPATCHED '{sim_event}' to n8n successfully!")
     return {
     "status": "success",
     "skipped_canvas_paused": True,
@@ -2937,6 +2938,27 @@ async def api_execute_automations_canvas_workflow(request: Request):
     "duration_ms": 0,
     "message": f"Automations Modal '{wf_label}' is {state_word} (skipped native run) — forwarded '{sim_event}' to Internal API (n8n) webhook!"
     }, None
+   # Build exact, actionable diagnostic explaining WHY n8n did not receive the live event!
+   n8n_diag = ""
+   if is_live_dispatch and n8n_dispatch_results:
+    first_n8n = n8n_dispatch_results[0] if isinstance(n8n_dispatch_results[0], dict) else {}
+    n8n_reason = str(first_n8n.get("reason") or "").strip()
+    n8n_sc = int(first_n8n.get("status_code") or 0)
+    n8n_url = str(first_n8n.get("webhook_url") or "").strip()
+    n8n_err = str(first_n8n.get("error") or "").strip()
+    n8n_prev = str(first_n8n.get("response_preview") or "").strip()[:160]
+    if n8n_sc >= 400:
+     n8n_diag = f" n8n webhook returned HTTP {n8n_sc} on {n8n_url or 'configured URL'}" + (f" ({n8n_prev})" if n8n_prev else "") + " — make sure the workflow is Active/Published in n8n and its Webhook URL matches."
+    elif n8n_err:
+     n8n_diag = f" n8n webhook connection failed on {n8n_url or 'configured URL'}: {n8n_err}."
+    elif n8n_reason.startswith("no_active_workflow_url"):
+     n8n_diag = f" No Enabled Internal API (n8n) workflow card with a Webhook URL matched '{sim_event}' — open Internal API (n8n) in GlennBot, ensure Enabled + Batch Email ({sim_event}) + Webhook URL are set, and click Save."
+    print(f"[Automations->n8n] '{wf_label}' is {state_word} and n8n dispatch FAILED for '{sim_event}': reason={n8n_reason} status={n8n_sc} url={n8n_url} err={n8n_err} preview={n8n_prev}")
+   base_msg = (
+    f"No active JSON workflow installed for '{sim_event}' in Automations Modal or Internal API (n8n)."
+    if is_deleted_or_missing
+    else f"Workflow '{wf_label}' is PAUSED in Automations Modal."
+   )
    return {
    "status": "inactive" if is_deleted_or_missing else "paused",
    "skipped_canvas_paused": True,
@@ -2947,7 +2969,7 @@ async def api_execute_automations_canvas_workflow(request: Request):
    "event_type": sim_event,
    "steps_count": 0,
    "duration_ms": 0,
-   "message": (
+   "message": (base_msg + n8n_diag) if n8n_diag else (
     f"No active JSON workflow installed for '{sim_event}' in Automations Modal or Internal API (n8n). Nothing executed."
     if is_deleted_or_missing
     else f"Workflow '{wf_label}' is PAUSED in Automations Modal and will never execute while paused."
@@ -3051,36 +3073,9 @@ async def api_delete_automations_canvas_workflow(workflow_id: str, request: Requ
    if isinstance(w, dict) and str(w.get("id")) != clean_id
    ]
   _save_automations_canvas_state()
-  # Also remove from INTERNAL_API_STATE["n8n_workflows"] if present so it doesn't resurface in the dropdown
-  removed_from_internal = False
-  with INTERNAL_API_LOCK:
-   old_n8n = list(INTERNAL_API_STATE.get("n8n_workflows") or [])
-   new_n8n = [
-   w for w in old_n8n
-   if isinstance(w, dict) and str(w.get("id")) != clean_id
-   ]
-   if len(new_n8n) != len(old_n8n):
-    INTERNAL_API_STATE["n8n_workflows"] = new_n8n
-    removed_from_internal = True
-  if removed_from_internal:
-   _save_internal_api_state()
-  canvas_wfs = list(AUTOMATIONS_CANVAS_STATE.get("workflows") or [])
-  existing_ids = {str(w.get("id")) for w in canvas_wfs if isinstance(w, dict)}
-  for n8n_w in (INTERNAL_API_STATE.get("n8n_workflows") or []):
-   if isinstance(n8n_w, dict) and isinstance(n8n_w.get("workflow_json"), dict) and n8n_w["workflow_json"].get("nodes"):
-    wid = str(n8n_w.get("id") or "")
-    if wid and wid not in existing_ids:
-     patched = _auto_inject_credentials_into_workflow_json(n8n_w["workflow_json"], live_base_api)
-     canvas_wfs.append({
-     "id": wid,
-     "name": str(n8n_w.get("name") or patched.get("name") or "n8n Workflow"),
-     "active": bool(n8n_w.get("canvas_active", False)),
-     "events": n8n_w.get("events") or _analyze_n8n_workflow_json(patched).get("events") or {},
-     "detected_conditions": n8n_w.get("detected_conditions") or [],
-     "workflow_json": patched,
-     "updated_at": str(n8n_w.get("updated_at") or "")
-     })
-  return canvas_wfs
+  # Keep Automations Modal and Internal API (n8n) strictly independent:
+  # Deleting a workflow from Automations Modal MUST NEVER delete the user's n8n card in Internal API (n8n)!
+  return list(AUTOMATIONS_CANVAS_STATE.get("workflows") or [])
  remaining = await run_in_threadpool(_do_del)
  return {
  "status": "success",
