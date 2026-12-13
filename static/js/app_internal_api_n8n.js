@@ -341,7 +341,7 @@
                 'calendar.cancelled': false,
                 'contact.saved': false,
                 'post.scheduled': false,
-                'portfolio.batch_email': false,
+                'email.batch': false,
                 'payment.completed': false
             };
             const explicitTriggerEvents = { ...events };
@@ -363,9 +363,9 @@
                     if (pLow.includes('comment')) explicitTriggerEvents['comment.received'] = true;
                     if (pLow.includes('sms-sent') || pLow.includes('sms_sent') || pLow.includes('outbound-sms')) explicitTriggerEvents['sms.sent'] = true;
                     if (pLow.includes('sms') && !explicitTriggerEvents['sms.sent']) explicitTriggerEvents['sms.received'] = true;
-                    if (['portfolio-sys03', 'sys03', 'compose-outreach', 'batch-email', 'batch_email'].some(w => pLow.includes(w))) explicitTriggerEvents['portfolio.batch_email'] = true;
+                    if (['portfolio-sys03', 'sys03', 'compose-outreach', 'batch-email', 'batch_email', 'email-batch'].some(w => pLow.includes(w))) explicitTriggerEvents['email.batch'] = true;
                     if (['paypal', 'paid-customer', 'paid_customer', 'payment', 'sys04'].some(w => pLow.includes(w))) explicitTriggerEvents['payment.completed'] = true;
-                    if ((pLow.includes('email') || pLow.includes('gmail')) && !explicitTriggerEvents['portfolio.batch_email'] && !explicitTriggerEvents['payment.completed'] && !pLow.includes('calendar') && !pLow.includes('appoint') && !pLow.includes('portfolio') && !pLow.includes('sys03') && !pLow.includes('compose') && !pLow.includes('paypal') && !pLow.includes('paid')) explicitTriggerEvents['email.received'] = true;
+                    if ((pLow.includes('email') || pLow.includes('gmail')) && !explicitTriggerEvents['email.batch'] && !explicitTriggerEvents['payment.completed'] && !pLow.includes('calendar') && !pLow.includes('appoint') && !pLow.includes('portfolio') && !pLow.includes('sys03') && !pLow.includes('compose') && !pLow.includes('paypal') && !pLow.includes('paid')) explicitTriggerEvents['email.received'] = true;
                     if (pLow.includes('message') || pLow.includes('dm') || pLow.includes('inbox')) explicitTriggerEvents['message.received'] = true;
                     if (pLow.includes('contact') || pLow.includes('crm')) explicitTriggerEvents['contact.saved'] = true;
                     if (pLow.includes('post') && !pLow.includes('comment')) explicitTriggerEvents['post.scheduled'] = true;
@@ -412,8 +412,9 @@
 
             const explicitTopEvents = (wf && typeof wf.events === 'object' && wf.events) ? wf.events : {};
             Object.entries(explicitTopEvents).forEach(([evK, evV]) => {
-                if (Object.prototype.hasOwnProperty.call(explicitTriggerEvents, evK) && Boolean(evV)) {
-                    explicitTriggerEvents[evK] = true;
+                const normEvK = evK === 'portfolio.batch_email' ? 'email.batch' : evK;
+                if (Object.prototype.hasOwnProperty.call(explicitTriggerEvents, normEvK) && Boolean(evV)) {
+                    explicitTriggerEvents[normEvK] = true;
                 }
             });
             const wfNoEvents = { ...wf };
@@ -425,6 +426,9 @@
                     explicitTriggerEvents[evKey] = true;
                 }
             });
+            if (rawLow.includes('"portfolio.batch_email"') || rawLow.includes("'portfolio.batch_email'")) {
+                explicitTriggerEvents['email.batch'] = true;
+            }
 
             // Also inspect trigger-field expressions referencing $('Webhook') or $json.body
             if (!Object.values(explicitTriggerEvents).some(Boolean)) {
@@ -446,13 +450,13 @@
                 if (['sender_phone'].some(k => rawLow.includes(`body.${k}`))) {
                     explicitTriggerEvents['sms.received'] = true;
                 }
-                if (['compose.xlsx', 'portfolio_sys03', 'portfolio-sys03', 'save_custom_message', 'queue_batch_waiting', 'send_and_mark_done', 'batchrowkey'].some(k => rawLow.includes(k))) {
-                    explicitTriggerEvents['portfolio.batch_email'] = true;
+                if (['compose.xlsx', 'portfolio_sys03', 'portfolio-sys03', 'save_custom_message', 'queue_batch_waiting', 'send_and_mark_done', 'batchrowkey', 'email.batch'].some(k => rawLow.includes(k))) {
+                    explicitTriggerEvents['email.batch'] = true;
                 }
                 if (['paid customer.xlsx', 'portfolio_sys04', 'paypal-paid-customer', 'body.order_id', 'body.capture_id', 'paypal_order_id'].some(k => rawLow.includes(k))) {
                     explicitTriggerEvents['payment.completed'] = true;
                 }
-                if (!explicitTriggerEvents['portfolio.batch_email'] && !explicitTriggerEvents['payment.completed'] && ['thread_id', 'account_email', 'sender_email'].some(k => rawLow.includes(`body.${k}`))) {
+                if (!explicitTriggerEvents['email.batch'] && !explicitTriggerEvents['payment.completed'] && ['thread_id', 'account_email', 'sender_email'].some(k => rawLow.includes(`body.${k}`))) {
                     explicitTriggerEvents['email.received'] = true;
                 }
                 if (['conversation_id', 'participant_id'].some(k => rawLow.includes(`body.${k}`)) && !explicitTriggerEvents['sms.sent'] && !explicitTriggerEvents['sms.received']) {
@@ -470,8 +474,8 @@
                 Object.assign(events, explicitTriggerEvents);
             } else {
                 // Fallback to broader action/keyword heuristics only when no explicit trigger event was found
-                if (['compose.xlsx', 'portfolio_sys03', 'portfolio-sys03', 'save_custom_message', 'queue_batch_waiting', 'send_and_mark_done', 'portfolio.batch_email'].some(k => rawLow.includes(k))) {
-                    events['portfolio.batch_email'] = true;
+                if (['compose.xlsx', 'portfolio_sys03', 'portfolio-sys03', 'save_custom_message', 'queue_batch_waiting', 'send_and_mark_done', 'portfolio.batch_email', 'email.batch'].some(k => rawLow.includes(k))) {
+                    events['email.batch'] = true;
                 }
                 if (['paid customer.xlsx', 'portfolio_sys04', 'paypal-paid-customer', 'payment.completed'].some(k => rawLow.includes(k))) {
                     events['payment.completed'] = true;
@@ -497,7 +501,7 @@
                 if (['/messages/send', '/api/v1/messages', 'conversation_id', 'participant_id', 'message.received', 'glennbot-message'].some(k => rawLow.includes(k))) {
                     events['message.received'] = true;
                 }
-                if (['/emails/send', '/api/v1/emails', 'sender_email', 'account_email', 'thread_id', 'email.received', 'glennbot-email', 'gmail'].some(k => rawLow.includes(k)) && !events['portfolio.batch_email'] && !events['payment.completed'] && !events['calendar.scheduled'] && !events['calendar.rescheduled'] && !events['calendar.cancelled']) {
+                if (['/emails/send', '/api/v1/emails', 'sender_email', 'account_email', 'thread_id', 'email.received', 'glennbot-email', 'gmail'].some(k => rawLow.includes(k)) && !events['email.batch'] && !events['payment.completed'] && !events['calendar.scheduled'] && !events['calendar.rescheduled'] && !events['calendar.cancelled']) {
                     events['email.received'] = true;
                 }
                 if (['/contacts', 'contact.saved', 'glennbot-contact'].some(k => rawLow.includes(k)) && !Object.values(events).some(Boolean)) {
@@ -613,54 +617,54 @@
  <!-- Per-Workflow Events to Forward to n8n -->
  <div class="space-y-1.5">
  <span class="text-[11px] font-semibold text-slate-300 block">Events to Forward to n8n for this Workflow (Auto-Detected from JSON):</span>
- <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-1.5 text-[11px]">
- <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-900/90 border ${evts['email.received'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer">
- <input type="checkbox" id="wf-evt-email-${wfId}" ${evts['email.received'] ? 'checked' : ''} class="accent-cyan-400">
- <span>Email (<code class="text-gb-cyan text-[9px]">email.received</code>)</span>
+ <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5 text-[11px]">
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['email.received'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-email-${wfId}" ${evts['email.received'] ? 'checked' : ''} class="accent-cyan-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">New Email</div><code class="block text-gb-cyan text-[9px] truncate">email.received</code></div>
  </label>
- <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-900/90 border ${evts['comment.received'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer">
- <input type="checkbox" id="wf-evt-comment-${wfId}" ${evts['comment.received'] ? 'checked' : ''} class="accent-cyan-400">
- <span>Comment (<code class="text-gb-cyan text-[9px]">comment.received</code>)</span>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['comment.received'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-comment-${wfId}" ${evts['comment.received'] ? 'checked' : ''} class="accent-cyan-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Comment / Reply</div><code class="block text-gb-cyan text-[9px] truncate">comment.received</code></div>
  </label>
- <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-900/90 border ${evts['message.received'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer">
- <input type="checkbox" id="wf-evt-message-${wfId}" ${evts['message.received'] ? 'checked' : ''} class="accent-cyan-400">
- <span>Chat DM (<code class="text-gb-cyan text-[9px]">message.received</code>)</span>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['message.received'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-message-${wfId}" ${evts['message.received'] ? 'checked' : ''} class="accent-cyan-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">New Chat DM</div><code class="block text-gb-cyan text-[9px] truncate">message.received</code></div>
  </label>
- <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-900/90 border ${evts['sms.received'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer">
- <input type="checkbox" id="wf-evt-sms-received-${wfId}" ${evts['sms.received'] ? 'checked' : ''} class="accent-cyan-400">
- <span>SMS In (<code class="text-gb-cyan text-[9px]">sms.received</code>)</span>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['sms.received'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-sms-received-${wfId}" ${evts['sms.received'] ? 'checked' : ''} class="accent-cyan-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Inbound SMS</div><code class="block text-gb-cyan text-[9px] truncate">sms.received</code></div>
  </label>
- <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-900/90 border ${evts['sms.sent'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer">
- <input type="checkbox" id="wf-evt-sms-sent-${wfId}" ${evts['sms.sent'] ? 'checked' : ''} class="accent-cyan-400">
- <span>SMS Out (<code class="text-gb-cyan text-[9px]">sms.sent</code>)</span>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['sms.sent'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-sms-sent-${wfId}" ${evts['sms.sent'] ? 'checked' : ''} class="accent-cyan-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Outbound SMS</div><code class="block text-gb-cyan text-[9px] truncate">sms.sent</code></div>
  </label>
- <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-900/90 border ${evts['calendar.scheduled'] ? 'border-emerald-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer">
- <input type="checkbox" id="wf-evt-cal-scheduled-${wfId}" ${evts['calendar.scheduled'] ? 'checked' : ''} class="accent-emerald-400">
- <span>Appt Booked (<code class="text-emerald-300 text-[9px]">calendar.scheduled</code>)</span>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['calendar.scheduled'] ? 'border-emerald-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-cal-scheduled-${wfId}" ${evts['calendar.scheduled'] ? 'checked' : ''} class="accent-emerald-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Appt Booked</div><code class="block text-emerald-300 text-[9px] truncate">calendar.scheduled</code></div>
  </label>
- <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-900/90 border ${evts['calendar.rescheduled'] ? 'border-amber-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer">
- <input type="checkbox" id="wf-evt-cal-rescheduled-${wfId}" ${evts['calendar.rescheduled'] ? 'checked' : ''} class="accent-amber-400">
- <span>Rescheduled (<code class="text-amber-300 text-[9px]">calendar.rescheduled</code>)</span>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['calendar.rescheduled'] ? 'border-amber-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-cal-rescheduled-${wfId}" ${evts['calendar.rescheduled'] ? 'checked' : ''} class="accent-amber-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Appt Rescheduled</div><code class="block text-amber-300 text-[9px] truncate">calendar.rescheduled</code></div>
  </label>
- <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-900/90 border ${evts['calendar.cancelled'] ? 'border-rose-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer">
- <input type="checkbox" id="wf-evt-cal-cancelled-${wfId}" ${evts['calendar.cancelled'] ? 'checked' : ''} class="accent-rose-400">
- <span>Cancelled (<code class="text-rose-300 text-[9px]">calendar.cancelled</code>)</span>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['calendar.cancelled'] ? 'border-rose-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-cal-cancelled-${wfId}" ${evts['calendar.cancelled'] ? 'checked' : ''} class="accent-rose-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Appt Cancelled</div><code class="block text-rose-300 text-[9px] truncate">calendar.cancelled</code></div>
  </label>
- <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-900/90 border ${evts['contact.saved'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer">
- <input type="checkbox" id="wf-evt-contact-${wfId}" ${evts['contact.saved'] ? 'checked' : ''} class="accent-cyan-400">
- <span>Contact (<code class="text-gb-cyan text-[9px]">contact.saved</code>)</span>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['contact.saved'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-contact-${wfId}" ${evts['contact.saved'] ? 'checked' : ''} class="accent-cyan-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Contact Saved</div><code class="block text-gb-cyan text-[9px] truncate">contact.saved</code></div>
  </label>
- <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-900/90 border ${evts['post.scheduled'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer">
- <input type="checkbox" id="wf-evt-post-${wfId}" ${evts['post.scheduled'] ? 'checked' : ''} class="accent-cyan-400">
- <span>Post (<code class="text-gb-cyan text-[9px]">post.scheduled</code>)</span>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['post.scheduled'] ? 'border-gb-cyan/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-post-${wfId}" ${evts['post.scheduled'] ? 'checked' : ''} class="accent-cyan-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Post Queued</div><code class="block text-gb-cyan text-[9px] truncate">post.scheduled</code></div>
  </label>
- <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-900/90 border ${evts['portfolio.batch_email'] ? 'border-fuchsia-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer">
- <input type="checkbox" id="wf-evt-portfolio-batch-${wfId}" ${evts['portfolio.batch_email'] ? 'checked' : ''} class="accent-fuchsia-400">
- <span>SYS-03 Batch (<code class="text-fuchsia-300 text-[9px]">portfolio.batch_email</code>)</span>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${(evts['email.batch'] || evts['portfolio.batch_email']) ? 'border-fuchsia-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-email-batch-${wfId}" ${(evts['email.batch'] || evts['portfolio.batch_email']) ? 'checked' : ''} class="accent-fuchsia-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Batch Email</div><code class="block text-fuchsia-300 text-[9px] truncate">email.batch</code></div>
  </label>
- <label class="flex items-center gap-1.5 p-2 rounded-lg bg-slate-900/90 border ${evts['payment.completed'] ? 'border-emerald-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer">
- <input type="checkbox" id="wf-evt-payment-completed-${wfId}" ${evts['payment.completed'] ? 'checked' : ''} class="accent-emerald-400">
- <span>SYS-04 Paid (<code class="text-emerald-300 text-[9px]">payment.completed</code>)</span>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['payment.completed'] ? 'border-emerald-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-payment-completed-${wfId}" ${evts['payment.completed'] ? 'checked' : ''} class="accent-emerald-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Payment Completed</div><code class="block text-emerald-300 text-[9px] truncate">payment.completed</code></div>
  </label>
  </div>
  </div>
@@ -784,7 +788,7 @@
      'iapi-new-wf-evt-cal-cancelled': 'calendar.cancelled',
      'iapi-new-wf-evt-contact': 'contact.saved',
      'iapi-new-wf-evt-post': 'post.scheduled',
-     'iapi-new-wf-evt-portfolio-batch': 'portfolio.batch_email',
+     'iapi-new-wf-evt-email-batch': 'email.batch',
      'iapi-new-wf-evt-payment-completed': 'payment.completed'
     };
     Object.entries(mapEvt).forEach(([elId, evtKey]) => {
@@ -836,7 +840,7 @@
     'calendar.cancelled': Boolean(document.getElementById('iapi-new-wf-evt-cal-cancelled')?.checked),
     'contact.saved': Boolean(document.getElementById('iapi-new-wf-evt-contact')?.checked),
     'post.scheduled': Boolean(document.getElementById('iapi-new-wf-evt-post')?.checked),
-    'portfolio.batch_email': Boolean(document.getElementById('iapi-new-wf-evt-portfolio-batch')?.checked),
+    'email.batch': Boolean(document.getElementById('iapi-new-wf-evt-email-batch')?.checked),
     'payment.completed': Boolean(document.getElementById('iapi-new-wf-evt-payment-completed')?.checked)
    };
    const wfJson = pendingUploadedWorkflowJson ? pendingUploadedWorkflowJson.workflow_json : {};
@@ -897,7 +901,7 @@
     'calendar.cancelled': Boolean(document.getElementById(`wf-evt-cal-cancelled-${wfId}`)?.checked),
     'contact.saved': Boolean(document.getElementById(`wf-evt-contact-${wfId}`)?.checked),
     'post.scheduled': Boolean(document.getElementById(`wf-evt-post-${wfId}`)?.checked),
-    'portfolio.batch_email': Boolean(document.getElementById(`wf-evt-portfolio-batch-${wfId}`)?.checked),
+    'email.batch': Boolean(document.getElementById(`wf-evt-email-batch-${wfId}`)?.checked),
     'payment.completed': Boolean(document.getElementById(`wf-evt-payment-completed-${wfId}`)?.checked)
    };
    const globalSec = (document.getElementById('iapi-n8n-webhook-secret')?.value || '').trim();

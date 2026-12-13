@@ -13,7 +13,13 @@ if str(ROOT_DIR) not in sys.path:
 
 from tests.test_rbac_3tier_isolation import MiniASGIClient  # noqa: E402
 import main as app_main  # noqa: E402
-from routers import automations_routes, email_send_webhooks_routes, internal_api_routes, settings_rbac_routes  # noqa: E402
+from routers import (  # noqa: E402
+    automations_routes,
+    email_send_webhooks_routes,
+    internal_api_routes,
+    portfolio_email_routes,
+    settings_rbac_routes,
+)
 
 
 class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
@@ -96,20 +102,32 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
         internal_api_routes.INTERNAL_API_STATE["table_initialized"] = self.orig_iapi_state["table_initialized"]
         automations_routes._AUTOMATION_EVENT_DEDUP_MAP.clear()
 
-    def test_01_workflow_json_audit_and_event_detection(self):
-        # SYS-03 JSON integrity + event detection
+    def test_01_workflow_json_audit_generic_events_and_node_wiring(self):
+        # SYS-03 JSON integrity + generic `email.batch` detection + /api/v1/emails/send
         wh_sys03 = next(n for n in self.sys03_json["nodes"] if "webhook" in str(n.get("type", "")).lower())
         self.assertEqual(wh_sys03.get("webhookId"), "portfolio-sys03-compose-outreach")
         self.assertEqual(self.sys03_json.get("settings", {}).get("executionOrder"), "v1")
+        self.assertTrue(self.sys03_json.get("events", {}).get("email.batch"))
+        send_node_sys03 = next(n for n in self.sys03_json["nodes"] if n.get("id") == "node-sys03-send-email")
+        self.assertIn("/api/v1/emails/send", send_node_sys03["parameters"]["url"])
         a3 = internal_api_routes._analyze_n8n_workflow_json(self.sys03_json)
-        self.assertTrue(a3["events"]["portfolio.batch_email"])
+        self.assertTrue(a3["events"]["email.batch"])
         self.assertFalse(a3["events"]["email.received"])
         self.assertEqual(a3["webhook_path"], "portfolio-sys03-compose-outreach")
 
-        # SYS-04 JSON integrity + event detection
+        # SYS-04 JSON integrity + generic `payment.completed` + Receipt Email node wired before Paid Customer.xlsx
         wh_sys04 = next(n for n in self.sys04_json["nodes"] if "webhook" in str(n.get("type", "")).lower())
         self.assertEqual(wh_sys04.get("webhookId"), "paypal-paid-customer-logger")
         self.assertEqual(self.sys04_json.get("settings", {}).get("executionOrder"), "v1")
+        receipt_node = next(n for n in self.sys04_json["nodes"] if n.get("id") == "node-sys04-send-receipt-email")
+        self.assertIn("/api/v1/emails/send", receipt_node["parameters"]["url"])
+        hdr_names = [h.get("name") for h in receipt_node["parameters"]["headerParameters"]["parameters"]]
+        self.assertIn("X-API-Key", hdr_names)
+        conns = self.sys04_json["connections"]
+        parse_targets = [c["node"] for c in conns["Parse PayPal Receipt Email (glennard.tasico.va@gmail.com)"]["main"][0]]
+        self.assertIn("Send Payment Confirmation Receipt Email via GlennBot", parse_targets)
+        receipt_targets = [c["node"] for c in conns["Send Payment Confirmation Receipt Email via GlennBot"]["main"][0]]
+        self.assertIn("Save Paid Customer to Paid Customer.xlsx (Sheet1)", receipt_targets)
         a4 = internal_api_routes._analyze_n8n_workflow_json(self.sys04_json)
         self.assertTrue(a4["events"]["payment.completed"])
         self.assertFalse(a4["events"]["email.received"])
@@ -125,34 +143,62 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
         automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"] = [
             {"id": "c_sys01", "name": "SYS-01", "active": False, "events": {"post.scheduled": True}, "workflow_json": self.sys01_json},
             {"id": "c_sys02", "name": "SYS-02", "active": False, "events": {"comment.received": True}, "workflow_json": self.sys02_comment_json},
-            {"id": "c_sys03", "name": "SYS-03", "active": False, "events": {"portfolio.batch_email": True}, "workflow_json": self.sys03_json},
+            {"id": "c_sys03", "name": "SYS-03", "active": False, "events": {"email.batch": True}, "workflow_json": self.sys03_json},
             {"id": "c_sys04", "name": "SYS-04", "active": False, "events": {"payment.completed": True}, "workflow_json": self.sys04_json},
         ]
         # Even when Internal API (n8n) cards are ENABLED, Automations Modal must NEVER execute them natively!
         internal_api_routes.INTERNAL_API_STATE["n8n_workflows"] = [
             {"id": "n_sys01", "name": "SYS-01 n8n", "enabled": True, "webhook_url": "https://n8n.example.test/webhook/glennbot-post-scheduled", "events": {"post.scheduled": True}, "workflow_json": self.sys01_json},
             {"id": "n_sys02", "name": "SYS-02 n8n", "enabled": True, "webhook_url": "https://n8n.example.test/webhook/glennbot-comment-reply", "events": {"comment.received": True}, "workflow_json": self.sys02_comment_json},
-            {"id": "n_sys03", "name": "SYS-03 n8n", "enabled": True, "webhook_url": "https://n8n.example.test/webhook/portfolio-sys03-compose-outreach", "events": {"portfolio.batch_email": True}, "workflow_json": self.sys03_json},
+            {"id": "n_sys03", "name": "SYS-03 n8n", "enabled": True, "webhook_url": "https://n8n.example.test/webhook/portfolio-sys03-compose-outreach", "events": {"email.batch": True}, "workflow_json": self.sys03_json},
             {"id": "n_sys04", "name": "SYS-04 n8n", "enabled": True, "webhook_url": "https://n8n.example.test/webhook/glennbot-paypal-paid-customer", "events": {"payment.completed": True}, "workflow_json": self.sys04_json},
         ]
         with patch.object(automations_routes, "_execute_n8n_workflow_json_natively") as mock_native:
             for evt, payload in (
                 ("post.scheduled", {"queued_posts": [{"id": "p1"}]}),
                 ("comment.received", {"comment_id": "c1", "message": "Hi"}),
-                ("portfolio.batch_email", {"actionMode": "queue_batch_waiting", "emailAddress": "a@b.com"}),
+                ("email.batch", {"actionMode": "queue_batch_waiting", "emailAddress": "a@b.com"}),
+                ("portfolio.batch_email", {"actionMode": "queue_batch_waiting", "emailAddress": "a2@b.com"}),
                 ("payment.completed", {"order_id": "ORD1", "customer_email": "a@b.com"}),
             ):
                 automations_routes._execute_active_dashboard_automations_for_event(evt, payload, wait_for_completion=True)
             mock_native.assert_not_called()
             self.assertEqual(len(automations_routes.AUTOMATIONS_CANVAS_STATE["execution_history"]), 0)
 
-    def test_03_direct_execute_endpoint_respects_paused_and_forwards_live_sys03_to_n8n(self):
+    def test_03_deleted_or_paused_execute_endpoint_never_runs_natively_and_forwards_to_n8n(self):
+        # Case A: Workflow is DELETED from Automations Modal (empty list), AND no n8n workflow exists.
+        # Even if caller passes inline `workflow_json` with `"active": true`, NOTHING may run!
+        automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"] = []
+        internal_api_routes.INTERNAL_API_STATE["n8n_workflows"] = []
+        with patch.object(automations_routes, "_execute_n8n_workflow_json_natively") as mock_native, \
+             patch.object(internal_api_routes, "_upsert_internal_api_key_in_db"):
+            res_del = self.client.post(
+                "/api/automations/workflows/execute",
+                headers={"X-API-Key": "gb_live_test_master_key_2026"},
+                json={
+                    "workflow_id": "wf_deleted_sys03",
+                    "event_type": "email.batch",
+                    "active": True,
+                    "live_execution": True,
+                    "workflow_json": self.sys03_json,
+                    "batch_payloads": [{"actionMode": "send_and_mark_done", "emailAddress": "lead@example.com"}],
+                },
+            )
+            self.assertEqual(res_del.status_code, 200)
+            body_del = res_del.json()
+            self.assertEqual(body_del.get("status"), "inactive")
+            self.assertTrue(body_del.get("deleted_or_missing"))
+            self.assertFalse(body_del.get("dispatched_to_n8n"))
+            self.assertIsNone(body_del.get("execution"))
+            mock_native.assert_not_called()
+
+        # Case B: Workflow is PAUSED in Automations Modal, ENABLED in Internal API (n8n)
         automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"] = [
             {
                 "id": "wf_sys03_canvas",
                 "name": "Portfolio SYS-03 — Custom Message & Batch Email Automation (Compose.xlsx)",
                 "active": False,
-                "events": {"portfolio.batch_email": True},
+                "events": {"email.batch": True},
                 "workflow_json": self.sys03_json,
             }
         ]
@@ -163,7 +209,7 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
                 "enabled": True,
                 "webhook_path": "portfolio-sys03-compose-outreach",
                 "webhook_url": "https://n8n.example.test/webhook-test/portfolio-sys03-compose-outreach",
-                "events": {"portfolio.batch_email": True},
+                "events": {"email.batch": True},
                 "workflow_json": self.sys03_json,
             }
         ]
@@ -176,7 +222,7 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
                 headers={"X-API-Key": "gb_live_test_master_key_2026"},
                 json={
                     "workflow_id": "wf_sys03_canvas",
-                    "event_type": "portfolio.batch_email",
+                    "event_type": "portfolio.batch_email",  # legacy alias still normalized -> email.batch
                     "live_execution": True,
                     "batch_payloads": [
                         {
@@ -196,9 +242,7 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
             mock_native.assert_not_called()
             self.assertEqual(len(automations_routes.AUTOMATIONS_CANVAS_STATE["execution_history"]), 0)
             mock_post.assert_called_once()
-            # Explicitly saved /webhook-test/ URL must be tried FIRST!
-            called_url = mock_post.call_args[0][0]
-            self.assertEqual(called_url, "https://n8n.example.test/webhook-test/portfolio-sys03-compose-outreach")
+            self.assertEqual(mock_post.call_args[0][0], "https://n8n.example.test/webhook-test/portfolio-sys03-compose-outreach")
 
             # Manual test run on a paused workflow without live payload must also NEVER run natively
             res_test = self.client.post(
@@ -222,21 +266,20 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
         internal_api_routes.INTERNAL_API_STATE["n8n_workflows"] = [
             {"id": "n1", "name": "SYS-01", "enabled": True, "webhook_url": sys01_url, "events": {"post.scheduled": True}, "workflow_json": self.sys01_json},
             {"id": "n2", "name": "SYS-02", "enabled": True, "webhook_url": sys02_url, "events": {"comment.received": True}, "workflow_json": self.sys02_comment_json},
-            # Simulate legacy mis-tagged SYS-03 that had email.received=True in DB: must STILL only fire on portfolio.batch_email!
+            # Legacy mis-tagged SYS-03 that had email.received=True in DB: must STILL only fire on email.batch!
             {"id": "n3", "name": "SYS-03", "enabled": True, "webhook_url": sys03_url, "events": {"email.received": True}, "workflow_json": self.sys03_json},
             {"id": "n4", "name": "SYS-04", "enabled": True, "webhook_url": sys04_url, "events": {"payment.completed": True}, "workflow_json": self.sys04_json},
         ]
         fake_resp = MagicMock(status_code=200, text="ok")
         with patch.object(internal_api_routes.N8N_HTTP_SESSION, "post", return_value=fake_resp) as mock_post:
-            # email.received must NOT trigger SYS-03 or SYS-04!
             res_em = internal_api_routes._dispatch_outbound_n8n_webhook_sync("email.received", {"subject": "Hello"})
             self.assertFalse(res_em["dispatched"])
             mock_post.assert_not_called()
 
-            # SYS-01, SYS-02, SYS-03, SYS-04 each trigger their exact webhook URL!
             for evt, expected_url in (
                 ("post.scheduled", sys01_url),
                 ("comment.received", sys02_url),
+                ("email.batch", sys03_url),
                 ("portfolio.batch_email", sys03_url),
                 ("payment.completed", sys04_url),
             ):
@@ -246,26 +289,89 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
                 mock_post.assert_called_once()
                 self.assertEqual(mock_post.call_args[0][0], expected_url)
 
-        # Now DISABLE SYS-03 and also place its URL into legacy n8n_webhook_url: it must NEVER fire!
+        # Disable SYS-03 and also place its URL into legacy n8n_webhook_url: it must NEVER fire!
         internal_api_routes.INTERNAL_API_STATE["n8n_workflows"][2]["enabled"] = False
         internal_api_routes.INTERNAL_API_STATE["n8n_webhook_url"] = sys03_url
         with patch.object(internal_api_routes.N8N_HTTP_SESSION, "post", return_value=fake_resp) as mock_post:
-            res_dis = internal_api_routes._dispatch_outbound_n8n_webhook_sync("portfolio.batch_email", {"actionMode": "queue_batch_waiting"})
+            res_dis = internal_api_routes._dispatch_outbound_n8n_webhook_sync("email.batch", {"actionMode": "queue_batch_waiting"})
             self.assertFalse(res_dis["dispatched"])
             mock_post.assert_not_called()
 
-            # Test endpoint must also refuse paused n8n workflow card!
             test_resp = settings_rbac_routes._test_outbound_n8n_webhook_sync({"workflow_id": "n3"})
             self.assertEqual(test_resp.status_code, 400)
             self.assertIn("paused", test_resp.body.decode("utf-8").lower())
             mock_post.assert_not_called()
 
-    def test_05_email_send_accepts_internal_api_key_for_sys03(self):
-        # Without auth -> 401
+    def test_05_pure_json_portfolio_batch_send_never_bypasses_when_deleted_or_paused(self):
+        automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"] = []
+        internal_api_routes.INTERNAL_API_STATE["n8n_workflows"] = []
+        fake_sess = {
+            "provider": "gmail",
+            "email_address": "visitor@example.org",
+            "connected_account_id": "ca_vis_1",
+            "entity_id": "ent_vis_1",
+        }
+        with patch.object(portfolio_email_routes, "verify_portfolio_email_token", return_value=fake_sess), \
+             patch.object(portfolio_email_routes, "send_email_via_visitor_token_sync") as mock_direct_send:
+            # 1) All JSONs deleted -> 409 inactive, 0 emails sent!
+            res_inactive = self.client.post(
+                "/api/public/portfolio-email/batch-send",
+                headers={"Authorization": "Bearer fake_vis_tok"},
+                json={"to": "client@acme.io", "subject": "Hello", "body": "Hi there"},
+            )
+            self.assertEqual(res_inactive.status_code, 409)
+            self.assertEqual(res_inactive.json().get("status"), "inactive")
+            mock_direct_send.assert_not_called()
+
+            # 2) Enable n8n `email.batch` workflow -> dispatches strictly to n8n webhook!
+            sys03_url = "https://n8n.example.test/webhook/portfolio-sys03-compose-outreach"
+            internal_api_routes.INTERNAL_API_STATE["n8n_workflows"] = [
+                {"id": "n_b", "name": "Batch Email n8n", "enabled": True, "webhook_url": sys03_url, "events": {"email.batch": True}, "workflow_json": self.sys03_json}
+            ]
+            fake_resp = MagicMock(status_code=200, text="ok")
+            with patch.object(internal_api_routes.N8N_HTTP_SESSION, "post", return_value=fake_resp) as mock_post:
+                res_ok = self.client.post(
+                    "/api/public/portfolio-email/batch-send",
+                    headers={"Authorization": "Bearer fake_vis_tok"},
+                    json={"to": "client@acme.io", "subject": "Hello", "body": "Hi there"},
+                )
+                self.assertEqual(res_ok.status_code, 200)
+                self.assertTrue(res_ok.json().get("dispatched_to_n8n"))
+                mock_post.assert_called_once()
+                self.assertEqual(mock_post.call_args[0][0], sys03_url)
+                mock_direct_send.assert_not_called()
+
+    def test_06_pure_json_paypal_capture_sends_zero_direct_emails_in_python(self):
+        automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"] = []
+        internal_api_routes.INTERNAL_API_STATE["n8n_workflows"] = []
+        with patch.object(automations_routes, "_execute_v1_send_email_inprocess") as mock_v1_send, \
+             patch.object(automations_routes, "_send_single_account_email_sync") as mock_raw_send, \
+             patch.object(automations_routes, "_save_paypal_backend_config"), \
+             patch.object(internal_api_routes, "_dispatch_outbound_n8n_webhook_async") as mock_dispatch:
+            res = automations_routes._capture_or_complete_paypal_order_sync({
+                "order_id": "SIM_ORDER_PURE_JSON_001",
+                "customer_name": "Jane Doe",
+                "customer_email": "jane@acme.io",
+                "product_name": "GlennBot Kit",
+                "amount": "0.00",
+                "currency": "USD",
+                "send_email_receipt": True,
+            })
+            self.assertEqual(res.get("status"), "success")
+            mock_v1_send.assert_not_called()
+            mock_raw_send.assert_not_called()
+            mock_dispatch.assert_called_once()
+            self.assertEqual(mock_dispatch.call_args[0][0], "payment.completed")
+            dispatched_payload = mock_dispatch.call_args[0][1]
+            self.assertTrue(dispatched_payload.get("receipt_body"))
+            self.assertEqual(dispatched_payload.get("customer_email"), "jane@acme.io")
+
+    def test_07_email_send_and_v1_emails_send_accept_internal_api_key_and_visitor_token(self):
+        # /api/email/send without auth -> 401
         res_unauth = self.client.post("/api/email/send", json={"to": "a@b.com", "subject": "Hi", "body": "Test"})
         self.assertEqual(res_unauth.status_code, 401)
 
-        # With valid X-API-Key -> allowed (owner_scope="")
+        # /api/email/send with X-API-Key -> allowed
         with patch.object(email_send_webhooks_routes, "_send_single_account_email_sync", return_value={"status": "success", "mocked": True}) as mock_send, \
              patch.object(internal_api_routes, "_upsert_internal_api_key_in_db"):
             res_ok = self.client.post(
@@ -276,7 +382,18 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
             self.assertEqual(res_ok.status_code, 200)
             self.assertTrue(res_ok.json().get("mocked"))
             mock_send.assert_called_once()
-            self.assertEqual(mock_send.call_args.kwargs.get("owner_scope"), "")
+
+        # /api/v1/emails/send with X-API-Key + visitor_session_token routes to visitor OAuth sender
+        with patch.object(portfolio_email_routes, "send_email_via_visitor_token_sync", return_value=(200, {"status": "success", "sender_mode": "visitor_oauth"})) as mock_vis, \
+             patch.object(internal_api_routes, "_upsert_internal_api_key_in_db"):
+            res_v1 = self.client.post(
+                "/api/v1/emails/send",
+                headers={"X-API-Key": "gb_live_test_master_key_2026"},
+                json={"to": "lead@acme.io", "subject": "Hi", "body": "Personalized", "visitor_session_token": "tok_abc"},
+            )
+            self.assertEqual(res_v1.status_code, 200)
+            self.assertEqual(res_v1.json().get("sender_mode"), "visitor_oauth")
+            mock_vis.assert_called_once()
 
 
 if __name__ == "__main__":

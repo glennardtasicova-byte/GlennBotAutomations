@@ -808,54 +808,90 @@ POST /api/v1/contacts/sync</pre>
         </div>
         <div class="space-y-1.5">
          <span class="text-[11px] font-semibold text-slate-300 block">Auto-Detected Events to Forward to n8n (Customizable):</span>
-         <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2 text-xs">
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-           <input type="checkbox" id="iapi-new-wf-evt-email" class="accent-cyan-400">
-           <span>New Email (<code class="text-gb-cyan text-[10px]">email.received</code>)</span>
+         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer min-w-0">
+           <input type="checkbox" id="iapi-new-wf-evt-email" class="accent-cyan-400 shrink-0">
+           <div class="min-w-0 leading-tight">
+            <div class="font-semibold text-slate-200 truncate">New Email</div>
+            <code class="block text-gb-cyan text-[10px] truncate">email.received</code>
+           </div>
           </label>
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-           <input type="checkbox" id="iapi-new-wf-evt-comment" class="accent-cyan-400">
-           <span>Comment / Page Reply (<code class="text-gb-cyan text-[10px]">comment.received</code>)</span>
+          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer min-w-0">
+           <input type="checkbox" id="iapi-new-wf-evt-comment" class="accent-cyan-400 shrink-0">
+           <div class="min-w-0 leading-tight">
+            <div class="font-semibold text-slate-200 truncate">Comment / Page Reply</div>
+            <code class="block text-gb-cyan text-[10px] truncate">comment.received</code>
+           </div>
           </label>
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-           <input type="checkbox" id="iapi-new-wf-evt-message" class="accent-cyan-400">
-           <span>New Chat DM (<code class="text-gb-cyan text-[10px]">message.received</code>)</span>
+          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer min-w-0">
+           <input type="checkbox" id="iapi-new-wf-evt-message" class="accent-cyan-400 shrink-0">
+           <div class="min-w-0 leading-tight">
+            <div class="font-semibold text-slate-200 truncate">New Chat DM</div>
+            <code class="block text-gb-cyan text-[10px] truncate">message.received</code>
+           </div>
           </label>
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-           <input type="checkbox" id="iapi-new-wf-evt-sms-received" class="accent-cyan-400">
-           <span>Inbound SMS (<code class="text-gb-cyan text-[10px]">sms.received</code>)</span>
+          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer min-w-0">
+           <input type="checkbox" id="iapi-new-wf-evt-sms-received" class="accent-cyan-400 shrink-0">
+           <div class="min-w-0 leading-tight">
+            <div class="font-semibold text-slate-200 truncate">Inbound SMS</div>
+            <code class="block text-gb-cyan text-[10px] truncate">sms.received</code>
+           </div>
           </label>
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-           <input type="checkbox" id="iapi-new-wf-evt-sms-sent" class="accent-cyan-400">
-           <span>Outbound SMS (<code class="text-gb-cyan text-[10px]">sms.sent</code>)</span>
+          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer min-w-0">
+           <input type="checkbox" id="iapi-new-wf-evt-sms-sent" class="accent-cyan-400 shrink-0">
+           <div class="min-w-0 leading-tight">
+            <div class="font-semibold text-slate-200 truncate">Outbound SMS</div>
+            <code class="block text-gb-cyan text-[10px] truncate">sms.sent</code>
+           </div>
           </label>
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-           <input type="checkbox" id="iapi-new-wf-evt-cal-scheduled" class="accent-cyan-400">
-           <span>Appt Booked (<code class="text-emerald-300 text-[10px]">calendar.scheduled</code>)</span>
+          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer min-w-0">
+           <input type="checkbox" id="iapi-new-wf-evt-cal-scheduled" class="accent-emerald-400 shrink-0">
+           <div class="min-w-0 leading-tight">
+            <div class="font-semibold text-slate-200 truncate">Appt Booked</div>
+            <code class="block text-emerald-300 text-[10px] truncate">calendar.scheduled</code>
+           </div>
           </label>
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-           <input type="checkbox" id="iapi-new-wf-evt-cal-rescheduled" class="accent-cyan-400">
-           <span>Appt Rescheduled (<code class="text-amber-300 text-[10px]">calendar.rescheduled</code>)</span>
+          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer min-w-0">
+           <input type="checkbox" id="iapi-new-wf-evt-cal-rescheduled" class="accent-amber-400 shrink-0">
+           <div class="min-w-0 leading-tight">
+            <div class="font-semibold text-slate-200 truncate">Appt Rescheduled</div>
+            <code class="block text-amber-300 text-[10px] truncate">calendar.rescheduled</code>
+           </div>
           </label>
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-           <input type="checkbox" id="iapi-new-wf-evt-cal-cancelled" class="accent-cyan-400">
-           <span>Appt Cancelled (<code class="text-rose-300 text-[10px]">calendar.cancelled</code>)</span>
+          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer min-w-0">
+           <input type="checkbox" id="iapi-new-wf-evt-cal-cancelled" class="accent-rose-400 shrink-0">
+           <div class="min-w-0 leading-tight">
+            <div class="font-semibold text-slate-200 truncate">Appt Cancelled</div>
+            <code class="block text-rose-300 text-[10px] truncate">calendar.cancelled</code>
+           </div>
           </label>
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-           <input type="checkbox" id="iapi-new-wf-evt-contact" class="accent-cyan-400">
-           <span>Contact Saved (<code class="text-gb-cyan text-[10px]">contact.saved</code>)</span>
+          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer min-w-0">
+           <input type="checkbox" id="iapi-new-wf-evt-contact" class="accent-cyan-400 shrink-0">
+           <div class="min-w-0 leading-tight">
+            <div class="font-semibold text-slate-200 truncate">Contact Saved</div>
+            <code class="block text-gb-cyan text-[10px] truncate">contact.saved</code>
+           </div>
           </label>
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-           <input type="checkbox" id="iapi-new-wf-evt-post" class="accent-cyan-400">
-           <span>Post Queued (<code class="text-gb-cyan text-[10px]">post.scheduled</code>)</span>
+          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer min-w-0">
+           <input type="checkbox" id="iapi-new-wf-evt-post" class="accent-cyan-400 shrink-0">
+           <div class="min-w-0 leading-tight">
+            <div class="font-semibold text-slate-200 truncate">Post Queued</div>
+            <code class="block text-gb-cyan text-[10px] truncate">post.scheduled</code>
+           </div>
           </label>
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-           <input type="checkbox" id="iapi-new-wf-evt-portfolio-batch" class="accent-fuchsia-400">
-           <span>SYS-03 Batch Email (<code class="text-fuchsia-300 text-[10px]">portfolio.batch_email</code>)</span>
+          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer min-w-0">
+           <input type="checkbox" id="iapi-new-wf-evt-email-batch" class="accent-fuchsia-400 shrink-0">
+           <div class="min-w-0 leading-tight">
+            <div class="font-semibold text-slate-200 truncate">Batch Email</div>
+            <code class="block text-fuchsia-300 text-[10px] truncate">email.batch</code>
+           </div>
           </label>
-          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-           <input type="checkbox" id="iapi-new-wf-evt-payment-completed" class="accent-emerald-400">
-           <span>SYS-04 PayPal Paid (<code class="text-emerald-300 text-[10px]">payment.completed</code>)</span>
+          <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer min-w-0">
+           <input type="checkbox" id="iapi-new-wf-evt-payment-completed" class="accent-emerald-400 shrink-0">
+           <div class="min-w-0 leading-tight">
+            <div class="font-semibold text-slate-200 truncate">Payment Completed</div>
+            <code class="block text-emerald-300 text-[10px] truncate">payment.completed</code>
+           </div>
           </label>
          </div>
         </div>

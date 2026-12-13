@@ -1057,6 +1057,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   "customerEmail": str(wb.get("customer_email") or "").strip(),
   "receiptFromEmail": receipt_from,
   "receiptSubject": str(wb.get("receipt_subject") or receipt_obj.get("receipt_subject") or "").strip(),
+  "receiptBody": receipt_body,
   }
  # 1. Native fast-path for ANY Thread-Grouping Code node (`Group Comment Thread into Single Row` / `Group Thread & Find Matching Row`)
  is_custom_pipe_or_dm_code = any(
@@ -2567,11 +2568,14 @@ wait_for_completion: bool = False
       return []
   else:
    dedup_key = ""
+  # Normalize legacy portfolio.batch_email alias -> generic email.batch event
+  if event_type == "portfolio.batch_email":
+   event_type = "email.batch"
   state = _load_automations_canvas_state(force_cloud=False)
   # STRICT RULE: Automations Modal native engine ONLY runs workflows explicitly saved
   # in AUTOMATIONS_CANVAS_STATE["workflows"] whose `active` flag is strictly True.
   # Never pull workflows from Internal API (n8n) `n8n_workflows` into the native Automations Modal
-  # engine, and NEVER execute any workflow whose `active` state is False (PAUSED).
+  # engine, and NEVER execute any workflow whose `active` state is False (PAUSED) or deleted.
   workflows: List[Dict[str, Any]] = list(state.get("workflows") or [])
   for wf in workflows:
    if not isinstance(wf, dict) or not bool(wf.get("active", False)):
@@ -2583,14 +2587,16 @@ wait_for_completion: bool = False
    has_explicit_evts = any(bool(v) for v in evts.values())
    is_sms_evt = event_type in ("sms.sent", "sms.received")
    raw_wf_low = json.dumps(wf_json, ensure_ascii=False).lower()
-   is_portfolio_batch_wf = (
+   is_batch_email_wf = (
    _canonical_automation_slot(wf) == "glennbot_portfolio_batch_email"
    or "compose.xlsx" in raw_wf_low
    or "portfolio-sys03" in raw_wf_low
+   or "email.batch" in raw_wf_low
    )
-   if is_portfolio_batch_wf and event_type not in ("portfolio.batch_email", "n8n.test"):
+   if is_batch_email_wf and event_type not in ("email.batch", "n8n.test"):
     continue
-   if event_type == "portfolio.batch_email" and not is_portfolio_batch_wf and not evts.get("portfolio.batch_email", False):
+   has_batch_evt = bool(evts.get("email.batch", False) or evts.get("portfolio.batch_email", False))
+   if event_type == "email.batch" and not is_batch_email_wf and not has_batch_evt:
     continue
    is_paid_customer_wf = (
    _canonical_automation_slot(wf) == "glennbot_portfolio_paid_customer"
@@ -2610,7 +2616,7 @@ wait_for_completion: bool = False
    if (
    event_type == "n8n.test"
    or evts.get(event_type, False)
-   or (event_type == "portfolio.batch_email" and is_portfolio_batch_wf)
+   or (event_type == "email.batch" and (is_batch_email_wf or has_batch_evt))
    or (event_type == "payment.completed" and is_paid_customer_wf)
    or (is_sms_evt and evts.get("message.received", False))
    or is_comment_wf
@@ -2851,32 +2857,50 @@ async def api_execute_automations_canvas_workflow(request: Request):
     matched_wf = next((w for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w) == probe_slot), None)
    if not matched_wf and probe_name:
     matched_wf = next((w for w in canvas_wfs if isinstance(w, dict) and str(w.get("name") or "").strip().lower() == probe_name), None)
-  if not matched_wf and str(body.get("event_type") or "").strip() == "portfolio.batch_email":
-   matched_wf = next((w for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w) == "glennbot_portfolio_batch_email"), None)
-  if not matched_wf and str(body.get("event_type") or "").strip() == "payment.completed":
-   matched_wf = next((w for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w) == "glennbot_portfolio_paid_customer"), None)
+  raw_evt_in = str(body.get("event_type") or "").strip()
+  if raw_evt_in == "portfolio.batch_email":
+   raw_evt_in = "email.batch"
+  if not matched_wf and raw_evt_in == "email.batch":
+   matched_wf = next(
+    (
+     w for w in canvas_wfs
+     if isinstance(w, dict) and (
+      bool((w.get("events") or {}).get("email.batch"))
+      or bool((w.get("events") or {}).get("portfolio.batch_email"))
+      or _canonical_automation_slot(w) == "glennbot_portfolio_batch_email"
+     )
+    ),
+    None,
+   )
+  if not matched_wf and raw_evt_in == "payment.completed":
+   matched_wf = next(
+    (
+     w for w in canvas_wfs
+     if isinstance(w, dict) and (
+      bool((w.get("events") or {}).get("payment.completed"))
+      or _canonical_automation_slot(w) == "glennbot_portfolio_paid_customer"
+     )
+    ),
+    None,
+   )
   if not wf_json and matched_wf:
    wf_json = matched_wf.get("workflow_json")
   patched_json = _auto_inject_credentials_into_workflow_json(wf_json, live_base_api) if (isinstance(wf_json, dict) and isinstance(wf_json.get("nodes"), list)) else None
   analysis = _analyze_n8n_workflow_json(patched_json) if patched_json else {"events": {}, "detected_conditions": []}
   evts = (matched_wf or {}).get("events") or analysis.get("events") or {}
-  sim_event = str(body.get("event_type") or "").strip()
+  sim_event = raw_evt_in
   if not sim_event:
    sim_event = next((k for k, v in evts.items() if v), "comment.received")
+  if sim_event == "portfolio.batch_email":
+   sim_event = "email.batch"
   is_test_flag = bool(body.get("is_test_run", True))
   if body.get("live_execution") is True or body.get("is_test_run") is False:
    is_test_flag = False
   batch_payloads = body.get("batch_payloads") if isinstance(body.get("batch_payloads"), list) else None
-  is_live_dispatch = (not is_test_flag) or (sim_event in ("portfolio.batch_email", "payment.completed") and (bool(batch_payloads) or isinstance(body.get("test_payload"), dict) or isinstance(body.get("payload"), dict)))
-  # STRICT PAUSED GUARD: Never execute in Automations Modal if the saved canvas workflow is PAUSED (`active == False`)
-  if matched_wf is not None:
-   is_canvas_active = bool(matched_wf.get("active", False))
-  elif "active" in body:
-   is_canvas_active = bool(body.get("active"))
-  elif isinstance(wf_json, dict) and "active" in wf_json:
-   is_canvas_active = bool(wf_json.get("active"))
-  else:
-   is_canvas_active = False
+  is_live_dispatch = (not is_test_flag) or (sim_event in ("email.batch", "payment.completed") and (bool(batch_payloads) or isinstance(body.get("test_payload"), dict) or isinstance(body.get("payload"), dict)))
+  # STRICT PURE-JSON GUARD: Never execute in Automations Modal if the workflow is DELETED (`matched_wf is None`) or PAUSED (`active == False`)!
+  is_deleted_or_missing = matched_wf is None
+  is_canvas_active = bool(matched_wf is not None and matched_wf.get("active", False))
   # Forward live payloads to any enabled Internal API (n8n) workflow matching `sim_event`!
   n8n_dispatch_results: List[Dict[str, Any]] = []
   n8n_dispatched_any = False
@@ -2899,28 +2923,35 @@ async def api_execute_automations_canvas_workflow(request: Request):
       n8n_dispatch_results.append({"dispatched": False, "error": str(n8n_exc)})
   if not is_canvas_active:
    wf_label = str((matched_wf or {}).get("name") or (patched_json or {}).get("name") or "Automation Workflow")
+   state_word = "NOT INSTALLED (deleted)" if is_deleted_or_missing else "PAUSED"
    if n8n_dispatched_any:
     return {
     "status": "success",
     "skipped_canvas_paused": True,
+    "deleted_or_missing": is_deleted_or_missing,
     "dispatched_to_n8n": True,
     "n8n_results": n8n_dispatch_results,
     "workflow_name": wf_label,
     "event_type": sim_event,
     "steps_count": 0,
     "duration_ms": 0,
-    "message": f"Automations Modal '{wf_label}' is PAUSED (skipped native run) — forwarded '{sim_event}' to Internal API (n8n) webhook!"
+    "message": f"Automations Modal '{wf_label}' is {state_word} (skipped native run) — forwarded '{sim_event}' to Internal API (n8n) webhook!"
     }, None
    return {
-   "status": "paused",
+   "status": "inactive" if is_deleted_or_missing else "paused",
    "skipped_canvas_paused": True,
+   "deleted_or_missing": is_deleted_or_missing,
    "dispatched_to_n8n": False,
    "n8n_results": n8n_dispatch_results,
    "workflow_name": wf_label,
    "event_type": sim_event,
    "steps_count": 0,
    "duration_ms": 0,
-   "message": f"Workflow '{wf_label}' is PAUSED in Automations Modal and will never execute while paused."
+   "message": (
+    f"No active JSON workflow installed for '{sim_event}' in Automations Modal or Internal API (n8n). Nothing executed."
+    if is_deleted_or_missing
+    else f"Workflow '{wf_label}' is PAUSED in Automations Modal and will never execute while paused."
+   )
    }, None
   if not patched_json:
    return None, "Please load or upload a valid .JSON workflow on the Automations Canvas first."
@@ -2982,7 +3013,8 @@ async def api_execute_automations_canvas_workflow(request: Request):
  if res_obj.get("skipped_canvas_paused"):
   return {
   "status": res_obj.get("status", "paused"),
-  "paused": True,
+  "paused": bool(not res_obj.get("deleted_or_missing", False)),
+  "deleted_or_missing": bool(res_obj.get("deleted_or_missing", False)),
   "skipped_canvas_paused": True,
   "dispatched_to_n8n": bool(res_obj.get("dispatched_to_n8n", False)),
   "n8n_results": res_obj.get("n8n_results") or [],
@@ -4014,6 +4046,13 @@ def _execute_v1_send_email_inprocess(body: Dict[str, Any], is_test_run: bool = F
  if matched_acc:
   acc_id = str(matched_acc.get("id") or "")
   from_em = str(matched_acc.get("email_address") or from_em)
+ if not raw_to or "@" not in raw_to:
+  return {
+  "status": "skipped",
+  "reason": "No valid recipient email address provided.",
+  "action": "no_email_sent"
+  }
+ visitor_tok = str(body.get("visitor_session_token") or body.get("visitorSessionToken") or "").strip()
  if (
  is_test_run
  or msg_id_in.startswith("test_msg_")
@@ -4030,11 +4069,22 @@ def _execute_v1_send_email_inprocess(body: Dict[str, Any], is_test_run: bool = F
   "account_id": acc_id,
   "from_email": from_em or "glennard.tasico.va@gmail.com",
   "to": raw_to or "test.sender@example.com",
-  "subject": subj_in if subj_in.lower().startswith("re:") else f"Re: {subj_in}",
+  "subject": subj_in,
   "sent_body": body_text,
   "attached_file_ids": attached_file_ids,
-  "message": f"Test Verified! In live production, receiving account '{from_em or 'glennard.tasico.va@gmail.com'}' will automatically reply '{body_text}'{att_info} to '{raw_to}'."
+  "message": f"Test Verified! In live production, account '{from_em or 'glennard.tasico.va@gmail.com'}' will automatically email '{raw_to}'{att_info}."
   }
+ if visitor_tok:
+  from routers.portfolio_email_routes import send_email_via_visitor_token_sync
+  st_code, v_res = send_email_via_visitor_token_sync(
+   token=visitor_tok,
+   to_email=raw_to,
+   subject=subj_in,
+   body_text=body_text,
+  )
+  if isinstance(v_res, dict) and st_code >= 400:
+   v_res.setdefault("status_code", st_code)
+  return v_res
  if not acc_id:
   return {"status": "error", "message": "No connected email account found to send from.", "status_code": 404}
  body["account_id"] = acc_id
@@ -4297,15 +4347,16 @@ def _get_paypal_oauth_token_sync() -> Tuple[str, str, str]:
    last_err = f"PayPal {mode_name} connection error: {ex}"
  raise RuntimeError(last_err or "Failed to authenticate with PayPal OAuth2.")
 
-def _send_paypal_digital_product_receipt_email_sync(payment_record: Dict[str, Any]) -> Dict[str, Any]:
+def _build_paypal_receipt_metadata(payment_record: Dict[str, Any]) -> Dict[str, Any]:
  """
-    Automatically emails the customer their digital product download & payment receipt
-    from GlennBot's connected Gmail account (`glennard.tasico.va@gmail.com`) whenever
-    a PayPal payment or SYS-04 Test Payment is completed.
+    Builds formatted receipt metadata (`receipt_from_email`, `receipt_to_email`, `receipt_subject`,
+    `receipt_body`, `amount_paid`) for the `payment.completed` webhook/automation event payload.
+    STRICT PURE-JSON RULE: Does NOT send any email directly in Python — the active JSON workflow
+    (in Automations Modal or n8n) executes its own Send Email node via POST /api/v1/emails/send!
     """
  cust_email = str(payment_record.get("customer_email") or "").strip()
- cust_name = str(payment_record.get("customer_name") or "").strip() or (cust_email.split("@")[0].replace(".", " ").title() if cust_email and "@" in cust_email else "Portfolio Customer")
- prod_name = str(payment_record.get("product_name") or "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)").strip()
+ cust_name = str(payment_record.get("customer_name") or "").strip() or (cust_email.split("@")[0].replace(".", " ").title() if cust_email and "@" in cust_email else "Customer")
+ prod_name = str(payment_record.get("product_name") or "GlennBot Digital Automation Blueprint & Template Pack").strip()
  amount_str = str(payment_record.get("amount") or "0.00").strip()
  currency_str = str(payment_record.get("currency") or "USD").strip().upper()
  order_id = str(payment_record.get("order_id") or "").strip()
@@ -4314,7 +4365,7 @@ def _send_paypal_digital_product_receipt_email_sync(payment_record: Dict[str, An
  subject = f"Payment Confirmed & Digital Product Access: {prod_name} (Order #{order_id})"
  body_text = (
  f"Dear {cust_name},\n\n"
- f"Thank you for testing our automated payment workflow! Your PayPal transaction for \"{prod_name}\" has been verified and processed automatically by GlennBot Automations (SYS-04 Payment & Digital Product Fulfillment Engine).\n\n"
+ f"Thank you for testing our automated payment workflow! Your PayPal transaction for \"{prod_name}\" has been verified and processed automatically by GlennBot Automations.\n\n"
  f"PAYMENT & ORDER RECEIPT:\n"
  f"• Product: {prod_name}\n"
  f"• Amount Paid: ${amount_str} {currency_str} (Free Sample Test Payment)\n"
@@ -4330,27 +4381,14 @@ def _send_paypal_digital_product_receipt_email_sync(payment_record: Dict[str, An
  f"Glennard R. Tasico\n"
  f"AI Automation Specialist & Full-Stack Web Developer"
  )
- receipt_meta = {
+ return {
+ "status": "delegated_to_workflow",
  "receipt_from_email": "glennard.tasico.va@gmail.com",
  "receipt_to_email": cust_email,
  "receipt_subject": subject,
  "receipt_body": body_text,
  "amount_paid": f"${amount_str} {currency_str} (Free Sample Test Payment)",
  }
- if not cust_email or "@" not in cust_email:
-  return {"status": "skipped", "reason": "No customer_email provided for receipt.", **receipt_meta}
- try:
-  email_res = _execute_v1_send_email_inprocess({
-  "from_email": "glennard.tasico.va@gmail.com",
-  "to": cust_email,
-  "subject": subject,
-  "body": body_text
-  }, is_test_run=False)
-  if isinstance(email_res, dict):
-   return {**receipt_meta, **email_res}
-  return {"status": "success", "result": email_res, **receipt_meta}
- except Exception as em_err:
-  return {"status": "error", "message": str(em_err), **receipt_meta}
 
 @router.get("/api/paypal/config")
 @router.get("/api/v1/paypal/config")
@@ -4680,7 +4718,9 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
  "customer_email": final_email,
  "paid_at": paid_at_str
  }
- email_receipt_result: Dict[str, Any] = _send_paypal_digital_product_receipt_email_sync(payment_record) if send_email_flag else {"status": "skipped", "receipt_from_email": "glennard.tasico.va@gmail.com", "receipt_subject": "", "receipt_body": ""}
+ # STRICT PURE-JSON RULE: Never send receipt emails or write spreadsheets directly in Python!
+ # Build formatted receipt fields and emit `payment.completed` to active JSON workflows (n8n / Automations Modal).
+ email_receipt_result: Dict[str, Any] = _build_paypal_receipt_metadata(payment_record) if send_email_flag else {"status": "skipped", "receipt_from_email": "glennard.tasico.va@gmail.com", "receipt_subject": "", "receipt_body": "", "amount_paid": f"${amt_val} {curr} (Free Sample Test Payment)"}
  payment_record["email_receipt"] = email_receipt_result
  payment_record["receipt_from_email"] = str(email_receipt_result.get("receipt_from_email") or "glennard.tasico.va@gmail.com")
  payment_record["receipt_subject"] = str(email_receipt_result.get("receipt_subject") or "")
@@ -4702,11 +4742,7 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
    print(f"[PayPal payment.completed] Fallback dashboard automation warning: {exc2}")
  return {
  "status": "success",
- "message": (
- f"PayPal Payment (${amt_val} {curr}) completed and digital product confirmation email sent to {final_email}!"
- if (final_email and email_receipt_result.get("status") == "success")
- else f"PayPal Payment (${amt_val} {curr}) completed for Order #{order_id}!"
- ),
+ "message": f"PayPal Payment (${amt_val} {curr}) completed for Order #{order_id}! Dispatched 'payment.completed' event to active automation workflows.",
  "order_id": order_id,
  "capture_id": capture_id,
  "paypal_status": paypal_status,

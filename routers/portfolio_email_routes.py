@@ -886,9 +886,10 @@ def send_email_via_visitor_token_sync(
 @router.post("/api/public/portfolio-email/batch-send")
 async def api_portfolio_email_batch_send(request: Request):
     """
-    Public SYS-03 batch outreach dispatch endpoint allowing a Portfolio visitor
-    to send personalized emails to their imported contacts using their own
-    browser-cached Google Gmail or Microsoft Outlook Composio OAuth session.
+    Triggers the generic `email.batch` automation event strictly through active JSON workflows
+    (Automations Modal and/or Internal API n8n webhooks).
+    STRICT PURE-JSON RULE: Never sends emails directly in Python when no active/enabled
+    `email.batch` workflow JSON exists!
     """
     try:
         body = await request.json()
@@ -896,25 +897,73 @@ async def api_portfolio_email_batch_send(request: Request):
         return JSONResponse({"status": "error", "message": "Invalid JSON request body."}, status_code=400)
 
     token = _extract_bearer_or_body_token(request, body)
-    to_email = str(body.get("to") or body.get("recipient_email") or body.get("email") or "").strip()
-    subject = str(body.get("subject") or "").strip()
-    body_text = str(body.get("body") or body.get("message") or "").strip()
-    client_ip = (
-        str(request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-        or (request.client.host if request.client else "")
-    )
-    status_code, payload = await run_in_threadpool(
-        lambda: send_email_via_visitor_token_sync(
-            token=token,
-            to_email=to_email,
-            subject=subject,
-            body_text=body_text,
-            client_ip=client_ip,
+    sess = verify_portfolio_email_token(token)
+    if not sess:
+        return JSONResponse(
+            {
+                "status": "error",
+                "message": "Your Gmail/Outlook OAuth session has expired or is invalid. Please reconnect your email account.",
+            },
+            status_code=401,
         )
-    )
-    if status_code != 200:
-        return JSONResponse(payload, status_code=status_code)
-    return payload
+
+    to_email = str(body.get("to") or body.get("recipient_email") or body.get("email") or body.get("emailAddress") or "").strip()
+    if not to_email or not _EMAIL_RE.match(to_email):
+        return JSONResponse({"status": "error", "message": "A valid recipient email address is required."}, status_code=400)
+    subject = str(body.get("subject") or body.get("personalizedSubject") or "").strip()
+    body_text = str(body.get("body") or body.get("message") or body.get("personalizedMessage") or "").strip()
+    if not body_text:
+        return JSONResponse({"status": "error", "message": "Email message body cannot be empty."}, status_code=400)
+
+    event_payload = {
+        "actionMode": str(body.get("actionMode") or "send_and_mark_done").strip(),
+        "composedMessageRaw": str(body.get("composedMessageRaw") or body_text).strip(),
+        "subjectTemplate": str(body.get("subjectTemplate") or subject or "Custom Outreach Message").strip(),
+        "personalizedSubject": subject or "Custom Outreach Message",
+        "personalizedMessage": body_text,
+        "firstName": str(body.get("firstName") or body.get("first_name") or "").strip(),
+        "middleName": str(body.get("middleName") or body.get("middle_name") or "").strip(),
+        "lastName": str(body.get("lastName") or body.get("last_name") or "").strip(),
+        "companyName": str(body.get("companyName") or body.get("company_name") or "").strip(),
+        "emailAddress": to_email,
+        "contactNumber": str(body.get("contactNumber") or body.get("contact_number") or "").strip(),
+        "batchRowKey": str(body.get("batchRowKey") or body.get("batch_row_key") or f"batch_row_{to_email}").strip(),
+        "visitorSessionToken": token,
+        "visitor_session_token": token,
+    }
+
+    def _dispatch_batch_via_json_only():
+        from routers.internal_api_routes import _dispatch_outbound_n8n_webhook_sync
+        from routers.automations_routes import _execute_active_dashboard_automations_for_event
+
+        n8n_res = _dispatch_outbound_n8n_webhook_sync("email.batch", event_payload)
+        canvas_res = _execute_active_dashboard_automations_for_event("email.batch", event_payload, wait_for_completion=True)
+        n8n_ok = bool(isinstance(n8n_res, dict) and n8n_res.get("dispatched"))
+        canvas_ok = bool(isinstance(canvas_res, list) and len(canvas_res) > 0)
+        return n8n_ok, canvas_ok, n8n_res, canvas_res
+
+    n8n_ok, canvas_ok, n8n_res, canvas_res = await run_in_threadpool(_dispatch_batch_via_json_only)
+    if not n8n_ok and not canvas_ok:
+        return JSONResponse(
+            {
+                "status": "inactive",
+                "dispatched_to_n8n": False,
+                "canvas_executed": False,
+                "message": "No active Batch Email (email.batch) JSON workflow is enabled in Automations Modal or Internal API (n8n). Upload and activate a workflow JSON first.",
+            },
+            status_code=409,
+        )
+    return {
+        "status": "success",
+        "dispatched_to_n8n": n8n_ok,
+        "canvas_executed": canvas_ok,
+        "provider": sess["provider"],
+        "from_email": sess["email_address"],
+        "to_email": to_email,
+        "n8n_result": n8n_res,
+        "canvas_results": canvas_res,
+        "message": f"Triggered active 'email.batch' workflow JSON for {to_email}!",
+    }
 
 
 @router.post("/api/public/portfolio-email/disconnect")
