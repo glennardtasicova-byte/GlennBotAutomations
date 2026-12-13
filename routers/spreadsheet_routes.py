@@ -3127,6 +3127,13 @@ owner_scope: str = ""
   if any_changed:
    _save_spreadsheets_store()
   return workbooks, (any_changed or vault_changed)
+def _with_workbook_folder_meta(wb: Dict[str, Any]) -> Dict[str, Any]:
+ out = dict(wb)
+ sc = _record_owner_scope(out)
+ out["owner_scope"] = sc
+ out["folder_name"] = sc if sc else "Root"
+ return out
+
 @router.get("/api/spreadsheets")
 async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdrive: bool = True):
  owner_scope, is_admin = _resolve_drive_owner_scope(request)
@@ -3135,6 +3142,35 @@ async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdri
  def _sync_list():
   _load_spreadsheets_store(force_cloud=False)
   _load_files_vault_store(force_cloud=False)
+  if is_admin:
+   all_scopes = _discover_all_admin_drive_scopes(include_gdrive=bool(force or sync_gdrive))
+   combined_wbs: List[Dict[str, Any]] = []
+   seen_wids: Set[str] = set()
+   any_changed = False
+   for sc in all_scopes:
+    sc_wbs, sc_changed = _sync_spreadsheets_with_gdrive_and_vault(
+     force_gdrive_check=bool(force or sync_gdrive),
+     owner_scope=sc
+    )
+    if sc_changed:
+     any_changed = True
+    for w in sc_wbs:
+     wid = str(w.get("workbook_id") or w.get("file_id") or "")
+     if wid and wid in seen_wids:
+      continue
+     if wid:
+      seen_wids.add(wid)
+     combined_wbs.append(_with_workbook_folder_meta(w))
+   return {
+   "status": "success",
+   "count": len(combined_wbs),
+   "synced_with_gdrive": is_gdrive_authorized(),
+   "gdrive_folder_name": GOOGLE_DRIVE_FOLDER_NAME,
+   "drive_subfolder": "",
+   "is_admin": True,
+   "changed": any_changed,
+   "workbooks": combined_wbs
+   }
   workbooks, changed = _sync_spreadsheets_with_gdrive_and_vault(
    force_gdrive_check=bool(force or sync_gdrive),
    owner_scope=owner_scope
@@ -3145,23 +3181,67 @@ async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdri
   "synced_with_gdrive": is_gdrive_authorized(),
   "gdrive_folder_name": _get_folder_label_for_scope(owner_scope),
   "drive_subfolder": owner_scope,
+  "is_admin": False,
   "changed": changed,
-  "workbooks": workbooks
+  "workbooks": [_with_workbook_folder_meta(w) for w in workbooks]
   }
  return await run_in_threadpool(_sync_list)
 @router.get("/api/spreadsheets/{workbook_id}/sync")
 async def api_sync_single_spreadsheet(workbook_id: str, request: Request, force: bool = True):
  """
     Live Two-Way Auto-Sync endpoint polled by the Spread Sheet modal when a spreadsheet is selected.
-    Scoped to the caller's Drive folder (Admin root or user subfolder).
+    Master Admin can sync spreadsheets in Root or any user subfolder; non-admins are strictly scoped to their own folder.
     """
- owner_scope, _is_admin = _resolve_drive_owner_scope(request)
+ owner_scope, is_admin = _resolve_drive_owner_scope(request)
  if owner_scope == "__unauthenticated__":
   return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  clean_id = (workbook_id or "").strip()
  if not clean_id:
   return JSONResponse({"status": "error", "message": "Missing workbook_id."}, status_code=400)
  def _do_single_sync():
+  if is_admin:
+   sp_store = _load_spreadsheets_store(force_cloud=False)
+   existing_all = list(sp_store.get("workbooks") or [])
+   pre_match = next(
+   (
+   w for w in existing_all
+   if str(w.get("workbook_id") or "") == clean_id
+   or str(w.get("file_id") or "") == clean_id
+   or str(w.get("gdrive_file_id") or "") == clean_id
+   ),
+   None
+   )
+   target_scope = _record_owner_scope(pre_match) if pre_match else ""
+   if not pre_match:
+    v_store = _load_files_vault_store(force_cloud=False)
+    v_match = next(
+    (
+    f for f in (v_store.get("files") or [])
+    if str(f.get("file_id") or "") == clean_id
+    or str(f.get("gdrive_file_id") or "") == clean_id
+    ),
+    None
+    )
+    if v_match:
+     target_scope = _record_owner_scope(v_match)
+   synced_scope_wbs, changed = _sync_spreadsheets_with_gdrive_and_vault(
+   force_gdrive_check=bool(force),
+   target_id=clean_id,
+   owner_scope=target_scope
+   )
+   target = next(
+   (
+   w for w in synced_scope_wbs
+   if str(w.get("workbook_id") or "") == clean_id
+   or str(w.get("file_id") or "") == clean_id
+   or str(w.get("gdrive_file_id") or "") == clean_id
+   ),
+   None
+   )
+   all_wbs = [_with_workbook_folder_meta(w) for w in (SPREADSHEETS_STORE.get("workbooks") or []) if isinstance(w, dict)]
+   if not target:
+    return None, all_wbs, changed
+   return _with_workbook_folder_meta(target), all_wbs, changed
   workbooks, changed = _sync_spreadsheets_with_gdrive_and_vault(
   force_gdrive_check=bool(force),
   target_id=clean_id,
@@ -3176,9 +3256,10 @@ async def api_sync_single_spreadsheet(workbook_id: str, request: Request, force:
   ),
   None
   )
+  tagged_wbs = [_with_workbook_folder_meta(w) for w in workbooks]
   if not target:
-   return None, workbooks, changed
-  return target, workbooks, changed
+   return None, tagged_wbs, changed
+  return _with_workbook_folder_meta(target), tagged_wbs, changed
  target_wb, all_wbs, was_changed = await run_in_threadpool(_do_single_sync)
  if not target_wb:
   return JSONResponse({"status": "error", "message": f"Spreadsheet '{clean_id}' not found."}, status_code=404)
@@ -3187,6 +3268,7 @@ async def api_sync_single_spreadsheet(workbook_id: str, request: Request, force:
  "status": "success",
  "changed": was_changed,
  "synced_with_gdrive": is_gdrive_authorized(),
+ "is_admin": is_admin,
  "workbook": target_wb,
  "workbooks": all_wbs
  },
@@ -3258,6 +3340,7 @@ async def api_save_spreadsheet_to_gdrive(request: Request):
     break
   if existing_wb and not is_admin and _record_owner_scope(existing_wb) != owner_scope:
    raise PermissionError("Access denied: You cannot overwrite another user's spreadsheet.")
+  effective_scope = _record_owner_scope(existing_wb) if (is_admin and existing_wb is not None) else owner_scope
   py_file_id = req_file_id or (str(existing_wb.get("file_id") or "") if existing_wb else "")
   if not py_file_id:
    py_file_id = _generate_python_automation_file_id(existing_fids)
@@ -3280,12 +3363,12 @@ async def api_save_spreadsheet_to_gdrive(request: Request):
   xlsx_bytes = build_xlsx_bytes_from_sheets(normalized_sheets)
   wb_record: Dict[str, Any] = {
   "workbook_id": final_wb_id,
-  "owner_scope": owner_scope,
+  "owner_scope": effective_scope,
   "last_local_save_ts": now_save_ts,
   "last_edit_source": "glennbot",
   "obsolete_replaced_sigs": obsolete_sigs
   }
-  parent_folder_id = _ensure_drive_folder_for_scope(owner_scope) if owner_scope else ""
+  parent_folder_id = _ensure_drive_folder_for_scope(effective_scope) if effective_scope else ""
   gd_info = _upload_or_update_spreadsheet_on_gdrive(
   xlsx_bytes=xlsx_bytes,
   filename=save_filename,
@@ -3301,12 +3384,13 @@ async def api_save_spreadsheet_to_gdrive(request: Request):
   size_bytes=len(xlsx_bytes),
   gdrive_info=gd_info,
   workbook_id=final_wb_id,
-  owner_scope=owner_scope
+  owner_scope=effective_scope
   )
   now_str = datetime.now(manila_tz).strftime("%b %d, %Y %I:%M %p")
   wb_record.update({
   "workbook_id": final_wb_id,
-  "owner_scope": owner_scope,
+  "owner_scope": effective_scope,
+  "folder_name": effective_scope if effective_scope else "Root",
   "file_id": vault_rec["file_id"],
   "gdrive_file_id": gd_info["gdrive_file_id"],
   "gdrive_file_name": gd_info["gdrive_file_name"],
@@ -3332,18 +3416,23 @@ async def api_save_spreadsheet_to_gdrive(request: Request):
   with SPREADSHEETS_LOCK:
    SPREADSHEETS_STORE["workbooks"] = workbooks
   _save_spreadsheets_store()
-  scoped_wbs = [w for w in workbooks if _record_owner_scope(w) == owner_scope]
-  refreshed_vault = [
-   _refresh_vault_file_entry_urls(f)
-   for f in (FILES_VAULT_STORE.get("files") or [])
-   if _record_owner_scope(f) == owner_scope
-  ]
-  return wb_record, scoped_wbs, vault_rec, refreshed_vault
+  if is_admin:
+   scoped_wbs = [_with_workbook_folder_meta(w) for w in workbooks]
+   refreshed_vault = [_refresh_vault_file_entry_urls(f) for f in (FILES_VAULT_STORE.get("files") or [])]
+  else:
+   scoped_wbs = [_with_workbook_folder_meta(w) for w in workbooks if _record_owner_scope(w) == owner_scope]
+   refreshed_vault = [
+    _refresh_vault_file_entry_urls(f)
+    for f in (FILES_VAULT_STORE.get("files") or [])
+    if _record_owner_scope(f) == owner_scope
+   ]
+  return _with_workbook_folder_meta(wb_record), scoped_wbs, _refresh_vault_file_entry_urls(vault_rec), refreshed_vault, effective_scope
  try:
-  wb_record, workbooks, vault_rec, refreshed_vault = await run_in_threadpool(_sync_save_to_gdrive)
+  wb_record, workbooks, vault_rec, refreshed_vault, saved_scope = await run_in_threadpool(_sync_save_to_gdrive)
   return {
   "status": "success",
-  "message": f"Saved '{wb_record['title']}' to Google Drive ({_get_folder_label_for_scope(owner_scope)}) with File ID {wb_record['file_id']}!",
+  "message": f"Saved '{wb_record['title']}' to Google Drive ({_get_folder_label_for_scope(saved_scope)}) with File ID {wb_record['file_id']}!",
+  "is_admin": is_admin,
   "workbook": wb_record,
   "workbooks": workbooks,
   "vault_file": vault_rec,
@@ -3493,7 +3582,8 @@ def _delete_spreadsheet_workbook_sync(workbook_id: str, owner_scope: str = "", i
  )
  if not target:
   return JSONResponse({"status": "error", "message": f"Workbook '{clean_id}' not found."}, status_code=404)
- if not is_admin and _record_owner_scope(target) != owner_scope:
+ target_scope = _record_owner_scope(target)
+ if not is_admin and target_scope != owner_scope:
   return JSONResponse({"status": "error", "message": "Access denied: You can only delete spreadsheets in your own folder."}, status_code=403)
  target_wb_id = str(target.get("workbook_id") or "")
  target_fid = str(target.get("file_id") or "").strip()
@@ -3531,15 +3621,22 @@ def _delete_spreadsheet_workbook_sync(workbook_id: str, owner_scope: str = "", i
    with FILES_VAULT_LOCK:
     FILES_VAULT_STORE["files"] = rem_vault
    _save_files_vault_store()
-  refreshed_vault = [_refresh_vault_file_entry_urls(f) for f in rem_vault if _record_owner_scope(f) == owner_scope]
+  if is_admin:
+   refreshed_vault = [_refresh_vault_file_entry_urls(f) for f in rem_vault]
+  else:
+   refreshed_vault = [_refresh_vault_file_entry_urls(f) for f in rem_vault if _record_owner_scope(f) == owner_scope]
  except Exception:
   pass
- scoped_remaining = [w for w in remaining if _record_owner_scope(w) == owner_scope]
+ if is_admin:
+  scoped_remaining = [_with_workbook_folder_meta(w) for w in remaining]
+ else:
+  scoped_remaining = [_with_workbook_folder_meta(w) for w in remaining if _record_owner_scope(w) == owner_scope]
  return {
  "status": "success",
  "deleted_workbook_id": target_wb_id,
  "deleted_file_id": target_fid,
- "message": f"Deleted '{target.get('title')}' from Google Drive ({_get_folder_label_for_scope(owner_scope)})!",
+ "is_admin": is_admin,
+ "message": f"Deleted '{target.get('title')}' from Google Drive ({_get_folder_label_for_scope(target_scope)})!",
  "workbooks": scoped_remaining,
  "files": refreshed_vault
  }
@@ -3714,20 +3811,24 @@ def _sync_updated_workbook_to_cloudinary(target_wb: Dict[str, Any]) -> Dict[str,
      wb_id = f"wb_{fid}"
     target_wb["last_local_save_ts"] = time.time()
     target_wb["last_edit_source"] = "glennbot"
+    target_wb_scope = _record_owner_scope(target_wb)
+    target_parent = _ensure_drive_folder_for_scope(target_wb_scope) if target_wb_scope else ""
     gd_info = _upload_or_update_spreadsheet_on_gdrive(
     xlsx_bytes=xlsx_bytes,
     filename=raw_title,
     existing_gdrive_file_id=gd_id,
     py_file_id=fid,
     sheets=sheets_list,
-    wb_ref=target_wb
+    wb_ref=target_wb,
+    parent_folder_id=target_parent
     )
     vault_rec = _register_or_update_spreadsheet_in_files_vault(
     py_file_id=fid,
     filename=raw_title,
     size_bytes=len(xlsx_bytes),
     gdrive_info=gd_info,
-    workbook_id=wb_id
+    workbook_id=wb_id,
+    owner_scope=target_wb_scope
     )
     target_wb["workbook_id"] = wb_id
     target_wb["file_id"] = vault_rec["file_id"]

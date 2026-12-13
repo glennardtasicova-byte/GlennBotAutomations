@@ -452,11 +452,28 @@ def _contact_owner_scope(contact: Optional[Dict[str, Any]]) -> str:
  if not isinstance(contact, dict):
   return ""
  explicit = str(contact.get("owner_scope") or "").strip().lower()
- if explicit:
+ if explicit and explicit != CALLER_SCOPE_ADMIN_ALL:
   return explicit
  return _extract_composio_owner_scope(str(contact.get("id") or ""))
+def _contact_matches_caller_scope(contact: Optional[Dict[str, Any]], caller_scope: str) -> bool:
+ if not isinstance(contact, dict):
+  return False
+ clean_caller = str(caller_scope or "").strip().lower()
+ if clean_caller == "__unauthenticated__":
+  return False
+ if clean_caller == CALLER_SCOPE_ADMIN_ALL:
+  return True
+ return _contact_owner_scope(contact) == clean_caller
+def _with_contact_owner_meta(contact: Dict[str, Any]) -> Dict[str, Any]:
+ out = dict(contact)
+ owner = _contact_owner_scope(out)
+ out["owner_scope"] = owner
+ out["owner_username"] = owner
+ return out
 def _tag_contact_for_owner_scope(contact: Dict[str, Any], owner_scope: str) -> Dict[str, Any]:
  clean_scope = str(owner_scope or "").strip().lower()
+ if clean_scope == CALLER_SCOPE_ADMIN_ALL:
+  clean_scope = ""
  out = dict(contact)
  if clean_scope and clean_scope != "__unauthenticated__":
   cid = str(out.get("id") or "").strip() or f"crm_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
@@ -669,11 +686,11 @@ def api_get_crm_contacts(request: Request, refresh: bool = False):
  caller_scope = _resolve_composio_owner_scope(request)
  all_contacts = _load_crm_contacts_state(force_cloud=bool(refresh))
  imported_count = 0
- if refresh and caller_scope == "":
+ if refresh and caller_scope in ("", CALLER_SCOPE_ADMIN_ALL):
   imported_count = _harvest_contacts_from_whatsapp_telegram_and_zernio(force_refresh=True)
   with CONTACTS_CRM_LOCK:
    all_contacts = list(CONTACTS_CRM_STATE.get("contacts") or [])
- contacts = [c for c in (all_contacts or []) if caller_scope != "__unauthenticated__" and _contact_owner_scope(c) == caller_scope]
+ contacts = [_with_contact_owner_meta(c) for c in (all_contacts or []) if _contact_matches_caller_scope(c, caller_scope)]
  return {
  "status": "success",
  "contacts": contacts,
@@ -692,10 +709,10 @@ def api_sync_all_crm_contacts(request: Request):
   return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  _load_crm_contacts_state(force_cloud=True)
  with CONTACTS_CRM_LOCK:
-  before_scoped = [c for c in (CONTACTS_CRM_STATE.get("contacts") or []) if _contact_owner_scope(c) == caller_scope]
+  before_scoped = [c for c in (CONTACTS_CRM_STATE.get("contacts") or []) if _contact_matches_caller_scope(c, caller_scope)]
   before_count = len(before_scoped)
  harvested = 0
- if caller_scope == "":
+ if caller_scope in ("", CALLER_SCOPE_ADMIN_ALL):
   harvested = _harvest_contacts_from_whatsapp_telegram_and_zernio(force_refresh=True)
  with CONTACTS_CRM_LOCK:
   current_list = list(CONTACTS_CRM_STATE.get("contacts") or [])
@@ -705,7 +722,7 @@ def api_sync_all_crm_contacts(request: Request):
  for item in deduped_list:
   _upsert_crm_contact_in_db(item, sync_cloud=False)
  threading.Thread(target=_save_crm_contacts_to_cloudinary, daemon=True).start()
- scoped_contacts = [c for c in deduped_list if _contact_owner_scope(c) == caller_scope]
+ scoped_contacts = [_with_contact_owner_meta(c) for c in deduped_list if _contact_matches_caller_scope(c, caller_scope)]
  return {
  "status": "success",
  "message": f"Synced {len(scoped_contacts)} contact(s) in your CRM workspace!",
@@ -749,17 +766,18 @@ def _create_or_update_crm_contact_sync(body: Dict[str, Any], owner_scope: str = 
  norm_phone = _normalize_phone_key(contact_number)
  norm_email = _normalize_email_key(email_address)
  # Check if updating existing contact by ID or deduplicating/combining STRICTLY within caller's owner_scope
+ creation_scope = "" if owner_scope == CALLER_SCOPE_ADMIN_ALL else owner_scope
  existing_match = None
  matched_reason = ""
  with CONTACTS_CRM_LOCK:
   for ex in CONTACTS_CRM_STATE["contacts"]:
    if contact_id and str(ex.get("id")) == contact_id:
-    if _contact_owner_scope(ex) != owner_scope:
+    if not _contact_matches_caller_scope(ex, owner_scope):
      return JSONResponse({"status": "error", "message": "Access denied: this contact belongs to another workspace."}, status_code=403)
     existing_match = ex
     matched_reason = "id"
     break
-   if _contact_owner_scope(ex) != owner_scope:
+   if _contact_owner_scope(ex) != creation_scope:
     continue
    if not contact_id:
     ex_phone = _normalize_phone_key(ex.get("contact_number") or "")
@@ -776,6 +794,7 @@ def _create_or_update_crm_contact_sync(body: Dict[str, Any], owner_scope: str = 
      existing_match = ex
      matched_reason = "Existing Social Profile Combined"
      break
+ target_owner_scope = _contact_owner_scope(existing_match) if (existing_match and matched_reason == "id") else creation_scope
  raw_new_id = contact_id or f"crm_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
  incoming_record = _tag_contact_for_owner_scope({
  "id": raw_new_id,
@@ -795,11 +814,11 @@ def _create_or_update_crm_contact_sync(body: Dict[str, Any], owner_scope: str = 
  "avatar_url": avatar_url,
  "created_at": created_at,
  "updated_at": now_str
- }, owner_scope)
+ }, target_owner_scope)
  if existing_match and matched_reason != "id":
   # Combine the existing contact with the newly submitted info into 1 unified contact
   record = _combine_two_contact_records(existing_match, incoming_record)
-  record = _tag_contact_for_owner_scope(record, owner_scope)
+  record = _tag_contact_for_owner_scope(record, target_owner_scope)
   # Prefer explicitly typed non-empty fields from user modal
   if first_name:
    record["first_name"] = first_name
@@ -824,7 +843,7 @@ def _create_or_update_crm_contact_sync(body: Dict[str, Any], owner_scope: str = 
  else:
   record = incoming_record
  saved = _upsert_crm_contact_in_db(record, sync_cloud=True)
- if owner_scope == "" and "_dispatch_outbound_n8n_webhook_async" in globals():
+ if target_owner_scope == "" and "_dispatch_outbound_n8n_webhook_async" in globals():
   _dispatch_outbound_n8n_webhook_async("contact.saved", {
   "contact": saved,
   "updated_existing": bool(existing_match),
@@ -834,7 +853,7 @@ def _create_or_update_crm_contact_sync(body: Dict[str, Any], owner_scope: str = 
  return {
  "status": "success",
  "message": f"Contact combined & saved ({matched_reason})!" if (existing_match and matched_reason != "id") else "Contact saved to CRM Database & Cloudinary!",
- "contact": saved,
+ "contact": _with_contact_owner_meta(saved),
  "updated_existing": bool(existing_match),
  "combined_duplicate": bool(existing_match and matched_reason != "id"),
  "matched_reason": matched_reason
@@ -850,10 +869,11 @@ def _update_crm_contact_sync(contact_id: str, body: Dict[str, Any], owner_scope:
  _load_crm_contacts_state(force_cloud=False)
  clean_id = str(contact_id or "").strip()
  existing = next((c for c in CONTACTS_CRM_STATE["contacts"] if str(c.get("id")) == clean_id), None)
- if existing and _contact_owner_scope(existing) != owner_scope:
+ if existing and not _contact_matches_caller_scope(existing, owner_scope):
   return JSONResponse({"status": "error", "message": "Access denied: this contact belongs to another workspace."}, status_code=403)
  if not existing:
   return JSONResponse({"status": "error", "message": "Contact not found."}, status_code=404)
+ preserved_scope = _contact_owner_scope(existing)
  now_str = datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M %p")
  updated_record = _tag_contact_for_owner_scope({
  "id": clean_id,
@@ -873,12 +893,12 @@ def _update_crm_contact_sync(contact_id: str, body: Dict[str, Any], owner_scope:
  "avatar_url": str(body.get("avatar_url", existing.get("avatar_url", ""))).strip(),
  "created_at": str(existing.get("created_at") or now_str),
  "updated_at": now_str
- }, owner_scope)
+ }, preserved_scope)
  saved = _upsert_crm_contact_in_db(updated_record, sync_cloud=True)
  return {
  "status": "success",
  "message": "Contact updated!",
- "contact": saved
+ "contact": _with_contact_owner_meta(saved)
  }
 @router.post("/api/contacts/open-chat")
 async def api_open_crm_contact_chat_in_messages(request: Request):
@@ -905,12 +925,15 @@ async def api_open_crm_contact_chat_in_messages(request: Request):
    }
   if target_platform not in ("sms", "whatsapp", "telegram"):
    return {"status": "error", "message": f"Unsupported chat platform: {target_platform}"}
-  # Look up CRM contact if contact_id was provided
+  # Look up CRM contact if contact_id was provided (and verify caller scope)
+  caller_scope_chat = _resolve_composio_owner_scope(request, default_admin_if_none=False)
   crm_contact: Dict[str, Any] = {}
   if contact_id:
    all_contacts = _load_crm_contacts_state(force_cloud=False) or []
    for c in all_contacts:
     if isinstance(c, dict) and str(c.get("id") or "") == contact_id:
+     if not _contact_matches_caller_scope(c, caller_scope_chat):
+      return JSONResponse({"status": "error", "message": "Access denied: this contact belongs to another workspace."}, status_code=403)
      crm_contact = c
      break
   first_name = str(crm_contact.get("first_name") or "").strip()
@@ -1179,7 +1202,7 @@ def _create_composio_google_contacts_oauth_link(request: Request, ephemeral: boo
     When ephemeral=True, marks the session as client-cache-only so contacts are never saved to DB/Cloudinary.
     """
  _load_email_hub_state()
- owner_scope = "" if ephemeral else _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ owner_scope = "" if ephemeral else _resolve_composio_owner_scope(request, default_admin_if_none=False, for_creation=True)
  if not ephemeral and owner_scope == "__unauthenticated__":
   return {"status": "error", "message": "Please sign in before connecting Google Contacts."}
  host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:5001"
@@ -1426,6 +1449,8 @@ def _fetch_and_import_google_contacts_from_composio(preferred_connection_id: str
  pref_uid_str = str(preferred_entity_id or "")
  is_ephemeral = bool(ephemeral or pref_uid_str.startswith("glennbot_gcontacts_ephemeral_") or "__glennbot_gcontacts_ephemeral_" in pref_uid_str)
  effective_owner_scope = _extract_composio_owner_scope(pref_uid_str) if owner_scope is None else str(owner_scope or "").strip().lower()
+ if effective_owner_scope == CALLER_SCOPE_ADMIN_ALL:
+  effective_owner_scope = ""
  if effective_owner_scope == "__unauthenticated__":
   return {"status": "error", "message": "Authentication required to import Google Contacts.", "imported_count": 0}
  _load_email_hub_state()
@@ -1623,7 +1648,7 @@ def _fetch_and_import_google_contacts_from_composio(preferred_connection_id: str
  for item in deduped_list:
   _upsert_crm_contact_in_db(item, sync_cloud=False)
  threading.Thread(target=_save_crm_contacts_to_cloudinary, daemon=True).start()
- caller_contacts = [c for c in deduped_list if _contact_owner_scope(c) == effective_owner_scope]
+ caller_contacts = [_with_contact_owner_meta(c) for c in deduped_list if _contact_matches_caller_scope(c, effective_owner_scope)]
  return {
  "status": "success",
  "ephemeral": False,
@@ -1703,7 +1728,7 @@ async def api_google_contacts_oauth_callback(request: Request):
   conn_id = str(sess_info.get("connected_account_id") or "").strip()
   if sess_info.get("ephemeral"):
    is_eph = True
- cb_owner_scope = _extract_composio_owner_scope(entity_id) if entity_id else _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ cb_owner_scope = _extract_composio_owner_scope(entity_id) if entity_id else _resolve_composio_owner_scope(request, default_admin_if_none=False, for_creation=True)
  import_res = await run_in_threadpool(lambda: _fetch_and_import_google_contacts_from_composio(conn_id, entity_id, ephemeral=is_eph, owner_scope=cb_owner_scope))
  imported_cnt = int(import_res.get("imported_count") or 0)
  total_cnt = int(import_res.get("total_contacts") or 0)
@@ -1775,7 +1800,7 @@ async def api_import_google_contacts_now(request: Request):
   or str(qp.get("ephemeral") or qp.get("client_cache_only") or "").strip().lower() in ("1", "true", "yes")
   or entity_id.startswith("glennbot_gcontacts_ephemeral_")
  )
- caller_scope = "" if is_eph else _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ caller_scope = "" if is_eph else _resolve_composio_owner_scope(request, default_admin_if_none=False, for_creation=True)
  if not is_eph and caller_scope == "__unauthenticated__":
   return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  res = await run_in_threadpool(lambda: _fetch_and_import_google_contacts_from_composio(conn_id, entity_id, ephemeral=is_eph, owner_scope=caller_scope))
@@ -1793,7 +1818,7 @@ def _delete_crm_contact_sync(contact_id: str, owner_scope: str = ""):
  clean_id = str(contact_id or "").strip()
  with CONTACTS_CRM_LOCK:
   target = next((c for c in CONTACTS_CRM_STATE["contacts"] if str(c.get("id")) == clean_id), None)
-  if target and _contact_owner_scope(target) != owner_scope:
+  if target and not _contact_matches_caller_scope(target, owner_scope):
    return JSONResponse({"status": "error", "message": "Access denied: this contact belongs to another workspace."}, status_code=403)
   if not target:
    return JSONResponse({"status": "error", "message": "Contact not found."}, status_code=404)
@@ -1840,13 +1865,12 @@ def _bulk_delete_crm_contacts_sync(body: Dict[str, Any], owner_scope: str = ""):
   remaining_all: List[dict] = []
   for c in before_list:
    cid = str(c.get("id") or "").strip()
-   c_owner = _contact_owner_scope(c)
-   if c_owner == owner_scope and ((delete_all and not target_ids) or (cid in target_ids)):
+   if _contact_matches_caller_scope(c, owner_scope) and ((delete_all and not target_ids) or (cid in target_ids)):
     ids_actually_deleted.append(cid)
    else:
     remaining_all.append(c)
   CONTACTS_CRM_STATE["contacts"] = remaining_all
-  scoped_remaining = [c for c in remaining_all if _contact_owner_scope(c) == owner_scope]
+  scoped_remaining = [_with_contact_owner_meta(c) for c in remaining_all if _contact_matches_caller_scope(c, owner_scope)]
   deleted_count = len(ids_actually_deleted)
 
  try:
@@ -1988,6 +2012,7 @@ def _ingest_parsed_apollo_contacts_into_crm(
  parsed_contacts: List[Dict[str, Any]],
  job_id: str = "",
  owner_scope: str = "",
+ return_scope: Optional[str] = None,
 ) -> Tuple[int, int, List[Dict[str, Any]]]:
  """
  Saves parsed Apollo CSV leads into CONTACTS_CRM_STATE, PostgreSQL glennbot_crm_contacts, and Cloudinary
@@ -1995,6 +2020,8 @@ def _ingest_parsed_apollo_contacts_into_crm(
  Returns (newly_added_count, updated_or_merged_count, scoped_contacts_list).
  """
  _load_crm_contacts_state(force_cloud=False)
+ clean_create_scope = "" if owner_scope == CALLER_SCOPE_ADMIN_ALL else str(owner_scope or "").strip().lower()
+ eff_return_scope = clean_create_scope if return_scope is None else str(return_scope or "").strip().lower()
  now_str = datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M %p")
  added_count = 0
  updated_count = 0
@@ -2035,7 +2062,7 @@ def _ingest_parsed_apollo_contacts_into_crm(
 
   existing_idx = None
   for idx, ex in enumerate(current_list):
-   if _contact_owner_scope(ex) != owner_scope:
+   if _contact_owner_scope(ex) != clean_create_scope:
     continue
    ex_email = _normalize_email_key(ex.get("email_address") or "")
    ex_phone = _normalize_phone_key(ex.get("contact_number") or "")
@@ -2067,11 +2094,11 @@ def _ingest_parsed_apollo_contacts_into_crm(
    "avatar_url": "",
    "created_at": now_str,
    "updated_at": now_str,
-  }, owner_scope)
+  }, clean_create_scope)
 
   if existing_idx is not None:
    combined = _combine_two_contact_records(current_list[existing_idx], new_rec)
-   combined = _tag_contact_for_owner_scope(combined, owner_scope)
+   combined = _tag_contact_for_owner_scope(combined, clean_create_scope)
    if company:
     combined["company"] = company
    if email_address:
@@ -2091,7 +2118,7 @@ def _ingest_parsed_apollo_contacts_into_crm(
  with CONTACTS_CRM_LOCK:
   CONTACTS_CRM_STATE["contacts"] = deduped_list
 
- scoped_contacts = [c for c in deduped_list if _contact_owner_scope(c) == owner_scope]
+ scoped_contacts = [_with_contact_owner_meta(c) for c in deduped_list if _contact_matches_caller_scope(c, eff_return_scope)]
  if job_id:
   _update_apollo_import_job(
    job_id=job_id,
@@ -2142,7 +2169,8 @@ async def api_import_contacts_via_apollo_csv(
   str(ephemeral or "").strip().lower() in ("1", "true", "yes")
   or str(qp.get("ephemeral") or qp.get("client_cache_only") or "").strip().lower() in ("1", "true", "yes")
  )
- caller_scope = "" if is_ephemeral else _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ caller_read_scope = "" if is_ephemeral else _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ caller_scope = "" if is_ephemeral else _resolve_composio_owner_scope(request, default_admin_if_none=False, for_creation=True)
  if not is_ephemeral and caller_scope == "__unauthenticated__":
   return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
 
@@ -2289,7 +2317,7 @@ async def api_import_contacts_via_apollo_csv(
      "vault_files": vault_res.get("files") or [],
     }
 
-   added_cnt, updated_cnt, all_contacts = _ingest_parsed_apollo_contacts_into_crm(parsed_rows, job_id=clean_jid, owner_scope=caller_scope)
+   added_cnt, updated_cnt, all_contacts = _ingest_parsed_apollo_contacts_into_crm(parsed_rows, job_id=clean_jid, owner_scope=caller_scope, return_scope=caller_read_scope)
    total_processed = added_cnt + updated_cnt
    _update_apollo_import_job(
     job_id=clean_jid,
@@ -2398,7 +2426,7 @@ async def api_import_contacts_via_apollo_csv(
      "status": "error",
      "message": f"No valid contact rows found in '{fname}'.",
     }
-   added_cnt, updated_cnt, all_contacts = _ingest_parsed_apollo_contacts_into_crm(parsed_rows, job_id=clean_jid, owner_scope=caller_scope)
+   added_cnt, updated_cnt, all_contacts = _ingest_parsed_apollo_contacts_into_crm(parsed_rows, job_id=clean_jid, owner_scope=caller_scope, return_scope=caller_read_scope)
    total_processed = added_cnt + updated_cnt
    _update_apollo_import_job(
     job_id=clean_jid,

@@ -1098,7 +1098,7 @@ def _discover_composio_calendar_accounts() -> List[Dict[str, Any]]:
  return CALENDAR_HUB_STATE["accounts"]
 def _create_composio_calendar_oauth_link(provider: str, request: Request) -> Dict[str, Any]:
  _load_calendar_hub_state()
- owner_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ owner_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False, for_creation=True)
  if owner_scope == "__unauthenticated__":
   return {"status": "error", "message": "Please sign in before connecting a Calendar or Meeting account."}
  norm_provider, toolkit_slug = _normalize_calendar_provider_key(provider)
@@ -1298,9 +1298,13 @@ async def api_get_calendar_accounts(request: Request, discover: bool = False):
  or str(a.get("provider") or "") in ("google_meet", "microsoft_teams")
  for a in scoped_now
  )
- if discover or (caller_scope == "" and not scoped_now) or has_placeholder_or_deprecated:
+ if discover or (caller_scope in ("", CALLER_SCOPE_ADMIN_ALL) and not scoped_now) or has_placeholder_or_deprecated:
   await run_in_threadpool(_discover_composio_calendar_accounts)
- accounts = [a for a in (CALENDAR_HUB_STATE.get("accounts") or []) if _account_belongs_to_owner_scope(a, caller_scope)]
+ accounts = [
+ {**a, "owner_username": _get_account_owner_username(a)}
+ for a in (CALENDAR_HUB_STATE.get("accounts") or [])
+ if _account_belongs_to_owner_scope(a, caller_scope)
+ ]
  return {
  "status": "success",
  "accounts": accounts,
@@ -1357,7 +1361,8 @@ def _delete_calendar_account_sync(account_id: str, owner_scope: str = ""):
    threading.Thread(target=_del_comp, daemon=True).start()
  threading.Thread(target=_save_calendar_hub_to_cloudinary, daemon=True).start()
  scoped_remaining = [
- a for a in (CALENDAR_HUB_STATE.get("accounts") or [])
+ {**a, "owner_username": _get_account_owner_username(a)}
+ for a in (CALENDAR_HUB_STATE.get("accounts") or [])
  if _account_belongs_to_owner_scope(a, owner_scope)
  ]
  return {
@@ -1973,8 +1978,13 @@ sync: bool = True
  elif scoped_accounts_pre and sync and not CALENDAR_SYNC_LOCK.locked():
   BG_SYNC_EXECUTOR.submit(_sync_external_composio_calendar_events, month, year)
  all_accounts = CALENDAR_HUB_STATE.get("accounts") or []
- scoped_accounts = [a for a in all_accounts if _account_belongs_to_owner_scope(a, caller_scope)]
+ scoped_accounts = [
+ {**a, "owner_username": _get_account_owner_username(a)}
+ for a in all_accounts
+ if _account_belongs_to_owner_scope(a, caller_scope)
+ ]
  allowed_acc_ids = {str(a.get("id") or "") for a in scoped_accounts}
+ acc_owner_by_id = {str(a.get("id") or ""): str(a.get("owner_username") or "") for a in scoped_accounts}
  clean_acc = str(account_id or "").strip()
  if clean_acc and clean_acc != "all" and clean_acc not in allowed_acc_ids:
   if any(str(a.get("id") or "") == clean_acc for a in all_accounts):
@@ -1985,9 +1995,9 @@ sync: bool = True
   ev_aid = str(ev.get("account_id") or "").strip()
   if ev_aid:
    return ev_aid in allowed_acc_ids
-  return caller_scope == ""
+  return caller_scope in ("", CALLER_SCOPE_ADMIN_ALL)
  all_events = [
- _enrich_calendar_event_date_fields(ev)
+ {**_enrich_calendar_event_date_fields(ev), "owner_username": acc_owner_by_id.get(str(ev.get("account_id") or "").strip(), "")}
  for ev in (CALENDAR_HUB_STATE.get("events") or [])
  if _event_belongs_to_caller(ev)
  ]

@@ -2692,15 +2692,71 @@ def dismiss_or_clear_comment_notifications(payload: DismissCommentsPayload):
   zernio_targets_to_delete: List[Tuple[str, str, Dict[str, Any], bool, str]] = []
   zernio_deleted_any = False
   # STEP 0: Inspect targets before modifying CLOUDINARY_COMMENTS_STORE
+  cur_scope = get_current_zernio_scope()
   if not payload.clear_all:
    with COMMENTS_STORE_LOCK:
     posts_store = CLOUDINARY_COMMENTS_STORE.setdefault("posts", {})
+    connected_scoped = refresh_connected_accounts_cache(force=False)
+    if rec_id and cur_scope != ZERNIO_SCOPE_ADMIN_ALL:
+     owner_check_meta = posts_store.get(rec_id) if isinstance(posts_store.get(rec_id), dict) else None
+     if owner_check_meta is None:
+      try:
+       with db_engine.connect() as conn_chk:
+        row_chk = conn_chk.execute(
+        text("SELECT id, platform, page_id, account_name FROM glennbot_scheduled_posts WHERE id = :id"),
+        {"id": rec_id}
+        ).mappings().first()
+        if row_chk:
+         owner_check_meta = dict(row_chk)
+      except Exception:
+       owner_check_meta = None
+     if isinstance(owner_check_meta, dict) and not is_post_account_connected(owner_check_meta, connected_items=connected_scoped):
+      return JSONResponse(
+      status_code=403,
+      content={
+      "status": "error",
+      "message": "Access denied: You do not have permission to dismiss or delete comments on this post."
+      }
+      )
     if rec_id and not payload.single_comment and not ids_to_mark_seen:
      p_entry_for_rec = posts_store.get(rec_id) or {}
      for c_k in (p_entry_for_rec.get("comments") or {}).keys():
       ids_to_mark_seen.add(str(c_k))
     norm_targets_pre = {_normalize_comment_key(tc) for tc in ids_to_mark_seen if tc}
-    connected_scoped = refresh_connected_accounts_cache(force=False)
+    if not rec_id and ids_to_mark_seen and cur_scope != ZERNIO_SCOPE_ADMIN_ALL:
+     matched_owned_post = False
+     matched_foreign_post = False
+     for _pk, _pe in posts_store.items():
+      if not isinstance(_pe, dict):
+       continue
+      _cmap = _pe.get("comments") or {}
+      _has_target = False
+      for _ck, _co in _cmap.items():
+       _ocid = str((_co or {}).get("comment_id") or _ck).strip() if isinstance(_co, dict) else str(_ck)
+       if _ck in ids_to_mark_seen or _normalize_comment_key(_ck) in norm_targets_pre or _ocid in ids_to_mark_seen or _normalize_comment_key(_ocid) in norm_targets_pre:
+        _has_target = True
+        break
+       if isinstance(_co, dict):
+        for _sr in (_co.get("replies") or []):
+         _srid = str((_sr or {}).get("id") or "").strip() if isinstance(_sr, dict) else ""
+         if _srid and (_srid in ids_to_mark_seen or _normalize_comment_key(_srid) in norm_targets_pre):
+          _has_target = True
+          break
+       if _has_target:
+        break
+      if _has_target:
+       if is_post_account_connected(_pe, connected_items=connected_scoped):
+        matched_owned_post = True
+       else:
+        matched_foreign_post = True
+     if matched_foreign_post and not matched_owned_post:
+      return JSONResponse(
+      status_code=403,
+      content={
+      "status": "error",
+      "message": "Access denied: You do not have permission to dismiss or delete comments belonging to another workspace."
+      }
+      )
     for p_key, p_entry in posts_store.items():
      if not isinstance(p_entry, dict):
       continue

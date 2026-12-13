@@ -8,7 +8,7 @@ import threading
 import mimetypes
 import urllib.parse
 from datetime import datetime
-from typing import Dict, Any
+from typing import Dict, Any, List
 import requests
 import cloudinary
 import cloudinary.uploader
@@ -288,6 +288,53 @@ def gdrive_ensure_user_subfolder(username: str) -> str:
    print(f"[📁 GOOGLE DRIVE SUBFOLDER CREATED] {GOOGLE_DRIVE_FOLDER_NAME}/{safe_name} -> ID: {fid}")
    return fid
  return ""
+def gdrive_list_subfolders_in_vault() -> List[Dict[str, str]]:
+ """
+ Lists all non-trashed direct subfolders inside the root GOOGLE_DRIVE_FOLDER_NAME folder.
+ Used by Master Admin to see and sync both Root and every user's `<username>` subfolder.
+ """
+ if not is_gdrive_authorized():
+  return []
+ try:
+  root_folder_id = gdrive_ensure_vault_folder()
+  if not root_folder_id:
+   return []
+  acc_tok = gdrive_get_access_token(force_refresh=False)
+  headers = {"Authorization": f"Bearer {acc_tok}"}
+  q_str = (
+  f"mimeType='application/vnd.google-apps.folder' "
+  f"and '{root_folder_id}' in parents "
+  f"and trashed=false"
+  )
+  resp = HTTP_SESSION.get(
+  "https://www.googleapis.com/drive/v3/files",
+  headers=headers,
+  params={
+  "q": q_str,
+  "fields": "files(id, name)",
+  "pageSize": 200,
+  "orderBy": "name"
+  },
+  timeout=20
+  )
+  if resp.status_code != 200:
+   return []
+  raw_folders = (resp.json() or {}).get("files") or []
+  results: List[Dict[str, str]] = []
+  with GDRIVE_USER_SUBFOLDERS_LOCK:
+   for item in raw_folders:
+    if not isinstance(item, dict):
+     continue
+    fid = str(item.get("id") or "").strip()
+    fname = str(item.get("name") or "").strip()
+    safe_name = sanitize_user_drive_folder_name(fname)
+    if fid and safe_name:
+     GDRIVE_USER_SUBFOLDERS_CACHE[safe_name.lower()] = fid
+     results.append({"id": fid, "name": safe_name})
+  return results
+ except Exception as e:
+  print(f"[⚠️ GDRIVE LIST SUBFOLDERS WARNING]: {e}")
+  return []
 def gdrive_set_file_public_reader(gdrive_file_id: str) -> bool:
  fid = (gdrive_file_id or "").strip()
  if not fid:

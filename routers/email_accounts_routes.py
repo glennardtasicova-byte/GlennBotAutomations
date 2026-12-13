@@ -946,7 +946,7 @@ def _create_composio_oauth_link_for_provider(provider: str, request: Request) ->
  clean_p = str(provider or "gmail").strip().lower()
  if clean_p not in ("gmail", "microsoft"):
   return {"status": "error", "message": f"Unsupported OAuth email provider: {clean_p}"}
- owner_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ owner_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False, for_creation=True)
  if owner_scope == "__unauthenticated__":
   return {"status": "error", "message": "Please sign in before connecting an email account."}
  host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:5001"
@@ -1162,6 +1162,7 @@ async def api_get_email_accounts(request: Request, discover: bool = False):
   copy_a = dict(a)
   if copy_a.get("imap_password"):
    copy_a["imap_password"] = "••••••••"
+  copy_a["owner_username"] = _get_account_owner_username(a)
   safe_accounts.append(copy_a)
  return {
  "status": "success",
@@ -1179,6 +1180,7 @@ async def api_discover_email_accounts(request: Request):
   copy_a = dict(a)
   if copy_a.get("imap_password"):
    copy_a["imap_password"] = "••••••••"
+  copy_a["owner_username"] = _get_account_owner_username(a)
   safe_accounts.append(copy_a)
  return {
  "status": "success",
@@ -1191,7 +1193,7 @@ async def api_connect_imap_account(request: Request):
  """
     Verifies and saves a custom IMAP/SMTP email account (e.g. Hostinger, cPanel, Zoho, Yahoo, Custom Domain, or App Password).
     """
- caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False)
+ caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=False, for_creation=True)
  if caller_scope == "__unauthenticated__":
   return JSONResponse({"status": "error", "message": "Please sign in to connect an IMAP email account."}, status_code=401)
  body = await request.json()
@@ -1243,6 +1245,7 @@ def _connect_imap_account_sync(body: Dict[str, Any], owner_scope: str = ""):
  _upsert_email_account_in_db(acc_record, sync_cloud=True)
  safe_record = dict(acc_record)
  safe_record["imap_password"] = "••••••••"
+ safe_record["owner_username"] = _get_account_owner_username(acc_record)
  return {
  "status": "success",
  "message": f"Connected IMAP/SMTP account {email_address}!",

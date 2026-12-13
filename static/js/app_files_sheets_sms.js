@@ -3,6 +3,9 @@
   // =========================================================================
   let vaultFilesList = [];
   let pendingVaultFilesSelection = [];
+  let vaultAdminFolders = [];
+  let vaultIsAdmin = false;
+  let vaultActiveFolderFilter = 'all';
   let gdriveAuthState = {
    configured: true,
    authorized: false,
@@ -173,6 +176,43 @@
     labelEl.textContent = `Selected ${files.length} files (${files.map(f => f.name).slice(0, 3).join(', ')}) — ready to upload to Google Drive`;
    }
   }
+  function selectVaultAdminFolderFilter(folderKey) {
+   vaultActiveFolderFilter = String(folderKey || 'all');
+   renderVaultAdminFolderFilterBar();
+   renderVaultFilesList();
+  }
+  function renderVaultAdminFolderFilterBar() {
+   const bar = document.getElementById('vault-admin-folder-filter-bar');
+   if (!bar) return;
+   const isAdminUser = Boolean(vaultIsAdmin || (window.gbAuthState && window.gbAuthState.user && window.gbAuthState.user.is_admin));
+   if (!isAdminUser || !Array.isArray(vaultAdminFolders) || vaultAdminFolders.length === 0) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+   }
+   bar.classList.remove('hidden');
+   const totalCount = Array.isArray(vaultFilesList) ? vaultFilesList.length : 0;
+   const btnBase = 'px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-all inline-flex items-center gap-1.5';
+   const activeCls = 'bg-gb-cyan/20 border-gb-cyan/70 text-gb-cyan shadow-[0_0_10px_rgba(0,240,255,0.18)]';
+   const idleCls = 'bg-slate-900/90 border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white';
+   const buttons = [];
+   const isAll = vaultActiveFolderFilter === 'all';
+   buttons.push(
+    `<button type="button" onclick="selectVaultAdminFolderFilter('all')" class="${btnBase} ${isAll ? activeCls : idleCls}">` +
+    `<i class="fas fa-layer-group text-[10px]"></i><span>All Folders</span><span class="text-[10px] opacity-80">(${totalCount})</span></button>`
+   );
+   vaultAdminFolders.forEach(f => {
+    const scopeKey = f.scope ? String(f.scope) : 'root';
+    const isAct = vaultActiveFolderFilter.toLowerCase() === scopeKey.toLowerCase();
+    const labelText = f.scope ? String(f.label || f.scope) : 'Root';
+    const iconCls = f.scope ? 'fa-folder text-violet-300' : 'fa-home text-emerald-300';
+    buttons.push(
+     `<button type="button" onclick="selectVaultAdminFolderFilter('${escapeHTML(scopeKey)}')" class="${btnBase} ${isAct ? activeCls : idleCls}" title="${escapeHTML(f.full_label || labelText)}">` +
+     `<i class="fas ${iconCls} text-[10px]"></i><span>${escapeHTML(labelText)}</span><span class="text-[10px] opacity-80">(${Number(f.count || 0)})</span></button>`
+    );
+   });
+   bar.innerHTML = `<span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1"><i class="fas fa-folder-open text-gb-cyan mr-1"></i>Folder:</span>` + buttons.join('');
+  }
   function updateVaultFilesBadges() {
    const count = Array.isArray(vaultFilesList) ? vaultFilesList.length : 0;
    const navBadge = document.getElementById('files-total-badge');
@@ -188,8 +228,12 @@
     const data = await res.json();
     if (data.status === 'success') {
      vaultFilesList = Array.isArray(data.files) ? data.files : [];
+     vaultIsAdmin = Boolean(data.is_admin);
+     vaultAdminFolders = Array.isArray(data.folders) ? data.folders : [];
+     if (!vaultIsAdmin) vaultActiveFolderFilter = 'all';
      updateGoogleDriveAuthBannerUI(data);
      updateVaultFilesBadges();
+     renderVaultAdminFolderFilterBar();
      renderVaultFilesList();
     }
    } catch (e) {
@@ -299,6 +343,8 @@
      if (Array.isArray(compData.files)) {
       vaultFilesList = compData.files;
      }
+     if ('is_admin' in compData) vaultIsAdmin = Boolean(compData.is_admin);
+     if (Array.isArray(compData.folders)) vaultAdminFolders = compData.folders;
     }
     showToast(`✅ Uploaded to Google Drive! Generated File ID: ${lastGeneratedId}`);
     pendingVaultFilesSelection = [];
@@ -307,6 +353,7 @@
     const labelEl = document.getElementById('vault-selected-files-label');
     if (labelEl) labelEl.textContent = 'No file selected yet — click "Select File(s)" to upload to Google Drive';
     updateVaultFilesBadges();
+    renderVaultAdminFolderFilterBar();
     renderVaultFilesList();
     if (typeof fetchSavedSpreadsheets === 'function') {
      fetchSavedSpreadsheets(true);
@@ -338,7 +385,10 @@
     const data = await res.json();
     if (data.status === 'success') {
      vaultFilesList = Array.isArray(data.files) ? data.files : vaultFilesList.filter(f => f.file_id !== fileId);
+     if ('is_admin' in data) vaultIsAdmin = Boolean(data.is_admin);
+     if (Array.isArray(data.folders)) vaultAdminFolders = data.folders;
      updateVaultFilesBadges();
+     renderVaultAdminFolderFilterBar();
      renderVaultFilesList();
      if (typeof currentSpreadsheetWorkbook !== 'undefined' && currentSpreadsheetWorkbook && currentSpreadsheetWorkbook.file_id === fileId) {
       if (typeof createNewSpreadsheetWorkbook === 'function') {
@@ -371,13 +421,19 @@
    const container = document.getElementById('vault-files-table-container');
    if (!container) return;
    const q = (document.getElementById('vault-files-search')?.value || '').trim().toLowerCase();
+   const isAdminUser = Boolean(vaultIsAdmin || (window.gbAuthState && window.gbAuthState.user && window.gbAuthState.user.is_admin));
+   const folderFilter = isAdminUser ? String(vaultActiveFolderFilter || 'all').toLowerCase() : 'all';
    const filtered = (vaultFilesList || []).filter(item => {
+    const itemScope = String(item.owner_scope || '').trim().toLowerCase();
+    if (folderFilter === 'root' && itemScope !== '') return false;
+    if (folderFilter !== 'all' && folderFilter !== 'root' && itemScope !== folderFilter) return false;
     if (!q) return true;
     return (
      String(item.file_id || '').toLowerCase().includes(q) ||
      String(item.filename || '').toLowerCase().includes(q) ||
      String(item.notes || '').toLowerCase().includes(q) ||
-     String(item.content_type || '').toLowerCase().includes(q)
+     String(item.content_type || '').toLowerCase().includes(q) ||
+     itemScope.includes(q)
     );
    });
    if (filtered.length === 0) {
@@ -425,6 +481,12 @@
       miniPreviewHTML = `<video src="${escapeHTML(streamUrl)}#t=0.5" preload="metadata" muted playsinline class="w-10 h-10 rounded-lg object-cover border border-gb-cyan/50 shrink-0 bg-black"></video>`;
      }
     }
+    const itemOwnerScope = String(item.owner_scope || '').trim();
+    const folderBadgeHTML = isAdminUser
+     ? (itemOwnerScope
+      ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-violet-500/15 text-violet-300 border border-violet-400/40 inline-flex items-center gap-1 shrink-0" title="User Drive Subfolder"><i class="fas fa-folder text-[8px]"></i>${escapeHTML(itemOwnerScope)}</span>`
+      : `<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/40 inline-flex items-center gap-1 shrink-0" title="Admin Root Drive Folder"><i class="fas fa-home text-[8px]"></i>Root</span>`)
+     : '';
     return `
  <tr class="border-b border-slate-800/80 hover:bg-slate-900/80 transition-colors">
  <td class="py-3 px-4 text-xs font-bold text-slate-500">#${idx + 1}</td>
@@ -441,7 +503,10 @@
  <div class="flex items-center gap-2.5">
                                 ${miniPreviewHTML}
  <div class="min-w-0">
- <div class="text-xs font-bold text-white truncate max-w-[260px]" title="${escapeHTML(fname)}">${escapeHTML(fname)}</div>
+ <div class="flex items-center gap-1.5">
+  <div class="text-xs font-bold text-white truncate max-w-[260px]" title="${escapeHTML(fname)}">${escapeHTML(fname)}</div>
+  ${folderBadgeHTML}
+ </div>
  <div class="text-[10px] text-slate-400 font-mono truncate">${escapeHTML(ftype)}</div>
  </div>
  </div>
@@ -1742,11 +1807,13 @@
     const activeWbId = String(currentSpreadsheetWorkbook.workbook_id || '');
     const placeholderSelected = !activeWbId ? 'selected' : '';
     let optionsHTML = `<option value="" ${placeholderSelected}>-- Select Spreadsheet (.xlsx / .xls) --</option>`;
+    const isAdminUser = Boolean(window.gbAuthState && window.gbAuthState.user && window.gbAuthState.user.is_admin);
     optionsHTML += validWorkbooks.map(wb => {
      const wbId = String(wb.workbook_id || '');
      const selected = activeWbId && wbId === activeWbId ? 'selected' : '';
      const fidLabel = wb.file_id ? ` [${wb.file_id}]` : '';
-     return `<option value="${escapeHTML(wbId)}" ${selected}>${escapeHTML((wb.title || 'Spreadsheet.xlsx') + fidLabel)}</option>`;
+     const ownerTag = (isAdminUser && wb.owner_scope) ? ` (${wb.owner_scope})` : '';
+     return `<option value="${escapeHTML(wbId)}" ${selected}>${escapeHTML((wb.title || 'Spreadsheet.xlsx') + fidLabel + ownerTag)}</option>`;
     }).join('');
     sel.innerHTML = optionsHTML;
    }

@@ -389,8 +389,10 @@ def _send_single_account_email_sync(body: Dict[str, Any], owner_scope: str = "")
    return JSONResponse({"status": "error", "message": "Access denied: this email account belongs to another workspace."}, status_code=403)
   target_acc = explicit_match
  else:
-  if not owner_scope and accounts_list:
-   target_acc = next((a for a in accounts_list if "glennard.tasico.va@gmail.com" in str(a.get("email_address") or "").lower()), accounts_list[0])
+  if owner_scope in ("", CALLER_SCOPE_ADMIN_ALL) and accounts_list:
+   base_only_accs = [a for a in accounts_list if not _get_account_owner_username(a)]
+   preferred_pool = base_only_accs or accounts_list
+   target_acc = next((a for a in preferred_pool if "glennard.tasico.va@gmail.com" in str(a.get("email_address") or "").lower()), preferred_pool[0])
   elif accounts_list:
    target_acc = accounts_list[0]
   else:

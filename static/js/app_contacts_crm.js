@@ -1312,7 +1312,7 @@
  </td>
  <td class="py-3 px-3.5 whitespace-nowrap">
  <div class="flex flex-col gap-1">
- <div class="flex items-center gap-1.5 flex-wrap">${multiBadgesHTML} ${combinedBadgeHTML}</div>
+ <div class="flex items-center gap-1.5 flex-wrap">${multiBadgesHTML} ${combinedBadgeHTML}${c.owner_username ? ` <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-400/40 text-violet-300 text-[9px] font-bold" title="Contact owned by user ${escapeHTML(c.owner_username)}"><i class="fas fa-user text-[8px]"></i> User: ${escapeHTML(c.owner_username)}</span>` : ''}</div>
                                 ${effUsername ? `<span class="text-[11px] text-slate-300 font-medium truncate max-w-[180px]" title="${escapeHTML(effUsername)}">${escapeHTML(effUsername)}</span>` : ''}
                                 ${c.account_name ? `<span class="text-[10px] text-slate-500 truncate max-w-[180px]">via ${escapeHTML(c.account_name)}</span>` : ''}
  </div>

@@ -599,10 +599,11 @@ def _schedule_composio_calendar_event_sync(body: dict, owner_scope: str = "") ->
  else:
   norm_p, _ = _normalize_calendar_provider_key(raw_provider or "google_calendar")
   auto_provider = norm_p
- # Find matching connected account(s) strictly within caller's workspace
- gcal_acc = next((a for a in accounts if str(a.get("provider") or "") == "google_calendar" and a.get("composio_connection_id")), None)
- outlook_acc = next((a for a in accounts if str(a.get("provider") or "") == "outlook_calendar" and a.get("composio_connection_id")), None)
- zoom_acc = next((a for a in accounts if str(a.get("provider") or "") == "zoom" and a.get("composio_connection_id")), None)
+ # Find matching connected account(s) strictly within caller's workspace (prefer base Admin account as default when Master Admin schedules without explicit account_id)
+ default_pool = [a for a in accounts if not _get_account_owner_username(a)] if owner_scope == CALLER_SCOPE_ADMIN_ALL else accounts
+ gcal_acc = next((a for a in default_pool if str(a.get("provider") or "") == "google_calendar" and a.get("composio_connection_id")), None) or next((a for a in accounts if str(a.get("provider") or "") == "google_calendar" and a.get("composio_connection_id")), None)
+ outlook_acc = next((a for a in default_pool if str(a.get("provider") or "") == "outlook_calendar" and a.get("composio_connection_id")), None) or next((a for a in accounts if str(a.get("provider") or "") == "outlook_calendar" and a.get("composio_connection_id")), None)
+ zoom_acc = next((a for a in default_pool if str(a.get("provider") or "") == "zoom" and a.get("composio_connection_id")), None) or next((a for a in accounts if str(a.get("provider") or "") == "zoom" and a.get("composio_connection_id")), None)
  if requested_account_id:
   explicit_acc = next((a for a in accounts if str(a.get("id") or "") == requested_account_id), None)
   if not explicit_acc and any(str(a.get("id") or "") == requested_account_id for a in (all_accounts or [])):
@@ -1071,7 +1072,7 @@ def _delete_composio_calendar_event_sync(event_id: str, cancel_options: Optional
  # Enforce strict per-user ownership BEFORE mutating memory or DB!
  if target_ev:
   ev_aid = str(target_ev.get("account_id") or "").strip()
-  if owner_scope == "__unauthenticated__" or (ev_aid and ev_aid not in allowed_acc_ids) or (not ev_aid and owner_scope != ""):
+  if owner_scope == "__unauthenticated__" or (ev_aid and ev_aid not in allowed_acc_ids) or (not ev_aid and owner_scope not in ("", CALLER_SCOPE_ADMIN_ALL)):
    return JSONResponse({"status": "error", "message": "Access denied: this calendar appointment belongs to another workspace."}, status_code=403)
   with CALENDAR_HUB_LOCK:
    CALENDAR_HUB_STATE["events"] = [
@@ -1550,7 +1551,7 @@ def _reschedule_composio_calendar_event_sync(event_id: str, body: dict, owner_sc
   "message": f"Calendar appointment not found for reschedule (id='{lookup_id}')."
   }
  ev_aid_check = str(target_ev.get("account_id") or "").strip()
- if owner_scope == "__unauthenticated__" or (ev_aid_check and ev_aid_check not in allowed_acc_ids) or (not ev_aid_check and owner_scope != ""):
+ if owner_scope == "__unauthenticated__" or (ev_aid_check and ev_aid_check not in allowed_acc_ids) or (not ev_aid_check and owner_scope not in ("", CALLER_SCOPE_ADMIN_ALL)):
   return {
   "status": "error",
   "status_code": 403,

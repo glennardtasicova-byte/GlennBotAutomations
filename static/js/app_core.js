@@ -788,6 +788,9 @@
        <i class="fas fa-trash-alt text-[10px]"></i> <span>Delete</span>
       </button>
      </div>`;
+    const ownerBadge = (item.is_user_key && item.owner_username)
+     ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-violet-500/15 text-violet-300 border border-violet-400/40 inline-flex items-center gap-1" title="Registered user workspace key"><i class="fas fa-user text-[9px]"></i> User: ${escapeHTML(item.owner_username)}</span>`
+     : '';
     return `
      <div class="p-3.5 rounded-xl border ${item.is_current_slot ? 'bg-slate-800/95 border-gb-cyan/60 shadow-[0_0_15px_rgba(0,240,255,0.12)]' : 'bg-slate-900/75 border-slate-700/80'} flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all">
       <div class="min-w-0 flex-1">
@@ -796,6 +799,7 @@
         <code class="text-xs sm:text-sm font-bold text-white bg-slate-950 px-2.5 py-0.5 rounded border border-slate-800">${escapeHTML(item.masked_key)}</code>
         ${statusBadge}
         ${slotUsageBadge}
+        ${ownerBadge}
        </div>
        ${accountsPills}
        <div class="text-[10px] text-slate-500 mt-1.5">

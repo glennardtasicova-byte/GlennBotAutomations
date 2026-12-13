@@ -123,7 +123,7 @@
    }).map(acc => {
     const em = String(acc.email_address || '').trim();
     const p = String(acc.provider || '').toLowerCase();
-    if ((em.endsWith('@connected.account') || em.endsWith('@connected.local')) && p.includes('google')) {
+    if (!acc.owner_username && (em.endsWith('@connected.account') || em.endsWith('@connected.local')) && p.includes('google')) {
      return { ...acc, email_address: 'glennardtasico@gmail.com' };
     }
     return acc;
@@ -135,7 +135,8 @@
     composioCalendarAccounts.forEach(acc => {
      const opt = document.createElement('option');
      opt.value = acc.id;
-     opt.textContent = `${acc.email_address} (${formatCalendarProviderLabel(acc.provider)})`;
+     const ownerSuffix = acc.owner_username ? ` • User: ${acc.owner_username}` : '';
+     opt.textContent = `${acc.email_address} (${formatCalendarProviderLabel(acc.provider)})${ownerSuffix}`;
      filterSel.appendChild(opt);
     });
     if ([...filterSel.options].some(o => o.value === prevVal)) {
@@ -153,7 +154,8 @@
                     ${getCalendarProviderBadge(acc.provider, false)}
  <span class="font-semibold text-slate-200 truncate max-w-[280px]" title="${escapeHTML(acc.email_address)} — ${escapeHTML(formatCalendarProviderLabel(acc.provider))}">${escapeHTML(acc.email_address)}</span>
  <span class="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700">${escapeHTML(formatCalendarProviderLabel(acc.provider))}</span>
- <button type="button" onclick="disconnectComposioCalendarAccount('${acc.id}')" class="text-slate-400 hover:text-rose-400 transition-colors ml-1" title="Disconnect Calendar Account">
+ ${acc.owner_username ? `<span class="text-[9px] px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-300 border border-violet-400/40 font-bold">User: ${escapeHTML(acc.owner_username)}</span>` : ''}
+ <button type="button" onclick="disconnectComposioCalendarAccount('${escapeHTML(acc.id)}')" class="text-slate-400 hover:text-rose-400 transition-colors ml-1" title="Disconnect Calendar Account">
  <i class="fas fa-times"></i>
  </button>
  </div>
@@ -311,7 +313,7 @@
  <div class="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/80">
  <div>
  <span class="text-[10px] uppercase tracking-wider text-slate-400 block">Calendar Account</span>
- <span class="text-[11px] text-gb-cyan font-medium truncate block">${escapeHTML(ev.email_address || ev.organizer_email || 'Connected Account')}</span>
+ <span class="text-[11px] text-gb-cyan font-medium truncate block">${escapeHTML(ev.email_address || ev.organizer_email || 'Connected Account')}${ev.owner_username ? ` • User: ${escapeHTML(ev.owner_username)}` : ''}</span>
  </div>
  <div class="text-right">
  <span class="text-[10px] uppercase tracking-wider text-slate-400 block">Status &amp; Reminder</span>
@@ -371,6 +373,7 @@
  <div class="flex flex-col gap-0.5">
                                 ${getCalendarProviderBadge(ev.provider, true)}
  <span class="text-[10px] text-slate-400 truncate max-w-[170px]" title="${escapeHTML(ev.email_address || '')}">${escapeHTML(ev.email_address || '')}</span>
+                                ${ev.owner_username ? `<span class="text-[9px] px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-300 border border-violet-400/40 font-bold w-fit">User: ${escapeHTML(ev.owner_username)}</span>` : ''}
  </div>
  </td>
  <td class="py-3 px-4 max-w-[240px]">

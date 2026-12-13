@@ -232,12 +232,18 @@
      const activeClasses = isSelected
       ? 'bg-gb-cyan/15 border-gb-cyan text-white shadow-[0_0_12px_rgba(0,240,255,0.2)]'
       : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white';
+     const ownerTag = acc.owner_username
+      ? `<span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-violet-500/15 text-violet-300 border border-violet-400/40 shrink-0" title="Connected by user ${escapeHTML(acc.owner_username)}">User: ${escapeHTML(acc.owner_username)}</span>`
+      : '';
      return `
  <div class="p-2 rounded-xl border ${activeClasses} flex items-center justify-between gap-2 transition-all">
  <button type="button" onclick="selectSingleEmailAccount('${escapeHTML(acc.id)}')" class="flex-1 min-w-0 flex items-center gap-2 text-left">
  <span class="w-2 h-2 rounded-full ${isSelected ? 'bg-gb-cyan shadow-[0_0_8px_#00f0ff]' : 'bg-emerald-400'} shrink-0"></span>
  <div class="min-w-0 flex-1">
- <div class="text-xs font-bold truncate">${escapeHTML(acc.email_address)}</div>
+ <div class="flex items-center gap-1.5 min-w-0">
+  <span class="text-xs font-bold truncate">${escapeHTML(acc.email_address)}</span>
+  ${ownerTag}
+ </div>
  <div class="text-[10px] text-slate-400 truncate">${isSelected ? 'Active Single Inbox' : 'Click to open solely'}</div>
  </div>
  </button>
@@ -1768,7 +1774,10 @@
       <div class="flex items-center gap-2.5 min-w-0">
        ${getPlatformBadge(provider)}
        <div class="min-w-0">
-        <div class="text-xs font-bold text-white truncate">${escapeHTML(acc.email_address)}</div>
+        <div class="flex items-center gap-1.5 min-w-0">
+         <span class="text-xs font-bold text-white truncate">${escapeHTML(acc.email_address)}</span>
+         ${acc.owner_username ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-violet-500/15 text-violet-300 border border-violet-400/40 shrink-0">User: ${escapeHTML(acc.owner_username)}</span>` : ''}
+        </div>
         <div class="text-[10px] text-emerald-400">Active via OAuth2 • Single-Account Isolated</div>
        </div>
       </div>
@@ -1821,7 +1830,10 @@
       <div class="flex items-center gap-2.5 min-w-0">
        ${getPlatformBadge('imap')}
        <div class="min-w-0">
-        <div class="text-xs font-bold text-white truncate">${escapeHTML(acc.email_address)}</div>
+        <div class="flex items-center gap-1.5 min-w-0">
+         <span class="text-xs font-bold text-white truncate">${escapeHTML(acc.email_address)}</span>
+         ${acc.owner_username ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-violet-500/15 text-violet-300 border border-violet-400/40 shrink-0">User: ${escapeHTML(acc.owner_username)}</span>` : ''}
+        </div>
         <div class="text-[10px] text-amber-300">${escapeHTML(acc.imap_host)}:${acc.imap_port} • Single-Account Isolated</div>
        </div>
       </div>

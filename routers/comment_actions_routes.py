@@ -304,7 +304,9 @@ refresh: int = 0
 @router.get("/api/posts/{record_id}/live_details")
 def get_live_post_details(record_id: str):
  now_ts = time.time()
- cached_entry = LIVE_DETAILS_CACHE.get(record_id)
+ cur_scope = get_current_zernio_scope()
+ cache_key = f"{cur_scope}:{record_id}"
+ cached_entry = LIVE_DETAILS_CACHE.get(cache_key)
  if cached_entry:
   cached_cap = str((cached_entry.get("details") or {}).get("caption") or "").strip()
   ttl_limit = 60 if cached_cap in ("", "Previous Post", "Social Media Post") else 1800
@@ -326,6 +328,14 @@ def get_live_post_details(record_id: str):
    return {"status": "error", "message": "Post record not found in Supabase."}
   r_dict = dict(row)
   if not is_post_account_connected(r_dict):
+   if cur_scope != ZERNIO_SCOPE_ADMIN_ALL:
+    return JSONResponse(
+    status_code=403,
+    content={
+    "status": "error",
+    "message": "Access denied: This social media page/account is not connected in your workspace."
+    }
+    )
    return {
    "status": "error",
    "message": "This social media page/account is no longer connected in GlennBot."
@@ -455,7 +465,7 @@ def get_live_post_details(record_id: str):
      save_comments_store_async()
    except Exception:
     pass
-  LIVE_DETAILS_CACHE[record_id] = {"ts": now_ts, "details": result}
+  LIVE_DETAILS_CACHE[cache_key] = {"ts": now_ts, "details": result}
   return {"status": "success", "details": result}
  except Exception as e:
   return {"status": "error", "message": str(e)}
@@ -471,6 +481,25 @@ def mark_comments_as_read(payload: MarkReadPayload):
   ids_to_mark = set(str(cid) for cid in payload.comment_ids if cid)
   rec_id = (payload.record_id or "").strip()
   posts_store = CLOUDINARY_COMMENTS_STORE.get("posts") or {}
+  cur_scope = get_current_zernio_scope()
+  if rec_id and cur_scope != ZERNIO_SCOPE_ADMIN_ALL:
+   check_meta = posts_store.get(rec_id)
+   if not isinstance(check_meta, dict):
+    try:
+     with db_engine.connect() as conn_chk:
+      row_chk = conn_chk.execute(
+      text("SELECT id, platform, page_id, account_name FROM glennbot_scheduled_posts WHERE id = :id"),
+      {"id": rec_id}
+      ).mappings().first()
+      if row_chk:
+       check_meta = dict(row_chk)
+    except Exception:
+     check_meta = None
+   if isinstance(check_meta, dict) and not is_post_account_connected(check_meta):
+    return JSONResponse(
+    status_code=403,
+    content={"status": "error", "message": "Access denied: This post belongs to another workspace."}
+    )
   if rec_id and rec_id in posts_store:
    p_entry = posts_store[rec_id]
    for cid in list(ids_to_mark):
@@ -579,6 +608,14 @@ def reply_to_comment(payload: CommentReplyPayload):
    return {"status": "error", "message": "Post record not found in database."}
   r_dict = dict(row)
   if not is_post_account_connected(r_dict):
+   if get_current_zernio_scope() != ZERNIO_SCOPE_ADMIN_ALL:
+    return JSONResponse(
+    status_code=403,
+    content={
+    "status": "error",
+    "message": "Access denied: This social media page/account is not connected in your workspace."
+    }
+    )
    return {
    "status": "error",
    "message": "This social media page/account is no longer connected in GlennBot."
@@ -1197,6 +1234,14 @@ def send_dm_to_commenter(payload: CommentSendDmPayload):
    return {"status": "error", "message": "Post record not found in database."}
   r_dict = dict(row)
   if not is_post_account_connected(r_dict):
+   if get_current_zernio_scope() != ZERNIO_SCOPE_ADMIN_ALL:
+    return JSONResponse(
+    status_code=403,
+    content={
+    "status": "error",
+    "message": "Access denied: This social media page/account is not connected in your workspace."
+    }
+    )
    return {
    "status": "error",
    "message": "This social media page/account is no longer connected in GlennBot."
@@ -1921,6 +1966,12 @@ cached_comm_override: Optional[Dict[str, Any]] = None
    return {"status": "error", "message": "Post record not found in database."}
   r_dict = dict(row)
   if not is_post_account_connected(r_dict):
+   if get_current_zernio_scope() != ZERNIO_SCOPE_ADMIN_ALL:
+    return {
+    "status": "error",
+    "_http_status": 403,
+    "message": "Access denied: This social media page/account is not connected in your workspace."
+    }
    return {
    "status": "error",
    "message": "This social media page/account is no longer connected in GlennBot."
@@ -2299,20 +2350,26 @@ cached_comm_override: Optional[Dict[str, Any]] = None
   return {"status": "error", "message": str(e)}
 @router.post("/api/comments/like")
 def like_or_unlike_comment(payload: CommentLikePayload):
- return _perform_comment_moderation(
+ res = _perform_comment_moderation(
  record_id=payload.record_id,
  comment_id=payload.comment_id,
  action_type="like",
  enable=bool(payload.liked if payload.liked is not None else True)
  )
+ if isinstance(res, dict) and res.get("_http_status") == 403:
+  return JSONResponse(status_code=403, content={"status": "error", "message": res.get("message") or "Access denied."})
+ return res
 @router.post("/api/comments/hide")
 def hide_or_unhide_comment(payload: CommentHidePayload):
- return _perform_comment_moderation(
+ res = _perform_comment_moderation(
  record_id=payload.record_id,
  comment_id=payload.comment_id,
  action_type="hide",
  enable=bool(payload.hidden if payload.hidden is not None else True)
  )
+ if isinstance(res, dict) and res.get("_http_status") == 403:
+  return JSONResponse(status_code=403, content={"status": "error", "message": res.get("message") or "Access denied."})
+ return res
 class CommentDeleteReplyPayload(BaseModel):
  record_id: str
  parent_comment_id: Optional[str] = ""
@@ -2328,6 +2385,25 @@ def delete_comment_reply_endpoint(payload: CommentDeleteReplyPayload):
   # 1. Snapshot the parent comment & reply metadata BEFORE modifying CLOUDINARY_COMMENTS_STORE
   posts_store = CLOUDINARY_COMMENTS_STORE.get("posts") or {}
   post_entry = posts_store.get(rec_id) or {}
+  cur_scope = get_current_zernio_scope()
+  if cur_scope != ZERNIO_SCOPE_ADMIN_ALL:
+   owner_meta = dict(post_entry) if isinstance(post_entry, dict) and (post_entry.get("page_id") or post_entry.get("account_name")) else None
+   if owner_meta is None and rec_id:
+    try:
+     with db_engine.connect() as conn_own:
+      row_own = conn_own.execute(
+      text("SELECT id, platform, page_id, account_name FROM glennbot_scheduled_posts WHERE id = :id"),
+      {"id": rec_id}
+      ).mappings().first()
+      if row_own:
+       owner_meta = dict(row_own)
+    except Exception:
+     owner_meta = None
+   if owner_meta is not None and not is_post_account_connected(owner_meta):
+    return JSONResponse(
+    status_code=403,
+    content={"status": "error", "message": "Access denied: You do not have permission to delete replies on this post."}
+    )
   parent_comm_obj, matched_sub_rep = find_parent_and_target_comment(post_entry, rep_id)
   if not parent_comm_obj and parent_cid:
    parent_comm_obj, _ = find_parent_and_target_comment(post_entry, parent_cid)
@@ -2356,6 +2432,11 @@ def delete_comment_reply_endpoint(payload: CommentDeleteReplyPayload):
    reply_message_hint=rep_msg_hint,
    cached_comm_override=parent_comm_snapshot
    )
+   if isinstance(mod_res, dict) and mod_res.get("_http_status") == 403:
+    return JSONResponse(
+    status_code=403,
+    content={"status": "error", "message": str(mod_res.get("message") or "Access denied.")}
+    )
    if mod_res.get("status") != "success":
     return {
     "status": "error",
@@ -2363,7 +2444,7 @@ def delete_comment_reply_endpoint(payload: CommentDeleteReplyPayload):
     }
   # 3. Once confirmed deleted on platform (or local placeholder), remove from GlennBot's Cloudinary Store
   from routers.comments_routes import DismissCommentsPayload, dismiss_or_clear_comment_notifications
-  dismiss_or_clear_comment_notifications(
+  dismiss_res = dismiss_or_clear_comment_notifications(
   DismissCommentsPayload(
   record_id=rec_id,
   comment_ids=[rep_id],
@@ -2374,6 +2455,8 @@ def delete_comment_reply_endpoint(payload: CommentDeleteReplyPayload):
   skip_zernio_delete=True
   )
   )
+  if isinstance(dismiss_res, JSONResponse):
+   return dismiss_res
   return {
   "status": "success",
   "record_id": rec_id,
