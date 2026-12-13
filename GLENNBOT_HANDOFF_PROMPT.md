@@ -21,6 +21,18 @@ I am continuing development on **GlennBot Automations** (`main.py` FastAPI SaaS 
 
 ---
 
+### 1B. Standing Non-Negotiable Architecture Rule: Pure JSON-Driven Automations (Zero Backend Workflow Logic)
+1. **Zero Hardcoded Workflow JSON or Automation Logic in Backend**: NEVER hardcode, embed, store, or execute workflow JSON actions (auto-sending receipt/batch emails, auto-replying to comments/DMs, auto-writing to spreadsheets) inside the GlennBot Python backend or any external app backend (such as the Portfolio repo).
+2. **Backend = Generic Event Triggers + Authenticated `/api/v1/*` Tool APIs Only**:
+   - The backend MAY emit **generic event triggers** (e.g., `email.batch`, `payment.completed`, `email.received`, `comment.received`, `message.received`, `post.scheduled`, `calendar.scheduled` — always generic names, NEVER SYS/project-specific titles) and expose authenticated `/api/v1/*` tool endpoints protected by the Master `X-API-Key`.
+   - New generic event triggers may be added in the backend when needed, but the backend NEVER executes workflow steps directly.
+3. **Uploaded `.json` Workflows Purely Run All Nodes**:
+   - Only **Automations Modal** (native runner) or **Internal API (n8n)** (live n8n webhook) executes workflow nodes — and ONLY when an uploaded `.json` workflow is **Active/Enabled** there.
+   - Every workflow `.json` must remain portable between **Automations Modal** and **n8n** (import/export cleanly using Master `X-API-Key` + `/api/v1/*` HTTP Request nodes).
+   - **Independent Lifecycle & Strict Paused/Deleted Invariant**: Pausing or deleting a workflow in Automations Modal MUST NEVER pause or delete its card in Internal API (n8n) (and vice versa). If a workflow is **Paused** or **Deleted** in BOTH Automations Modal and Internal API (n8n), **nothing executes** (zero emails sent, zero AI replies, zero spreadsheet writes).
+
+---
+
 ### 2. Confirmed & Approved Architecture: 3-Tier Access + Master Admin Sync
 We previously locked down and approved ("Go!") this exact 3-tier architecture (building on `Accounts.xlsx` registration, Google OAuth, and per-user Google Drive folders):
 

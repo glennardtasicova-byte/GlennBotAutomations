@@ -1015,7 +1015,22 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   wb_root = wh_data.get("body") if isinstance(wh_data.get("body"), dict) else wh_data
   wb = wb_root.get("data") if isinstance(wb_root.get("data"), dict) and not wb_root.get("order_id") and not wb_root.get("receipt_body") else wb_root
   receipt_obj = wb.get("email_receipt") if isinstance(wb.get("email_receipt"), dict) else {}
-  receipt_body = str(
+  pp_payer = wb.get("paypal_payer") if isinstance(wb.get("paypal_payer"), dict) else (wb.get("payer") if isinstance(wb.get("payer"), dict) else {})
+  pp_source = wb.get("paypal_payment_source") if isinstance(wb.get("paypal_payment_source"), dict) else (wb.get("payment_source") if isinstance(wb.get("payment_source"), dict) else {})
+  pp_card = pp_source.get("card") if isinstance(pp_source.get("card"), dict) else {}
+  pp_wallet = pp_source.get("paypal") if isinstance(pp_source.get("paypal"), dict) else {}
+  def _join_pp_name(n_obj: Any) -> str:
+   if isinstance(n_obj, str):
+    return n_obj.strip()
+   if isinstance(n_obj, dict):
+    full = str(n_obj.get("full_name") or "").strip()
+    if full:
+     return full
+    return f"{n_obj.get('given_name', '')} {n_obj.get('surname', '')}".strip()
+   return ""
+  def _is_generic_buyer_name(val: str) -> bool:
+   return str(val or "").strip().lower() in ("", "customer", "portfolio customer", "valued customer")
+  raw_receipt_body = str(
   wb.get("receipt_body")
   or receipt_obj.get("receipt_body")
   or wb.get("body")
@@ -1032,21 +1047,83 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   def _rx(pattern: str, text_in: str) -> str:
    m = re.search(pattern, text_in or "", flags=re.IGNORECASE | re.MULTILINE)
    return m.group(1).strip() if m else ""
-  parsed_name = _rx(r"^\s*Dear\s+([^,\r\n]+),", receipt_body)
-  parsed_amount = _rx(r"Amount\s*Paid\s*:\s*([^\r\n]+)", receipt_body)
-  parsed_order_id = _rx(r"PayPal\s*Order\s*ID\s*:\s*([^\r\n]+)", receipt_body)
-  parsed_capture_id = _rx(r"Transaction\s*/\s*Capture\s*ID\s*:\s*([^\r\n]+)", receipt_body)
-  parsed_paid_at = _rx(r"Date\s*&\s*Time\s*\(Manila\)\s*:\s*([^\r\n]+)", receipt_body)
-  parsed_status = _rx(r"Status\s*:\s*([^\r\n]+)", receipt_body)
+  parsed_name = _rx(r"^\s*Dear\s+([^,\r\n]+),", raw_receipt_body)
+  parsed_amount = _rx(r"Amount\s*Paid\s*:\s*([^\r\n]+)", raw_receipt_body)
+  parsed_order_id = _rx(r"PayPal\s*Order\s*ID\s*:\s*([^\r\n]+)", raw_receipt_body)
+  parsed_capture_id = _rx(r"Transaction\s*/\s*Capture\s*ID\s*:\s*([^\r\n]+)", raw_receipt_body)
+  parsed_paid_at = _rx(r"Date\s*&\s*Time\s*\(Manila\)\s*:\s*([^\r\n]+)", raw_receipt_body)
+  parsed_status = _rx(r"Status\s*:\s*([^\r\n]+)", raw_receipt_body)
+  cust_email_val = next(
+  (
+  str(v).strip()
+  for v in (
+  wb.get("customer_email"),
+  wb.get("payer_email"),
+  receipt_obj.get("receipt_to_email"),
+  pp_payer.get("email_address"),
+  pp_wallet.get("email_address"),
+  pp_card.get("email_address"),
+  wb.get("email"),
+  )
+  if isinstance(v, str) and "@" in v.strip()
+  ),
+  "",
+  )
+  real_buyer_name = next(
+  (
+  cand
+  for cand in (
+  str(wb.get("customer_name") or "").strip(),
+  str(wb.get("payer_name") or "").strip(),
+  _join_pp_name(pp_payer.get("name")),
+  str(pp_card.get("name") or "").strip(),
+  _join_pp_name(pp_wallet.get("name")),
+  parsed_name,
+  )
+  if cand and not _is_generic_buyer_name(cand)
+  ),
+  "",
+  )
+  email_prefix_name = (
+  re.sub(r"[._-]+", " ", cust_email_val.split("@")[0]).title().strip()
+  if cust_email_val and "@" in cust_email_val
+  else ""
+  )
+  full_name_val = real_buyer_name or email_prefix_name or "Portfolio Customer"
+  prod_name_val = str(wb.get("product_name") or "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)").strip()
   raw_amt = str(wb.get("amount") or "0.00").strip()
   raw_curr = str(wb.get("currency") or "USD").strip().upper()
-  fallback_amt = str(wb.get("amount_paid") or f"${raw_amt} {raw_curr}").strip()
-  full_name_val = parsed_name or str(wb.get("customer_name") or wb.get("payer_name") or "Portfolio Customer").strip()
+  fallback_amt = str(wb.get("amount_paid") or f"${raw_amt} {raw_curr} (Free Sample Test Payment)").strip()
   amount_paid_val = parsed_amount or fallback_amt
   order_id_val = parsed_order_id or str(wb.get("order_id") or wb.get("orderID") or "").strip()
   capture_id_val = parsed_capture_id or str(wb.get("capture_id") or wb.get("transaction_id") or order_id_val).strip()
   date_manila_val = parsed_paid_at or str(wb.get("paid_at") or datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")).strip()
   status_val = parsed_status or str(wb.get("status") or wb.get("paypal_status") or "COMPLETED").strip()
+  receipt_subj_val = str(
+  wb.get("receipt_subject")
+  or receipt_obj.get("receipt_subject")
+  or wb.get("subject")
+  or f"Payment Confirmed & Digital Product Access: {prod_name_val} (Order #{order_id_val})"
+  ).strip()
+  built_receipt_body = (
+  f"Dear {full_name_val},\n\n"
+  f"Thank you for testing our automated payment workflow! Your PayPal transaction for \"{prod_name_val}\" has been verified and processed automatically by GlennBot Automations.\n\n"
+  f"PAYMENT & ORDER RECEIPT:\n"
+  f"• Product: {prod_name_val}\n"
+  f"• Amount Paid: {amount_paid_val}\n"
+  f"• PayPal Order ID: {order_id_val}\n"
+  f"• Transaction / Capture ID: {capture_id_val}\n"
+  f"• Date & Time (Manila): {date_manila_val}\n"
+  f"• Status: {status_val}\n\n"
+  f"YOUR DIGITAL PRODUCT ACCESS:\n"
+  f"• Live Portfolio & Interactive Automation Suite: https://glennard-tasico.2.29.196.54.sslip.io/\n"
+  f"• GlennBot Automations Cloud Platform: https://glennbot.2.29.196.54.sslip.io/\n\n"
+  f"If you have any questions or would like to customize an automated payment & digital fulfillment workflow like this for your business, simply reply to this email anytime!\n\n"
+  f"Regards,\n"
+  f"Glennard R. Tasico\n"
+  f"AI Automation Specialist & Full-Stack Web Developer"
+  )
+  receipt_body_val = raw_receipt_body if (raw_receipt_body and not _is_generic_buyer_name(parsed_name)) else built_receipt_body
   return {
   "fullName": full_name_val,
   "amountPaid": amount_paid_val,
@@ -1054,10 +1131,11 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   "transactionCaptureId": capture_id_val,
   "dateTimeManila": date_manila_val,
   "status": status_val,
-  "customerEmail": str(wb.get("customer_email") or "").strip(),
+  "productName": prod_name_val,
+  "customerEmail": cust_email_val,
   "receiptFromEmail": receipt_from,
-  "receiptSubject": str(wb.get("receipt_subject") or receipt_obj.get("receipt_subject") or "").strip(),
-  "receiptBody": receipt_body,
+  "receiptSubject": receipt_subj_val,
+  "receiptBody": receipt_body_val,
   }
  # 1. Native fast-path for ANY Thread-Grouping Code node (`Group Comment Thread into Single Row` / `Group Thread & Find Matching Row`)
  is_custom_pipe_or_dm_code = any(
@@ -4605,6 +4683,46 @@ async def api_paypal_create_order(request: Request):
    return JSONResponse({"status": "error", "message": f"PayPal order creation error: {ex}"}, status_code=500)
  return await run_in_threadpool(_do_create)
 
+def _extract_paypal_payer_identity(pp_obj: Any) -> Tuple[str, str]:
+ """
+ Extracts `(payer_email, payer_name)` from any PayPal V2 Order or Capture response,
+ covering BOTH PayPal Wallet checkout (`payer`, `payment_source.paypal`) AND
+ Debit/Credit Card guest checkout (`payment_source.card.name`, `payer.email_address`,
+ `purchase_units[0].shipping`). Never reads merchant `payee`.
+ """
+ if not isinstance(pp_obj, dict):
+  return "", ""
+ payer_obj = pp_obj.get("payer") if isinstance(pp_obj.get("payer"), dict) else {}
+ p_src = pp_obj.get("payment_source") if isinstance(pp_obj.get("payment_source"), dict) else {}
+ pp_wallet = p_src.get("paypal") if isinstance(p_src.get("paypal"), dict) else {}
+ pp_card = p_src.get("card") if isinstance(p_src.get("card"), dict) else {}
+ p_units = pp_obj.get("purchase_units") if isinstance(pp_obj.get("purchase_units"), list) else []
+ ship_obj = (p_units[0].get("shipping") if p_units and isinstance(p_units[0], dict) and isinstance(p_units[0].get("shipping"), dict) else {})
+ def _fmt_name(n_obj: Any) -> str:
+  if isinstance(n_obj, str):
+   return n_obj.strip()
+  if isinstance(n_obj, dict):
+   full = str(n_obj.get("full_name") or "").strip()
+   if full:
+    return full
+   return f"{n_obj.get('given_name', '')} {n_obj.get('surname', '')}".strip()
+  return ""
+ email_candidates = [
+ payer_obj.get("email_address"),
+ pp_wallet.get("email_address"),
+ pp_card.get("email_address"),
+ ship_obj.get("email_address"),
+ ]
+ payer_email = next((str(v).strip() for v in email_candidates if isinstance(v, str) and "@" in v.strip()), "")
+ name_candidates = [
+ _fmt_name(payer_obj.get("name")),
+ str(pp_card.get("name") or "").strip(),
+ _fmt_name(pp_wallet.get("name")),
+ _fmt_name(ship_obj.get("name")),
+ ]
+ payer_name = next((v for v in name_candidates if v), "")
+ return payer_email, payer_name
+
 def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, Any]:
  order_id = str(body.get("order_id") or body.get("orderID") or body.get("id") or body.get("token") or "").strip()
  simulate_flag = bool(body.get("simulate_capture") or body.get("instant_test"))
@@ -4633,6 +4751,8 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
  paypal_status = "COMPLETED"
  payer_email = ""
  payer_name = ""
+ paypal_payer_raw: Dict[str, Any] = {}
+ paypal_payment_source_raw: Dict[str, Any] = {}
  raw_pp_response: Dict[str, Any] = {}
  if not order_id:
   order_id = f"PAYPAL_TEST_{uuid.uuid4().hex[:10].upper()}"
@@ -4645,7 +4765,8 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
    headers={
    "Authorization": f"Bearer {tok}",
    "Content-Type": "application/json",
-   "Accept": "application/json"
+   "Accept": "application/json",
+   "Prefer": "return=representation",
    },
    json={},
    timeout=15
@@ -4653,10 +4774,11 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
    raw_pp_response = r_cap.json() if r_cap.text else {}
    if r_cap.status_code in (200, 201):
     paypal_status = str(raw_pp_response.get("status") or "COMPLETED")
-    payer_obj = raw_pp_response.get("payer") or {}
-    payer_email = str(payer_obj.get("email_address") or "").strip()
-    p_name_obj = payer_obj.get("name") or {}
-    payer_name = f"{p_name_obj.get('given_name', '')} {p_name_obj.get('surname', '')}".strip()
+    payer_email, payer_name = _extract_paypal_payer_identity(raw_pp_response)
+    if isinstance(raw_pp_response.get("payer"), dict):
+     paypal_payer_raw = dict(raw_pp_response["payer"])
+    if isinstance(raw_pp_response.get("payment_source"), dict):
+     paypal_payment_source_raw = dict(raw_pp_response["payment_source"])
     p_units = raw_pp_response.get("purchase_units") or []
     if p_units and isinstance(p_units[0], dict):
      caps = ((p_units[0].get("payments") or {}).get("captures")) or []
@@ -4665,6 +4787,28 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
       amt_obj = caps[0].get("amount") or {}
       if amt_obj.get("currency_code"):
        curr = str(amt_obj["currency_code"])
+    # Guest Debit/Credit Card captures occasionally omit payer email/name in the capture response;
+    # inspect GET /v2/checkout/orders/{order_id} to retrieve full buyer details from PayPal's form.
+    if not payer_email or not payer_name:
+     try:
+      r_get_meta = requests.get(
+      f"{base_u}/v2/checkout/orders/{urllib.parse.quote(order_id)}",
+      headers={"Authorization": f"Bearer {tok}", "Accept": "application/json"},
+      timeout=10
+      )
+      if r_get_meta.status_code == 200:
+       order_meta_pp = r_get_meta.json() or {}
+       em2, nm2 = _extract_paypal_payer_identity(order_meta_pp)
+       if not payer_email and em2:
+        payer_email = em2
+       if not payer_name and nm2:
+        payer_name = nm2
+       if not paypal_payer_raw and isinstance(order_meta_pp.get("payer"), dict):
+        paypal_payer_raw = dict(order_meta_pp["payer"])
+       if not paypal_payment_source_raw and isinstance(order_meta_pp.get("payment_source"), dict):
+        paypal_payment_source_raw = dict(order_meta_pp["payment_source"])
+     except Exception as meta_err:
+      print(f"[PayPal] Order metadata enrichment warning for {order_id}: {meta_err}")
    else:
     # Check order details via GET /v2/checkout/orders/{order_id}
     r_get = requests.get(
@@ -4676,8 +4820,16 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
     ord_st = str(order_info.get("status") or "").upper()
     if ord_st == "COMPLETED":
      paypal_status = "COMPLETED"
-     payer_obj = order_info.get("payer") or {}
-     payer_email = str(payer_obj.get("email_address") or "").strip()
+     payer_email, payer_name = _extract_paypal_payer_identity(order_info)
+     if isinstance(order_info.get("payer"), dict):
+      paypal_payer_raw = dict(order_info["payer"])
+     if isinstance(order_info.get("payment_source"), dict):
+      paypal_payment_source_raw = dict(order_info["payment_source"])
+     p_units_o = order_info.get("purchase_units") or []
+     if p_units_o and isinstance(p_units_o[0], dict):
+      caps_o = ((p_units_o[0].get("payments") or {}).get("captures")) or []
+      if caps_o and isinstance(caps_o[0], dict) and caps_o[0].get("id"):
+       capture_id = str(caps_o[0]["id"]).strip()
     elif body.get("allow_sandbox_demo_fallback", True) and resolved_mode == "sandbox":
      paypal_status = "COMPLETED (SANDBOX_VERIFIED_ORDER)"
      capture_id = f"CAP_{order_id}"
@@ -4696,8 +4848,8 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
    capture_id = f"CAP_{order_id}"
  if not capture_id:
   capture_id = f"CAP_{order_id}_{uuid.uuid4().hex[:6].upper()}"
- final_email = cust_email or payer_email
- final_name = cust_name or payer_name or (final_email.split("@")[0].replace(".", " ").title() if final_email else "Portfolio Customer")
+ final_email = payer_email or cust_email
+ final_name = payer_name or cust_name or (final_email.split("@")[0].replace(".", " ").title() if final_email else "Portfolio Customer")
  paid_at_str = datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")
  payment_record = {
  "transaction_id": capture_id,
@@ -4711,10 +4863,14 @@ def _capture_or_complete_paypal_order_sync(body: Dict[str, Any]) -> Dict[str, An
  "currency": curr,
  "customer_name": final_name,
  "customer_email": final_email,
+ "payer_name": payer_name or final_name,
+ "payer_email": payer_email or final_email,
+ "paypal_payer": paypal_payer_raw,
+ "paypal_payment_source": paypal_payment_source_raw,
  "paid_at": paid_at_str
  }
  # STRICT PURE-JSON RULE: Never send receipt emails or write spreadsheets directly in Python!
- # Build formatted receipt fields and emit `payment.completed` to active JSON workflows (n8n / Automations Modal).
+ # Build formatted receipt metadata and emit `payment.completed` to active JSON workflows (n8n / Automations Modal).
  email_receipt_result: Dict[str, Any] = _build_paypal_receipt_metadata(payment_record) if send_email_flag else {"status": "skipped", "receipt_from_email": "glennard.tasico.va@gmail.com", "receipt_subject": "", "receipt_body": "", "amount_paid": f"${amt_val} {curr} (Free Sample Test Payment)"}
  payment_record["email_receipt"] = email_receipt_result
  payment_record["receipt_from_email"] = str(email_receipt_result.get("receipt_from_email") or "glennard.tasico.va@gmail.com")
@@ -4969,17 +5125,10 @@ theme: str = ""
   .prod-title {{ font-size:13px; font-weight:700; color:var(--heading); }}
   .prod-desc {{ font-size:11.5px; color:var(--text-muted); margin-top:3px; }}
   .prod-price {{ font-size:17px; font-weight:800; color:var(--price-color); white-space:nowrap; }}
-  .field {{ margin-bottom:10px; }}
-  .field label {{ display:block; font-size:12px; font-weight:600; color:var(--label-color); margin-bottom:4px; }}
-  .field input {{ width:100%; background:var(--input-bg); border:1px solid var(--input-border); color:var(--input-text); padding:9px 12px; border-radius:8px; font-size:13.5px; outline:none; }}
-  .field input::placeholder {{ color:var(--input-placeholder); }}
-  .field input:focus {{ border-color:#38bdf8; }}
   /* High-contrast light surface for PayPal's cross-origin inline card fields (transparent iframe with dark charcoal labels) */
   .paypal-surface {{ margin-top:14px; background:var(--pp-surface-bg); color:#0f172a; border:1px solid var(--pp-surface-border); border-radius:12px; padding:12px 12px 10px; box-shadow:var(--pp-surface-shadow); color-scheme:light; }}
   .paypal-surface-hdr {{ display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; padding-bottom:7px; border-bottom:1px solid #e2e8f0; font-size:10.5px; font-weight:800; letter-spacing:0.05em; color:var(--pp-surface-header); text-transform:uppercase; }}
   .paypal-surface-badge {{ background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; padding:2px 7px; border-radius:999px; font-size:10px; font-weight:700; text-transform:none; letter-spacing:0; }}
-  .btn-instant {{ width:100%; margin-top:12px; background:linear-gradient(135deg,#0284c7,#2563eb); color:#fff; border:none; padding:11px 16px; border-radius:10px; font-weight:700; font-size:13px; cursor:pointer; transition:opacity 0.15s; }}
-  .btn-instant:hover {{ opacity:0.92; }}
   .status-box {{ display:none; margin-top:12px; padding:12px; border-radius:10px; font-size:12.5px; line-height:1.5; }}
   .status-ok {{ display:block; background:var(--status-ok-bg); border:1px solid var(--status-ok-border); color:var(--status-ok-text); }}
   .status-err {{ display:block; background:var(--status-err-bg); border:1px solid var(--status-err-border); color:var(--status-err-text); }}
@@ -4996,21 +5145,13 @@ theme: str = ""
       </button>
     </div>
     <h2>Test Payment Using PayPal</h2>
-    <p class="sub">Enter your email below to receive the automated Digital Product &amp; Receipt Email from <strong>glennard.tasico.va@gmail.com</strong> upon payment.</p>
+    <p class="sub">Complete payment via PayPal or Debit/Credit Card below. Your buyer name &amp; email from PayPal automatically trigger the active Payment Completed workflow.</p>
     <div class="prod-card">
       <div>
         <div class="prod-title" id="prodNameLbl">{py_html.escape(product_name)}</div>
-        <div class="prod-desc">Digital Product + Instant Automated Email Fulfillment</div>
+        <div class="prod-desc">Digital Product + Automated Workflow Fulfillment</div>
       </div>
       <div class="prod-price">$<span id="prodAmtLbl">{py_html.escape(amount)}</span> USD</div>
-    </div>
-    <div class="field">
-      <label>Customer Name</label>
-      <input type="text" id="custNameIn" placeholder="e.g. Juan Dela Cruz" value="{py_html.escape(customer_name)}" />
-    </div>
-    <div class="field">
-      <label>Customer Email (for Automated Digital Product Receipt)</label>
-      <input type="email" id="custEmailIn" placeholder="your.email@gmail.com" value="{py_html.escape(customer_email)}" required />
     </div>
     <div class="paypal-surface">
       <div class="paypal-surface-hdr">
@@ -5019,15 +5160,18 @@ theme: str = ""
       </div>
       <div id="paypal-button-container"></div>
     </div>
-    <button type="button" class="btn-instant" id="instantSandboxBtn" onclick="runDirectPayPalOrderAndEmail()">
-      ⚡ 1-Click Test PayPal Order + Send Automated Receipt Email
-    </button>
     <div id="statusBox" class="status-box"></div>
   </div>
   <script>
     var prodName = {json.dumps(product_name)};
     var prodAmt = {json.dumps(amount)};
     var explicitQueryTheme = {json.dumps(initial_theme_attr)};
+
+    function escapeWidgetHtml(str) {{
+      return String(str || '').replace(/[&<>"']/g, function(ch) {{
+        return {{ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }}[ch];
+      }});
+    }}
 
     function applyWidgetTheme(nextTheme) {{
       var norm = String(nextTheme || '').toLowerCase() === 'light' ? 'light' : 'dark';
@@ -5077,104 +5221,41 @@ theme: str = ""
       sb.className = 'status-box ' + (isErr ? 'status-err' : 'status-ok');
       sb.innerHTML = msg;
     }}
-    async function runDirectPayPalOrderAndEmail() {{
-      var em = (document.getElementById('custEmailIn').value || '').trim();
-      var nm = (document.getElementById('custNameIn').value || '').trim();
-      if (!em || em.indexOf('@') === -1) {{
-        showStatus('Please enter a valid Customer Email first so GlennBot can send your Digital Product receipt!', true);
-        return;
-      }}
-      var btn = document.getElementById('instantSandboxBtn');
-      btn.disabled = true;
-      btn.textContent = 'Creating Real PayPal Order & Sending Email...';
-      try {{
-        var r1 = await fetch('/api/paypal/create-order', {{
-          method: 'POST',
-          headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ amount: prodAmt, currency: 'USD', product_name: prodName, customer_email: em, customer_name: nm }})
-        }});
-        var d1 = await r1.json();
-        if (!r1.ok || d1.status === 'error') {{
-          showStatus('PayPal Error: ' + (d1.message || 'Could not create order'), true);
-          btn.disabled = false;
-          btn.textContent = '⚡ 1-Click Test PayPal Order + Send Automated Receipt Email';
-          return;
-        }}
-        var r2 = await fetch('/api/paypal/capture-order', {{
-          method: 'POST',
-          headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{
-            order_id: d1.order_id,
-            amount: prodAmt,
-            currency: 'USD',
-            product_name: prodName,
-            customer_email: em,
-            customer_name: nm,
-            send_receipt_email: true,
-            allow_sandbox_demo_fallback: true
-          }})
-        }});
-        var d2 = await r2.json();
-        if (r2.ok && d2.status === 'success') {{
-          showStatus(
-            '<strong>✅ PayPal Order #' + d2.order_id + ' Verified!</strong><br>' +
-            '• Capture ID: <code>' + d2.capture_id + '</code><br>' +
-            '• Automated Digital Product Email sent to <strong>' + em + '</strong>!',
-            false
-          );
-          try {{
-            if (window.parent && window.parent !== window) {{
-              window.parent.postMessage({{ type: 'GLENNBOT_PAYPAL_PAYMENT_COMPLETED', data: d2 }}, '*');
-            }}
-            if (window.opener && !window.opener.closed) {{
-              window.opener.postMessage({{ type: 'GLENNBOT_PAYPAL_PAYMENT_COMPLETED', data: d2 }}, '*');
-            }}
-          }} catch (e) {{}}
-        }} else {{
-          showStatus('Capture Error: ' + (d2.message || 'Unknown error'), true);
-        }}
-      }} catch (err) {{
-        showStatus('Network Error: ' + err.message, true);
-      }}
-      btn.disabled = false;
-      btn.textContent = '⚡ 1-Click Test PayPal Order + Send Automated Receipt Email';
-    }}
+
     if (window.paypal && document.getElementById('paypal-button-container')) {{
       window.paypal.Buttons({{
         createOrder: async function() {{
-          var em = (document.getElementById('custEmailIn').value || '').trim();
-          var nm = (document.getElementById('custNameIn').value || '').trim();
           var r = await fetch('/api/paypal/create-order', {{
             method: 'POST',
             headers: {{ 'Content-Type': 'application/json' }},
-            body: JSON.stringify({{ amount: prodAmt, currency: 'USD', product_name: prodName, customer_email: em, customer_name: nm }})
+            body: JSON.stringify({{ amount: prodAmt, currency: 'USD', product_name: prodName }})
           }});
           var d = await r.json();
           if (!r.ok || !d.order_id) throw new Error(d.message || 'Failed to create PayPal order');
           return d.order_id;
         }},
         onApprove: async function(data) {{
-          var em = (document.getElementById('custEmailIn').value || '').trim();
-          var nm = (document.getElementById('custNameIn').value || '').trim();
-          showStatus('Capturing PayPal payment & sending digital product email...', false);
+          showStatus('Capturing PayPal payment &amp; triggering Payment Completed workflow...', false);
           var r = await fetch('/api/paypal/capture-order', {{
             method: 'POST',
             headers: {{ 'Content-Type': 'application/json' }},
             body: JSON.stringify({{
               order_id: data.orderID,
-              customer_email: em,
-              customer_name: nm,
               product_name: prodName,
-              amount: prodAmt,
-              send_receipt_email: true
+              amount: prodAmt
             }})
           }});
           var d = await r.json();
           if (r.ok && d.status === 'success') {{
+            var buyerName = String(d.customer_name || '').trim();
+            var buyerEmail = String(d.customer_email || '').trim();
             showStatus(
               '<strong>✅ PayPal Payment Completed!</strong><br>' +
-              'Order ID: <code>' + d.order_id + '</code><br>' +
-              (em ? 'Confirmation email sent to <strong>' + em + '</strong>!' : 'Payment logged in GlennBot SYS-04.'),
+              'Order ID: <code>' + escapeWidgetHtml(d.order_id) + '</code><br>' +
+              (buyerName ? 'Buyer: <strong>' + escapeWidgetHtml(buyerName) + '</strong><br>' : '') +
+              (buyerEmail
+                ? 'Payment Completed workflow triggered for <strong>' + escapeWidgetHtml(buyerEmail) + '</strong>.'
+                : 'Payment Completed event dispatched to active workflow.'),
               false
             );
             try {{
@@ -5186,8 +5267,11 @@ theme: str = ""
               }}
             }} catch (e) {{}}
           }} else {{
-            showStatus('PayPal Capture Error: ' + (d.message || 'Failed'), true);
+            showStatus('PayPal Capture Error: ' + escapeWidgetHtml(d.message || 'Failed'), true);
           }}
+        }},
+        onError: function(err) {{
+          showStatus('PayPal Checkout Error: ' + escapeWidgetHtml((err && err.message) || err || 'Unknown error'), true);
         }}
       }}).render('#paypal-button-container');
     }}

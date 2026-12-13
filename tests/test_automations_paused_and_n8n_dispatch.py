@@ -453,6 +453,105 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
             self.assertEqual(len(internal_api_routes.INTERNAL_API_STATE["n8n_workflows"]), 1)
             self.assertEqual(internal_api_routes.INTERNAL_API_STATE["n8n_workflows"][0]["id"], "wf_shared_id_sys03")
 
+    def test_09_sys04_widget_cleaned_debit_card_payer_extraction_and_pure_json_receipt_flow(self):
+        # 1. Widget HTML must NOT contain redundant Customer Name / Customer Email inputs or 1-Click button
+        res_widget = self.client.get("/api/paypal/checkout-widget?theme=dark")
+        self.assertEqual(res_widget.status_code, 200)
+        html_str = res_widget.text
+        self.assertNotIn("custNameIn", html_str)
+        self.assertNotIn("custEmailIn", html_str)
+        self.assertNotIn("instantSandboxBtn", html_str)
+        self.assertNotIn("1-Click Test PayPal Order", html_str)
+        self.assertNotIn("Customer Email (for Automated Digital Product Receipt)", html_str)
+        self.assertIn("paypal-button-container", html_str)
+
+        # 2. PayPal Debit/Credit Card Guest Checkout capture:
+        #    Simulate capture returning payment_source.card.name="Mikee Quintos" (payer.name omitted)
+        #    and GET /v2/checkout/orders/{id} supplying payer.email_address="meekikintos@gmail.com".
+        cap_resp = MagicMock(
+            status_code=201,
+            text='{"status":"COMPLETED"}',
+            json=MagicMock(return_value={
+                "id": "CARD_ORDER_991",
+                "status": "COMPLETED",
+                "payment_source": {"card": {"name": "Mikee Quintos", "last_digits": "4242"}},
+                "purchase_units": [{"payments": {"captures": [{"id": "CAP_CARD_991", "amount": {"currency_code": "USD", "value": "0.01"}}]}}],
+            }),
+        )
+        get_order_resp = MagicMock(
+            status_code=200,
+            text='{"status":"COMPLETED"}',
+            json=MagicMock(return_value={
+                "id": "CARD_ORDER_991",
+                "status": "COMPLETED",
+                "payer": {"email_address": "meekikintos@gmail.com"},
+                "payment_source": {"card": {"name": "Mikee Quintos"}},
+            }),
+        )
+        dispatched_events = []
+
+        def _capture_evt(evt_name, payload):
+            dispatched_events.append((evt_name, payload))
+
+        with patch.object(automations_routes, "_get_paypal_oauth_token_sync", return_value=("tok_sbx", "https://api-m.sandbox.paypal.com", "sandbox")), \
+             patch.object(automations_routes.requests, "post", return_value=cap_resp) as mock_pp_post, \
+             patch.object(automations_routes.requests, "get", return_value=get_order_resp) as mock_pp_get, \
+             patch.object(automations_routes, "_execute_v1_send_email_inprocess") as mock_direct_v1_email, \
+             patch.object(automations_routes, "_send_single_account_email_sync") as mock_direct_raw_email, \
+             patch.object(automations_routes, "_save_paypal_backend_config"), \
+             patch.object(internal_api_routes, "_dispatch_outbound_n8n_webhook_async", side_effect=_capture_evt):
+            cap_res = automations_routes._capture_or_complete_paypal_order_sync({
+                "order_id": "CARD_ORDER_991",
+                "product_name": "GlennBot Digital Automation Blueprint & Template Pack (SYS-04)",
+                "amount": "0.00",
+            })
+            # Verify Prefer: return=representation was sent to PayPal Capture API
+            sent_hdrs = mock_pp_post.call_args.kwargs.get("headers") or {}
+            self.assertEqual(sent_hdrs.get("Prefer"), "return=representation")
+            mock_pp_get.assert_called_once()
+            # Zero emails sent directly by backend Python!
+            mock_direct_v1_email.assert_not_called()
+            mock_direct_raw_email.assert_not_called()
+            self.assertEqual(cap_res.get("status"), "success")
+            self.assertEqual(cap_res.get("customer_name"), "Mikee Quintos")
+            self.assertEqual(cap_res.get("customer_email"), "meekikintos@gmail.com")
+            self.assertEqual(len(dispatched_events), 1)
+            self.assertEqual(dispatched_events[0][0], "payment.completed")
+
+        # 3. Now execute the ACTIVE SYS-04 JSON workflow natively against that exact payment.completed payload
+        #    and verify Node 4 sends the receipt email to meekikintos@gmail.com & Node 5 logs Mikee Quintos!
+        evt_payload = dispatched_events[0][1]
+        sent_email_calls = []
+        sheet_append_calls = []
+
+        def _fake_v1_email(body, is_test_run=False):
+            sent_email_calls.append(dict(body))
+            return {"status": "success", "to": body.get("to")}
+
+        def _fake_append_row(body):
+            sheet_append_calls.append(dict(body))
+            return {"status": "success", "appended_row_number": 2}
+
+        with patch.object(automations_routes, "_execute_v1_send_email_inprocess", side_effect=_fake_v1_email), \
+             patch.object(automations_routes, "_append_spreadsheet_row_sync", side_effect=_fake_append_row):
+            exec_res = automations_routes._execute_n8n_workflow_json_natively(
+                self.sys04_json,
+                event_type="payment.completed",
+                event_data=evt_payload,
+                is_test_run=False,
+            )
+            self.assertEqual(exec_res.get("status"), "success")
+            self.assertEqual(len(sent_email_calls), 1)
+            self.assertEqual(sent_email_calls[0]["to"], "meekikintos@gmail.com")
+            self.assertEqual(sent_email_calls[0]["from_email"], "glennard.tasico.va@gmail.com")
+            self.assertIn("Dear Mikee Quintos,", sent_email_calls[0]["body"])
+            self.assertIn("CARD_ORDER_991", sent_email_calls[0]["body"])
+            self.assertEqual(len(sheet_append_calls), 1)
+            self.assertEqual(sheet_append_calls[0]["workbook_id"], "Paid Customer.xlsx")
+            self.assertEqual(sheet_append_calls[0]["row"]["A"], "Mikee Quintos")
+            self.assertEqual(sheet_append_calls[0]["row"]["C"], "CARD_ORDER_991")
+            self.assertEqual(sheet_append_calls[0]["row"]["D"], "CAP_CARD_991")
+
 
 if __name__ == "__main__":
     unittest.main()
