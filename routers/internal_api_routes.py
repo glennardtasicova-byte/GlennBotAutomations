@@ -952,8 +952,6 @@ def _upsert_n8n_workflow_in_db(wf_obj: Dict[str, Any], sync_cloud: bool = True) 
   if not replaced:
    existing_wfs.append(clean_wf)
   INTERNAL_API_STATE["n8n_workflows"] = existing_wfs
-  if clean_wf["webhook_url"] and not INTERNAL_API_STATE.get("n8n_webhook_url"):
-   INTERNAL_API_STATE["n8n_webhook_url"] = clean_wf["webhook_url"]
  if sync_cloud:
   threading.Thread(target=_save_internal_api_to_cloudinary, daemon=True).start()
  return clean_wf
@@ -1206,40 +1204,38 @@ override_secret: Optional[str] = None
      FROM glennbot_n8n_workflows
      ORDER BY updated_at ASC
     """)).mappings().all()
-   if wf_rows:
-    deleted_set = set(INTERNAL_API_STATE.get("deleted_workflow_ids") or [])
-    fresh_wfs: List[Dict[str, Any]] = []
-    for wr in wf_rows:
-     wid = str(wr.get("id") or "").strip()
-     if not wid or wid in deleted_set:
-      continue
-     try:
-      ev_obj = json.loads(wr.get("events_json") or "{}")
-     except Exception:
-      ev_obj = {}
-     try:
-      dc_obj = json.loads(wr.get("detected_conditions_json") or "[]")
-     except Exception:
-      dc_obj = []
-     try:
-      wj_obj = json.loads(wr.get("workflow_json") or "{}")
-     except Exception:
-      wj_obj = {}
-     fresh_wfs.append({
-      "id": wid,
-      "name": str(wr.get("name") or "n8n Workflow"),
-      "enabled": bool(wr.get("enabled", True)),
-      "webhook_url": str(wr.get("webhook_url") or ""),
-      "webhook_path": str(wr.get("webhook_path") or ""),
-      "webhook_secret": str(wr.get("webhook_secret") or ""),
-      "events": ev_obj if isinstance(ev_obj, dict) else _default_n8n_events_dict(False),
-      "detected_conditions": dc_obj if isinstance(dc_obj, list) else [],
-      "workflow_json": wj_obj if isinstance(wj_obj, dict) else {},
-      "updated_at": str(wr.get("updated_at") or "")
-     })
-    if fresh_wfs:
-     with INTERNAL_API_LOCK:
-      INTERNAL_API_STATE["n8n_workflows"] = fresh_wfs
+   deleted_set = set(INTERNAL_API_STATE.get("deleted_workflow_ids") or [])
+   fresh_wfs: List[Dict[str, Any]] = []
+   for wr in (wf_rows or []):
+    wid = str(wr.get("id") or "").strip()
+    if not wid or wid in deleted_set:
+     continue
+    try:
+     ev_obj = json.loads(wr.get("events_json") or "{}")
+    except Exception:
+     ev_obj = {}
+    try:
+     dc_obj = json.loads(wr.get("detected_conditions_json") or "[]")
+    except Exception:
+     dc_obj = []
+    try:
+     wj_obj = json.loads(wr.get("workflow_json") or "{}")
+    except Exception:
+     wj_obj = {}
+    fresh_wfs.append({
+     "id": wid,
+     "name": str(wr.get("name") or "n8n Workflow"),
+     "enabled": bool(wr.get("enabled", True)),
+     "webhook_url": str(wr.get("webhook_url") or ""),
+     "webhook_path": str(wr.get("webhook_path") or ""),
+     "webhook_secret": str(wr.get("webhook_secret") or ""),
+     "events": ev_obj if isinstance(ev_obj, dict) else _default_n8n_events_dict(False),
+     "detected_conditions": dc_obj if isinstance(dc_obj, list) else [],
+     "workflow_json": wj_obj if isinstance(wj_obj, dict) else {},
+     "updated_at": str(wr.get("updated_at") or "")
+    })
+   with INTERNAL_API_LOCK:
+    INTERNAL_API_STATE["n8n_workflows"] = fresh_wfs
   except Exception:
    pass
  global_secret = str(INTERNAL_API_STATE.get("n8n_webhook_secret") or "gb_whsec_n8n_automation_2026").strip()
@@ -1338,44 +1334,9 @@ override_secret: Optional[str] = None
      "path": wf_path,
      "secret": str(wf.get("webhook_secret") or global_secret).strip() or global_secret
      })
-  # Also check if the user recently generated a workflow in Ask AI and copied it directly to n8n without saving the card yet
-  last_ai_wf = INTERNAL_API_STATE.get("last_ai_generated_workflow")
-  if isinstance(last_ai_wf, dict) and last_ai_wf.get("webhook_path"):
-   ai_path = str(last_ai_wf.get("webhook_path") or "").strip().strip("/")
-   ai_url = f"{n8n_base_guess}/webhook/{ai_path}"
-   ai_evts = last_ai_wf.get("events") if isinstance(last_ai_wf.get("events"), dict) else {}
-   is_sms_evt = event_type in ("sms.sent", "sms.received")
-   if ai_url not in seen_urls and ai_url not in managed_card_urls and (
-   ai_evts.get(event_type, False)
-   or (is_sms_evt and ai_evts.get("message.received", False))
-   or (is_sms_evt and "sms" in ai_path.lower())
-   ):
-    seen_urls.add(ai_url)
-    targets_to_fire.append({
-    "id": "ask_ai_recent",
-    "name": str(last_ai_wf.get("name") or "Ask AI Workflow"),
-    "url": ai_url,
-    "path": ai_path,
-    "secret": global_secret
-    })
-  # Legacy fallback: ONLY fire global `n8n_webhook_url` when it is NOT already managed by any card in `n8n_workflows`
-  legacy_url = str(INTERNAL_API_STATE.get("n8n_webhook_url") or "").strip()
-  legacy_evts = INTERNAL_API_STATE.get("n8n_events") or {}
-  if legacy_url and legacy_url.startswith("http") and legacy_url not in seen_urls and legacy_url not in managed_card_urls:
-   is_sms_evt = event_type in ("sms.sent", "sms.received")
-   if (
-   event_type == "n8n.test"
-   or legacy_evts.get(event_type, False)
-   or (is_sms_evt and legacy_evts.get("message.received", True))
-   or (not is_sms_evt and legacy_evts.get(event_type, True))
-   ):
-    targets_to_fire.append({
-    "id": "legacy_default",
-    "name": "Default Outbound Webhook",
-    "url": legacy_url,
-    "path": "",
-    "secret": global_secret
-    })
+  # STRICT PURE-JSON RULE:
+  # NEVER auto-fire invisible fallback URLs (`last_ai_generated_workflow` or legacy global `n8n_webhook_url`).
+  # Live events ONLY dispatch to explicitly saved, `enabled == True` workflow cards in Internal API (n8n).
  if not targets_to_fire:
   return {
   "dispatched": False,

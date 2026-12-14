@@ -731,6 +731,73 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
             except Exception:
                 pass
 
+    def test_12_paused_modal_and_no_dm_card_never_auto_replies_even_with_ghost_legacy_or_ai_url(self):
+        # Reproduce exact user report:
+        # 1. All Automations Modal workflows are PAUSED (active=False)
+        # 2. Internal API (n8n) has NO Auto reply to DM card (only Post/Email cards)
+        # 3. Stale ghost legacy `n8n_webhook_url` AND `last_ai_generated_workflow` point to an old DM n8n webhook!
+        dm_wf_json = {
+            "name": "Auto reply to DM (GlennBot Automations)",
+            "active": False,
+            "nodes": [
+                {
+                    "id": "n_dm",
+                    "name": "Webhook Trigger",
+                    "type": "n8n-nodes-base.webhook",
+                    "typeVersion": 2,
+                    "parameters": {"httpMethod": "POST", "path": "dm-thread-ai-agent"},
+                }
+            ],
+            "connections": {},
+        }
+        automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"] = [
+            {
+                "id": "auto_wf_dm_paused",
+                "name": "Auto reply to DM (GlennBot Automations)",
+                "active": False,
+                "events": {"message.received": True},
+                "workflow_json": dm_wf_json,
+            }
+        ]
+        internal_api_routes.INTERNAL_API_STATE["n8n_workflows"] = [
+            {
+                "id": "n_post_only",
+                "name": "Auto reply to post (GlennBot Automations)",
+                "enabled": True,
+                "webhook_url": "https://n8n.example.test/webhook/comment-thread-ai-agent",
+                "events": {"comment.received": True, "message.received": False},
+                "workflow_json": self.sys02_comment_json,
+            }
+        ]
+        internal_api_routes.INTERNAL_API_STATE["n8n_webhook_url"] = "https://n8n.example.test/webhook/dm-thread-ai-agent"
+        internal_api_routes.INTERNAL_API_STATE["n8n_events"] = {"message.received": True}
+        orig_last_ai = internal_api_routes.INTERNAL_API_STATE.get("last_ai_generated_workflow")
+        internal_api_routes.INTERNAL_API_STATE["last_ai_generated_workflow"] = {
+            "name": "Auto reply to DM (GlennBot Automations)",
+            "webhook_path": "dm-thread-ai-agent",
+            "events": {"message.received": True},
+        }
+        try:
+            incoming_dm = {
+                "platform": "instagram",
+                "account_name": "GlennBot Automations",
+                "conversation_id": "conv_ig_123",
+                "text": "Kumusta kana?",
+                "is_own": False,
+            }
+            with patch.object(internal_api_routes.N8N_HTTP_SESSION, "post") as mock_post, \
+                 patch.object(automations_routes, "_execute_n8n_workflow_json_natively") as mock_native:
+                res_n8n = internal_api_routes._dispatch_outbound_n8n_webhook_sync("message.received", incoming_dm)
+                self.assertFalse(res_n8n["dispatched"])
+                mock_post.assert_not_called()
+
+                automations_routes._execute_active_dashboard_automations_for_event(
+                    "message.received", incoming_dm, wait_for_completion=True
+                )
+                mock_native.assert_not_called()
+        finally:
+            internal_api_routes.INTERNAL_API_STATE["last_ai_generated_workflow"] = orig_last_ai
+
 
 if __name__ == "__main__":
     unittest.main()

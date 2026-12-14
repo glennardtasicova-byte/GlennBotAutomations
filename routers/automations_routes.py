@@ -191,12 +191,26 @@ def _canonical_automation_slot(wf_obj_or_name: Any) -> str:
  return ""
 def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
  with AUTOMATIONS_CANVAS_LOCK:
-  if AUTOMATIONS_CANVAS_STATE.get("loaded") and not force_cloud:
+  disk_mtime = 0.0
+  try:
+   if os.path.exists(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH):
+    disk_mtime = float(os.path.getmtime(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH))
+  except Exception:
+   disk_mtime = 0.0
+  loaded_mtime = float(AUTOMATIONS_CANVAS_STATE.get("_loaded_mtime") or 0.0)
+  disk_changed_by_other_worker = bool(
+  AUTOMATIONS_CANVAS_STATE.get("loaded")
+  and not force_cloud
+  and disk_mtime > 0.0
+  and loaded_mtime > 0.0
+  and disk_mtime > loaded_mtime + 1e-6
+  )
+  if AUTOMATIONS_CANVAS_STATE.get("loaded") and not force_cloud and not disk_changed_by_other_worker:
    return AUTOMATIONS_CANVAS_STATE
   wf_list: List[Dict[str, Any]] = []
   exec_hist: List[Dict[str, Any]] = []
   loaded_cloud = False
-  if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  if not disk_changed_by_other_worker and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
    try:
     res = cloudinary.api.resource(CLOUDINARY_AUTOMATIONS_CANVAS_PUBLIC_ID, resource_type="raw")
     sec_url = (res or {}).get("secure_url")
@@ -279,6 +293,11 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
      cf.write(raw_seed_bytes)
    except Exception:
     pass
+  try:
+   if os.path.exists(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH):
+    AUTOMATIONS_CANVAS_STATE["_loaded_mtime"] = float(os.path.getmtime(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH))
+  except Exception:
+   pass
   return AUTOMATIONS_CANVAS_STATE
 _AUTOMATIONS_CLOUD_SAVE_LOCK = threading.Lock()
 _AUTOMATIONS_CLOUD_SAVE_TIMER: Optional[threading.Timer] = None
@@ -294,6 +313,7 @@ def _save_automations_canvas_state(sync_cloud: bool = True) -> bool:
   try:
    with open(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH, "w", encoding="utf-8") as f:
     f.write(raw_bytes.decode("utf-8"))
+   AUTOMATIONS_CANVAS_STATE["_loaded_mtime"] = float(os.path.getmtime(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH))
   except Exception:
    pass
  if not sync_cloud:
@@ -2698,7 +2718,6 @@ wait_for_completion: bool = False
    or (event_type == "payment.completed" and is_paid_customer_wf)
    or (is_sms_evt and evts.get("message.received", False))
    or is_comment_wf
-   or not has_explicit_evts
    ):
     event_data_snapshot = copy.deepcopy(data) if isinstance(data, dict) else {}
     fut = AUTOMATIONS_WORKFLOW_EXECUTOR.submit(

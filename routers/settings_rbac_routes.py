@@ -2940,10 +2940,20 @@ def _delete_n8n_workflow_sync(workflow_id: str):
  _load_internal_api_state(force_cloud=False)
  clean_id = str(workflow_id or "").strip()
  with INTERNAL_API_LOCK:
-  INTERNAL_API_STATE["n8n_workflows"] = [
-  w for w in (INTERNAL_API_STATE.get("n8n_workflows") or [])
-  if str(w.get("id")) != clean_id
-  ]
+  old_list = list(INTERNAL_API_STATE.get("n8n_workflows") or [])
+  removed_items = [w for w in old_list if isinstance(w, dict) and str(w.get("id")) == clean_id]
+  remaining_items = [w for w in old_list if str(w.get("id")) != clean_id]
+  INTERNAL_API_STATE["n8n_workflows"] = remaining_items
+  removed_urls = {str(w.get("webhook_url") or "").strip() for w in removed_items if w.get("webhook_url")}
+  removed_paths = {str(w.get("webhook_path") or "").strip().strip("/") for w in removed_items if w.get("webhook_path")}
+  cur_legacy_url = str(INTERNAL_API_STATE.get("n8n_webhook_url") or "").strip()
+  if not remaining_items or (cur_legacy_url and cur_legacy_url in removed_urls):
+   INTERNAL_API_STATE["n8n_webhook_url"] = ""
+  last_ai = INTERNAL_API_STATE.get("last_ai_generated_workflow")
+  if isinstance(last_ai, dict):
+   ai_p = str(last_ai.get("webhook_path") or "").strip().strip("/")
+   if not remaining_items or (ai_p and ai_p in removed_paths):
+    INTERNAL_API_STATE["last_ai_generated_workflow"] = None
   deleted_ids = set(INTERNAL_API_STATE.get("deleted_workflow_ids") or [])
   if clean_id:
    deleted_ids.add(clean_id)
