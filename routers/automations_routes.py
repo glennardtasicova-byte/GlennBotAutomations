@@ -2936,22 +2936,48 @@ async def api_execute_automations_canvas_workflow(request: Request):
    is_valid_api_key = bool(_verify_internal_api_key(request))
   except Exception:
    is_valid_api_key = False
- if not is_admin_sess and not is_valid_api_key:
-  return JSONResponse(
-  {"status": "error", "read_only": True, "message": "Read-Only Mode: Only the Administrator can execute Automation workflows."},
-  status_code=403
-  )
  try:
   body = await request.json()
  except Exception:
   body = {}
+ if not isinstance(body, dict):
+  body = {}
+ # Detect legitimate public Portfolio SYS-03 `email.batch` trigger calls (from Portfolio browser modal)
+ req_evt_raw = str(body.get("event_type") or "").strip().lower()
+ req_wf_id_raw = str(body.get("workflow_id") or body.get("id") or "").strip()
+ req_batch_list = body.get("batch_payloads") if isinstance(body.get("batch_payloads"), list) else None
+ req_probe_item = (
+  (req_batch_list[0] if (req_batch_list and isinstance(req_batch_list[0], dict)) else None)
+  or (body.get("test_payload") if isinstance(body.get("test_payload"), dict) else None)
+  or (body.get("payload") if isinstance(body.get("payload"), dict) else None)
+  or {}
+ )
+ req_action_mode = str(req_probe_item.get("actionMode") or "").strip()
+ is_public_portfolio_sys03_call = (
+  req_evt_raw in ("email.batch", "portfolio.batch_email")
+  or req_wf_id_raw == "auto_wf_glennbot_portfolio_sys03_batch_email"
+  or req_action_mode in ("save_custom_message", "queue_batch_waiting", "send_and_mark_done", "mark_sending")
+ )
+ if not is_admin_sess and not is_valid_api_key and not is_public_portfolio_sys03_call:
+  if not sess:
+   return JSONResponse(
+   {"status": "error", "message": "Authentication required. Only the Administrator can edit, upload, or execute Automations."},
+   status_code=401
+   )
+  return JSONResponse(
+  {"status": "error", "read_only": True, "message": "Read-Only Mode: Only the Administrator can execute Automation workflows."},
+  status_code=403
+  )
+ is_privileged_caller = bool(is_admin_sess or is_valid_api_key)
  def _do_exec():
   from routers.internal_api_routes import _dispatch_outbound_n8n_webhook_sync
   _load_automations_canvas_state(force_cloud=False)
   _load_internal_api_state(force_cloud=False)
   live_base_api = f"{get_dynamic_base_url(request=request, prefer_public=True)}/api/v1"
   wf_id = str(body.get("workflow_id") or body.get("id") or "").strip()
-  wf_json = body.get("workflow_json") if isinstance(body.get("workflow_json"), dict) else None
+  # Security guard: unauthenticated public Portfolio SYS-03 callers may NEVER supply inline workflow_json
+  # and are strictly locked to the `email.batch` event using Admin's already-installed active workflow(s).
+  wf_json = body.get("workflow_json") if (is_privileged_caller and isinstance(body.get("workflow_json"), dict)) else None
   canvas_wfs = list(AUTOMATIONS_CANVAS_STATE.get("workflows") or [])
   matched_wf = None
   if wf_id:
@@ -2970,7 +2996,7 @@ async def api_execute_automations_canvas_workflow(request: Request):
    if not matched_wf and probe_name:
     name_candidates = [w for w in canvas_wfs if isinstance(w, dict) and str(w.get("name") or "").strip().lower() == probe_name]
     matched_wf = next((w for w in name_candidates if w.get("active", False)), name_candidates[0] if name_candidates else None)
-  raw_evt_in = str(body.get("event_type") or "").strip()
+  raw_evt_in = "email.batch" if (not is_privileged_caller) else str(body.get("event_type") or "").strip()
   if raw_evt_in == "portfolio.batch_email":
    raw_evt_in = "email.batch"
   batch_payloads = body.get("batch_payloads") if isinstance(body.get("batch_payloads"), list) else None
@@ -3163,7 +3189,7 @@ async def api_execute_automations_canvas_workflow(request: Request):
   "n8n_results": res_obj.get("n8n_results") or [],
   "message": res_obj.get("message") or "Workflow is PAUSED in Automations Modal.",
   "execution": None,
-  "execution_history": AUTOMATIONS_CANVAS_STATE.get("execution_history") or []
+  "execution_history": (AUTOMATIONS_CANVAS_STATE.get("execution_history") or []) if is_privileged_caller else []
   }
  failed_step = next((t for t in (res_obj.get("trace") or []) if isinstance(t, dict) and t.get("status") == "error"), None)
  resp_msg = (
@@ -3179,7 +3205,7 @@ async def api_execute_automations_canvas_workflow(request: Request):
  "n8n_results": res_obj.get("n8n_results") or [],
  "execution": res_obj,
  "batch_results": res_obj.get("batch_results"),
- "execution_history": AUTOMATIONS_CANVAS_STATE.get("execution_history") or []
+ "execution_history": (AUTOMATIONS_CANVAS_STATE.get("execution_history") or []) if is_privileged_caller else []
  }
 @router.delete("/api/automations/workflows/{workflow_id}")
 async def api_delete_automations_canvas_workflow(workflow_id: str, request: Request):

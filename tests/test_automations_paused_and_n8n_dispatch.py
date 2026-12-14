@@ -1107,9 +1107,94 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
         finally:
             email_send_routes.EMAIL_HUB_STATE["accounts"] = orig_accounts
 
+    def test_16_public_portfolio_sys03_execute_allowed_while_rbac_blocks_other_workflows(self):
+        """
+        Regression test for 3-tier RBAC middleware returning HTTP 401 on public Portfolio SYS-03
+        browser calls to POST /api/automations/workflows/execute (Save Custom Message & Start Batch Email Send).
+        """
+        sys03_wf = json.loads((ROOT_DIR / "Portfolio_SYS03_Compose_Batch_Email_Workflow.json").read_text(encoding="utf-8"))
+        # Case 1: Automations Modal is PAUSED, n8n SYS-03 card is ENABLED -> public browser call (NO X-API-Key, NO cookie) MUST dispatch to n8n!
+        automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"] = [
+            {
+                "id": "auto_wf_1797154371572_aa048",
+                "name": "Portfolio SYS-03 — Custom Message & Batch Email Automation (Compose.xlsx)",
+                "active": False,
+                "events": {"email.batch": True},
+                "workflow_json": sys03_wf,
+            }
+        ]
+        internal_api_routes.INTERNAL_API_STATE["n8n_workflows"] = [
+            {
+                "id": "n8n_sys03_live",
+                "name": "Portfolio SYS-03",
+                "enabled": True,
+                "webhook_path": "portfolio-sys03-compose-outreach",
+                "webhook_url": "https://n8n.example.test/webhook/portfolio-sys03-compose-outreach",
+                "events": {"email.batch": True},
+                "workflow_json": sys03_wf,
+            }
+        ]
+        fake_resp = MagicMock(status_code=200, text='{"message":"Workflow was started"}')
+        with patch.object(internal_api_routes.N8N_HTTP_SESSION, "post", return_value=fake_resp) as mock_post, \
+             patch.object(automations_routes, "_schedule_debounced_automations_canvas_save", return_value=None):
+            r_pub_n8n = self.client.post(
+                "/api/automations/workflows/execute",
+                json={
+                    "workflow_id": "auto_wf_glennbot_portfolio_sys03_batch_email",
+                    "event_type": "portfolio.batch_email",
+                    "live_execution": True,
+                    "test_payload": {
+                        "actionMode": "save_custom_message",
+                        "composedMessageRaw": "Hi [[First Name]],\n\nTest message!",
+                        "subjectTemplate": "Quick question for [[Company Name]]",
+                    },
+                },
+            )
+            self.assertEqual(r_pub_n8n.status_code, 200)
+            b_n8n = r_pub_n8n.json()
+            self.assertEqual(b_n8n.get("status"), "success")
+            self.assertTrue(b_n8n.get("dispatched_to_n8n"))
+            self.assertEqual(b_n8n.get("execution_history"), [])
+            mock_post.assert_called_once()
+
+        # Case 2: Automations Modal is ACTIVE, n8n disabled -> public browser call (NO X-API-Key, NO cookie) runs natively!
+        automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"][0]["active"] = True
+        internal_api_routes.INTERNAL_API_STATE["n8n_workflows"] = []
+        with patch.object(automations_routes, "_append_spreadsheet_row_sync", return_value={"status": "success", "appended_row_number": 2}) as mock_app, \
+             patch.object(automations_routes, "_schedule_debounced_automations_canvas_save", return_value=None):
+            r_pub_canvas = self.client.post(
+                "/api/automations/workflows/execute",
+                json={
+                    "workflow_id": "auto_wf_glennbot_portfolio_sys03_batch_email",
+                    "event_type": "email.batch",
+                    "test_payload": {
+                        "actionMode": "save_custom_message",
+                        "composedMessageRaw": "Hi [[First Name]],\n\nSaved via Automations Modal!",
+                    },
+                },
+            )
+            self.assertEqual(r_pub_canvas.status_code, 200)
+            b_can = r_pub_canvas.json()
+            self.assertEqual(b_can.get("status"), "success")
+            self.assertEqual(b_can.get("execution", {}).get("status"), "success")
+            self.assertEqual(b_can.get("execution_history"), [])
+            mock_app.assert_called_once()
+
+        # Case 3: Unauthenticated caller trying to execute a NON-SYS-03 workflow -> STILL blocked with HTTP 401!
+        r_blocked = self.client.post(
+            "/api/automations/workflows/execute",
+            json={
+                "workflow_id": "auto_wf_glennbot_dm_default",
+                "event_type": "message.received",
+                "test_payload": {"text": "intrusion"},
+            },
+        )
+        self.assertEqual(r_blocked.status_code, 401)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

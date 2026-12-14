@@ -1003,31 +1003,23 @@ async def _internal_api_admin_rbac_middleware(request: Request, call_next):
    status_code=403,
    content={"status": "error", "message": "Restricted Access: Logs are strictly reserved for the Administrator (glennardtasico@gmail.com)."}
    )
- # 3. Automations Canvas Write/Delete/Execute — Administrator ONLY (Read-Only mode for all non-admins;
- #    external Portfolio/n8n callers on /api/automations/workflows/execute may authenticate via valid X-API-Key)
+ # 3. Automations Canvas Write/Delete — Administrator ONLY (Read-Only mode for all non-admins;
+ #    /api/automations/workflows/execute enforces Admin/X-API-Key RBAC inside its route handler so
+ #    public Portfolio SYS-03 email.batch triggers can execute Admin's active SYS-03 workflow safely)
  if (
  (path == "/api/automations/workflows/save" and method == "POST")
- or (path == "/api/automations/workflows/execute" and method == "POST")
  or (path.startswith("/api/automations/workflows/") and method == "DELETE")
  ):
-  has_valid_internal_key = False
-  if path == "/api/automations/workflows/execute" and method == "POST":
-   try:
-    from routers.internal_api_routes import _verify_internal_api_key
-    has_valid_internal_key = bool(_verify_internal_api_key(request))
-   except Exception:
-    has_valid_internal_key = False
-  if not has_valid_internal_key:
-   if not sess:
-    return JSONResponse(
-    status_code=401,
-    content={"status": "error", "message": "Authentication required. Only the Administrator can edit, upload, or delete Automations."}
-    )
-   if not sess.get("is_admin"):
-    return JSONResponse(
-    status_code=403,
-    content={"status": "error", "read_only": True, "message": "Read-Only Mode: Only the Administrator (glennardtasico@gmail.com) can edit, upload, run, or delete Automation JSON workflows."}
-    )
+  if not sess:
+   return JSONResponse(
+   status_code=401,
+   content={"status": "error", "message": "Authentication required. Only the Administrator can edit, upload, or delete Automations."}
+   )
+  if not sess.get("is_admin"):
+   return JSONResponse(
+   status_code=403,
+   content={"status": "error", "read_only": True, "message": "Read-Only Mode: Only the Administrator (glennardtasico@gmail.com) can edit, upload, run, or delete Automation JSON workflows."}
+   )
  # 4. Protect shared Google Drive OAuth & global Composio key/webhook reconfiguration — Administrator ONLY
  if (
  path in ("/api/gdrive/auth-url", "/api/gdrive/exchange-code")
