@@ -3618,12 +3618,35 @@ force: bool = False
  "unread_count": res.get("unread_count", 0),
  "comments": comments[:limit]
  }
-def _resolve_record_id_for_comment_v1(rec_id: str, comm_id: str, post_id_in: str = "") -> str:
+def _resolve_record_id_for_comment_v1(
+rec_id: str,
+comm_id: str,
+post_id_in: str = "",
+platform_hint: str = "",
+account_id_hint: str = "",
+account_name_hint: str = ""
+) -> str:
  resolved = str(rec_id or "").strip()
  c_clean = str(comm_id or "").strip()
  norm_c = _normalize_comment_key(c_clean) if c_clean else ""
  p_clean = str(post_id_in or "").strip()
  p_suffix = p_clean.split("_")[-1].strip() if "_" in p_clean else p_clean
+ # 0. Always verify against `glennbot_scheduled_posts` (and auto-heal missing external posts)
+ # so we never return a stale `post_ext_*` ID from CLOUDINARY_COMMENTS_STORE that no longer exists in DB.
+ try:
+  from routers.comment_actions_routes import _find_or_heal_post_row_in_db
+  healed_row = _find_or_heal_post_row_in_db(
+  record_id=resolved,
+  comment_id=c_clean,
+  post_id=p_clean,
+  platform_hint=platform_hint,
+  account_id_hint=account_id_hint,
+  account_name_hint=account_name_hint
+  )
+  if healed_row and healed_row.get("id"):
+   return str(healed_row["id"]).strip()
+ except Exception as e:
+  print(f"[⚠️ RESOLVE COMMENT RECORD_ID DB/HEAL WARNING]: {e}")
  try:
   if not CLOUDINARY_COMMENTS_STORE.get("loaded"):
    load_comments_store_from_cloudinary()
@@ -3854,7 +3877,14 @@ async def api_v1_like_comment(request: Request):
   "liked": liked_flag,
   "message": f"Test Verified! In live production, GlennBot will automatically {'like' if liked_flag else 'unlike'} comment ({comm_id})."
   }
- rec_id = _resolve_record_id_for_comment_v1(rec_id, comm_id, post_id_in)
+ rec_id = _resolve_record_id_for_comment_v1(
+ rec_id,
+ comm_id,
+ post_id_in,
+ platform_hint=str(body.get("platform") or "").strip(),
+ account_id_hint=str(body.get("account_id") or body.get("page_id") or "").strip(),
+ account_name_hint=str(body.get("account_name") or body.get("page_name") or body.get("pageName") or "").strip()
+ )
  if not rec_id:
   return JSONResponse({
   "status": "error",
@@ -3897,7 +3927,14 @@ async def api_v1_hide_comment(request: Request):
   "hidden": hidden_flag,
   "message": f"Test Verified! In live production, GlennBot will automatically {'hide' if hidden_flag else 'unhide'} comment ({comm_id})."
   }
- rec_id = _resolve_record_id_for_comment_v1(rec_id, comm_id, post_id_in)
+ rec_id = _resolve_record_id_for_comment_v1(
+ rec_id,
+ comm_id,
+ post_id_in,
+ platform_hint=str(body.get("platform") or "").strip(),
+ account_id_hint=str(body.get("account_id") or body.get("page_id") or "").strip(),
+ account_name_hint=str(body.get("account_name") or body.get("page_name") or body.get("pageName") or "").strip()
+ )
  if not rec_id:
   return JSONResponse({
   "status": "error",
@@ -3952,14 +3989,36 @@ is_test_run: bool = False
   "sent_message": msg_text,
   "message": f"Test Verified! In live production, GlennBot will automatically send {'Private DM' if send_dm else 'Public Reply'}: '{msg_text}'{' with Vault File (' + file_id_in + ')' if file_id_in else ''} to commenter ({comm_id})."
   }
- resolved_rid = _resolve_record_id_for_comment_v1(rec_id, comm_id, post_id_in)
+ plat_in = str(body.get("platform") or "").strip()
+ acc_id_in = str(body.get("account_id") or body.get("page_id") or "").strip()
+ acc_name_in = str(body.get("account_name") or body.get("page_name") or body.get("pageName") or "").strip()
+ resolved_rid = _resolve_record_id_for_comment_v1(
+ rec_id,
+ comm_id,
+ post_id_in,
+ platform_hint=plat_in,
+ account_id_hint=acc_id_in,
+ account_name_hint=acc_name_in
+ )
  if not resolved_rid:
   return {
   "status": "error",
   "message": f"Could not resolve post record_id for comment_id '{comm_id}'. Pass 'record_id' from the comment.received webhook payload."
   }
  if send_dm:
-  return send_dm_to_commenter(CommentSendDmPayload(record_id=resolved_rid, comment_id=comm_id, message=msg_text, file_id=file_id_in, media_url=media_url_in))
+  return send_dm_to_commenter(
+  CommentSendDmPayload(
+  record_id=resolved_rid,
+  comment_id=comm_id,
+  message=msg_text,
+  file_id=file_id_in,
+  media_url=media_url_in,
+  post_id=post_id_in,
+  platform=plat_in,
+  account_id=acc_id_in,
+  account_name=acc_name_in
+  )
+  )
  return reply_to_comment(
  CommentReplyPayload(
  record_id=resolved_rid,
@@ -3968,7 +4027,11 @@ is_test_run: bool = False
  file_id=file_id_in,
  media_url=media_url_in,
  author_name=author_name_in,
- mention_author=mention_author_in
+ mention_author=mention_author_in,
+ post_id=post_id_in,
+ platform=plat_in,
+ account_id=acc_id_in,
+ account_name=acc_name_in
  )
  )
 @router.post("/api/v1/comments/reply")

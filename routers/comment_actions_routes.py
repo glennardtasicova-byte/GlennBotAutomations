@@ -531,6 +531,10 @@ class CommentReplyPayload(BaseModel):
  media_url: Optional[str] = ""
  author_name: Optional[str] = ""
  mention_author: Optional[bool] = True
+ post_id: Optional[str] = ""
+ platform: Optional[str] = ""
+ account_id: Optional[str] = ""
+ account_name: Optional[str] = ""
 def send_zernio_comment_reply(
 post_id: str,
 account_id: str,
@@ -584,6 +588,336 @@ account_name: str = ""
   except Exception as e:
    last_result = {"status_code": 500, "data": {}, "raw_text": str(e)}
  return best_non_404_result or last_result
+def _find_or_heal_post_row_in_db(
+record_id: str = "",
+comment_id: str = "",
+post_id: str = "",
+platform_hint: str = "",
+account_id_hint: str = "",
+account_name_hint: str = ""
+) -> Optional[Dict[str, Any]]:
+ """
+ Resolves a post row in `glennbot_scheduled_posts` for comment reply / DM / moderation actions.
+ Handles cases where an external post ID (`post_ext_<hash>`) was collapsed into a canonical
+ `post_...` row during background sync, pruned by retention, or not yet persisted when n8n
+ calls back `/api/v1/comments/reply`.
+ """
+ rec_id = str(record_id or "").strip()
+ comm_id = str(comment_id or "").strip()
+ post_id_clean = str(post_id or "").strip()
+ plat_guess = str(platform_hint or "").strip().lower()
+ acc_id_guess = str(account_id_hint or "").strip()
+ acc_name_guess = str(account_name_hint or "").strip()
+ caption_guess = ""
+ permalink_guess = ""
+ preview_guess = ""
+ z_post_id_guess = ""
+
+ # 1. Fast path: exact ID lookup in glennbot_scheduled_posts
+ if rec_id:
+  try:
+   with db_engine.connect() as conn:
+    row = conn.execute(
+    text("""
+                     SELECT id, platform, page_id, account_name, caption, scheduled_time,
+                            external_post_id, permalink_url, status_message
+                     FROM glennbot_scheduled_posts
+                     WHERE id = :id
+                 """),
+    {"id": rec_id}
+    ).mappings().first()
+   if row:
+    return dict(row)
+  except Exception as e:
+   print(f"[⚠️ POST LOOKUP EXACT ID WARNING]: {e}")
+
+ # 2. Gather clues from CLOUDINARY_COMMENTS_STORE and glennbot_comment_automation_queue
+ alt_record_ids: List[str] = []
+ cand_post_ids: Set[str] = set()
+ def _add_pid_token(val: Any):
+  s = str(val or "").strip()
+  if not s or len(s) < 6 or s.upper() == "OK":
+   return
+  cand_post_ids.add(s)
+  if "_" in s:
+   suf = s.split("_")[-1].strip()
+   if len(suf) >= 6:
+    cand_post_ids.add(suf)
+
+ _add_pid_token(post_id_clean)
+
+ try:
+  if not CLOUDINARY_COMMENTS_STORE.get("loaded"):
+   load_comments_store_from_cloudinary()
+  posts_store = CLOUDINARY_COMMENTS_STORE.get("posts") or {}
+  norm_comm = _normalize_comment_key(comm_id) if comm_id else ""
+
+  def _absorb_from_store_entry(cand_rid: str, p_entry: Dict[str, Any], c_obj: Optional[Dict[str, Any]] = None):
+   nonlocal plat_guess, acc_id_guess, acc_name_guess, caption_guess, permalink_guess, z_post_id_guess
+   if cand_rid and cand_rid != rec_id and cand_rid not in alt_record_ids:
+    alt_record_ids.append(cand_rid)
+   if isinstance(p_entry, dict):
+    if not plat_guess and p_entry.get("platform"):
+     plat_guess = str(p_entry.get("platform") or "").strip().lower()
+    if not acc_id_guess and p_entry.get("page_id"):
+     acc_id_guess = str(p_entry.get("page_id") or "").strip()
+    if not acc_name_guess and p_entry.get("account_name"):
+     acc_name_guess = str(p_entry.get("account_name") or "").strip()
+    if not caption_guess and p_entry.get("caption"):
+     caption_guess = str(p_entry.get("caption") or "").strip()
+    if not permalink_guess and p_entry.get("post_permalink"):
+     permalink_guess = str(p_entry.get("post_permalink") or "").strip()
+    _add_pid_token(p_entry.get("external_post_id"))
+    _add_pid_token(p_entry.get("zernio_post_id"))
+   if isinstance(c_obj, dict):
+    if not plat_guess and c_obj.get("platform"):
+     plat_guess = str(c_obj.get("platform") or "").strip().lower()
+    if not acc_id_guess:
+     acc_id_guess = str(c_obj.get("zernio_account_id") or c_obj.get("page_id") or "").strip()
+    if not acc_name_guess and c_obj.get("account_name"):
+     acc_name_guess = str(c_obj.get("account_name") or "").strip()
+    if not caption_guess and c_obj.get("post_caption"):
+     caption_guess = str(c_obj.get("post_caption") or "").strip()
+    if not permalink_guess and c_obj.get("post_permalink"):
+     permalink_guess = str(c_obj.get("post_permalink") or "").strip()
+    if not z_post_id_guess and c_obj.get("zernio_post_id"):
+     z_post_id_guess = str(c_obj.get("zernio_post_id") or "").strip()
+    _add_pid_token(c_obj.get("external_post_id"))
+    _add_pid_token(c_obj.get("zernio_post_id"))
+
+  if rec_id and isinstance(posts_store.get(rec_id), dict):
+   rec_entry = posts_store[rec_id]
+   c_map_rec = rec_entry.get("comments") or {}
+   matched_c = c_map_rec.get(comm_id) if comm_id else None
+   if not matched_c and c_map_rec:
+    matched_c = next((v for v in c_map_rec.values() if isinstance(v, dict)), None)
+   _absorb_from_store_entry(rec_id, rec_entry, matched_c)
+
+  for cand_rid, p_entry in list(posts_store.items()):
+   if not isinstance(p_entry, dict):
+    continue
+   c_map = p_entry.get("comments") or {}
+   if comm_id:
+    if comm_id in c_map:
+     _absorb_from_store_entry(str(cand_rid), p_entry, c_map.get(comm_id))
+     continue
+    for k_cid, c_val in c_map.items():
+     if not isinstance(c_val, dict):
+      continue
+     if str(k_cid) == comm_id or (norm_comm and _normalize_comment_key(str(k_cid)) == norm_comm):
+      _absorb_from_store_entry(str(cand_rid), p_entry, c_val)
+      break
+     if any(
+     str(r.get("id") or "") == comm_id or (norm_comm and _normalize_comment_key(str(r.get("id") or "")) == norm_comm)
+     for r in (c_val.get("replies") or [])
+     if isinstance(r, dict)
+     ):
+      _absorb_from_store_entry(str(cand_rid), p_entry, c_val)
+      break
+   if cand_post_ids:
+    for c_val in c_map.values():
+     if not isinstance(c_val, dict):
+      continue
+     c_zp = str(c_val.get("zernio_post_id") or "").strip()
+     c_ep = str(c_val.get("external_post_id") or "").strip()
+     c_tokens = {x for x in (c_zp, c_ep, c_zp.split("_")[-1] if "_" in c_zp else "", c_ep.split("_")[-1] if "_" in c_ep else "") if len(x) >= 6}
+     if cand_post_ids & c_tokens:
+      _absorb_from_store_entry(str(cand_rid), p_entry, c_val)
+      break
+ except Exception as e:
+  print(f"[⚠️ POST LOOKUP STORE SCAN WARNING]: {e}")
+
+ # Check comment automation queue table for persisted metadata (survives restarts/multi-worker)
+ if (not plat_guess or not acc_name_guess or not acc_id_guess or not cand_post_ids) and (comm_id or rec_id or post_id_clean):
+  try:
+   with db_engine.connect() as conn:
+    q_row = conn.execute(
+    text("""
+                     SELECT record_id, post_id, platform, account_name, payload_json
+                     FROM glennbot_comment_automation_queue
+                     WHERE (:cid != '' AND comment_id = :cid)
+                        OR (:rid != '' AND record_id = :rid)
+                        OR (:pid != '' AND post_id = :pid)
+                     ORDER BY queued_at DESC
+                     LIMIT 1
+                 """),
+    {"cid": comm_id, "rid": rec_id, "pid": post_id_clean}
+    ).mappings().first()
+   if q_row:
+    q_dict = dict(q_row)
+    q_rid = str(q_dict.get("record_id") or "").strip()
+    if q_rid and q_rid != rec_id and q_rid not in alt_record_ids:
+     alt_record_ids.append(q_rid)
+    _add_pid_token(q_dict.get("post_id"))
+    if not plat_guess and q_dict.get("platform"):
+     plat_guess = str(q_dict.get("platform") or "").strip().lower()
+    if not acc_name_guess and q_dict.get("account_name"):
+     acc_name_guess = str(q_dict.get("account_name") or "").strip()
+    raw_pj = str(q_dict.get("payload_json") or "").strip()
+    if raw_pj:
+     try:
+      pj = json.loads(raw_pj)
+      if isinstance(pj, dict):
+       if not acc_id_guess:
+        acc_id_guess = str(pj.get("zernio_account_id") or pj.get("page_id") or pj.get("account_id") or "").strip()
+       if not acc_name_guess:
+        acc_name_guess = str(pj.get("account_name") or pj.get("page_name") or "").strip()
+       if not plat_guess and pj.get("platform"):
+        plat_guess = str(pj.get("platform") or "").strip().lower()
+       if not caption_guess and pj.get("post_caption"):
+        caption_guess = str(pj.get("post_caption") or "").strip()
+       if not permalink_guess and pj.get("post_permalink"):
+        permalink_guess = str(pj.get("post_permalink") or "").strip()
+       if not z_post_id_guess and pj.get("zernio_post_id"):
+        z_post_id_guess = str(pj.get("zernio_post_id") or "").strip()
+       _add_pid_token(pj.get("post_id"))
+       _add_pid_token(pj.get("external_post_id"))
+       _add_pid_token(pj.get("zernio_post_id"))
+     except Exception:
+      pass
+  except Exception:
+   pass
+
+ # Deduce platform deterministically from `post_ext_<md5(plat_postId)[:10]>` hash if still unknown
+ if not plat_guess and rec_id.startswith("post_ext_") and cand_post_ids:
+  for plat_cand in ("instagram", "facebook", "tiktok", "youtube"):
+   matched_hash = False
+   for pid_cand in list(cand_post_ids):
+    expected_ext_id = f"post_ext_{hashlib.md5(f'{plat_cand}_{pid_cand}'.encode('utf-8')).hexdigest()[:10]}"
+    if expected_ext_id == rec_id:
+     plat_guess = plat_cand
+     matched_hash = True
+     break
+   if matched_hash:
+    break
+
+ # 3. Search glennbot_scheduled_posts by alternate record_ids or matching external_post_id / status_message / permalink_url
+ try:
+  with db_engine.connect() as conn:
+   for alt_rid in alt_record_ids:
+    alt_row = conn.execute(
+    text("""
+                     SELECT id, platform, page_id, account_name, caption, scheduled_time,
+                            external_post_id, permalink_url, status_message
+                     FROM glennbot_scheduled_posts
+                     WHERE id = :id
+                 """),
+    {"id": alt_rid}
+    ).mappings().first()
+    if alt_row:
+     return dict(alt_row)
+   if cand_post_ids:
+    cand_rows = conn.execute(
+    text("""
+                     SELECT id, platform, page_id, account_name, caption, scheduled_time,
+                            external_post_id, permalink_url, status_message
+                     FROM glennbot_scheduled_posts
+                     ORDER BY CASE WHEN id NOT LIKE 'post_ext_%' THEN 0 ELSE 1 END, scheduled_time DESC
+                     LIMIT 150
+                 """)
+    ).mappings().all()
+    fallback_row_match: Optional[Dict[str, Any]] = None
+    for cr in cand_rows:
+     rd = dict(cr)
+     rd_plat = str(rd.get("platform") or "").strip().lower()
+     rd_known = {
+     str(k).strip()
+     for k in extract_all_known_ids_for_row(rd)
+     if k and len(str(k).strip()) >= 6 and str(k).strip().upper() != "OK"
+     }
+     rd_suffixes = {k.split("_")[-1].strip() for k in rd_known if "_" in k and len(k.split("_")[-1].strip()) >= 6}
+     rd_smsg = str(rd.get("status_message") or "")
+     rd_plink = str(rd.get("permalink_url") or "")
+     is_match = bool(
+     (cand_post_ids & (rd_known | rd_suffixes))
+     or any(tok in rd_smsg or tok in rd_plink for tok in cand_post_ids)
+     )
+     if not is_match:
+      continue
+     if plat_guess and rd_plat and rd_plat != plat_guess:
+      if fallback_row_match is None:
+       fallback_row_match = rd
+      continue
+     return rd
+    if fallback_row_match is not None:
+     return fallback_row_match
+ except Exception as e:
+  print(f"[⚠️ POST LOOKUP FALLBACK DB SCAN WARNING]: {e}")
+
+ # 4. Auto-heal missing external post into glennbot_scheduled_posts using Zernio commented posts + connected accounts
+ primary_pid = post_id_clean or z_post_id_guess or next(iter(cand_post_ids), "")
+ if primary_pid:
+  if not plat_guess or not acc_id_guess or not acc_name_guess:
+   try:
+    for force_flag in (False, True):
+     commented_list = get_zernio_commented_posts_list(force=force_flag) or []
+     found_cp = False
+     for cp in commented_list:
+      if not isinstance(cp, dict):
+       continue
+      cp_id = str(cp.get("id") or cp.get("_id") or cp.get("postId") or "").strip()
+      cp_plat_id = str(cp.get("platformPostId") or "").strip()
+      cp_suf = cp_plat_id.split("_")[-1].strip() if "_" in cp_plat_id else cp_plat_id
+      cp_tokens = {x for x in (cp_id, cp_plat_id, cp_suf) if len(x) >= 6}
+      if cand_post_ids & cp_tokens:
+       found_cp = True
+       if not plat_guess and cp.get("platform"):
+        plat_guess = str(cp.get("platform") or "").strip().lower()
+       if not z_post_id_guess and cp_id:
+        z_post_id_guess = cp_id
+       cp_acc = cp.get("accountId") or cp.get("account")
+       if isinstance(cp_acc, dict):
+        if not acc_id_guess:
+         acc_id_guess = str(cp_acc.get("_id") or cp_acc.get("id") or cp_acc.get("accountId") or "").strip()
+        if not acc_name_guess:
+         acc_name_guess = str(cp_acc.get("displayName") or cp_acc.get("name") or cp_acc.get("username") or "").strip()
+       elif cp_acc and not acc_id_guess:
+        acc_id_guess = str(cp_acc).strip()
+       if not acc_name_guess:
+        acc_name_guess = str(cp.get("accountName") or cp.get("accountUsername") or cp.get("pageName") or "").strip()
+       if not caption_guess:
+        caption_guess = str(cp.get("content") or cp.get("caption") or "").strip()
+       if not permalink_guess:
+        permalink_guess = str(cp.get("permalink") or cp.get("platformPostUrl") or "").strip()
+       if not preview_guess:
+        preview_guess = str(cp.get("picture") or cp.get("imageUrl") or cp.get("thumbnailUrl") or "").strip()
+       break
+     if found_cp:
+      break
+   except Exception as e:
+    print(f"[⚠️ POST AUTO-HEAL ZERNIO SCAN WARNING]: {e}")
+
+  try:
+   connected_items = refresh_connected_accounts_cache(force=False) or []
+   if not plat_guess and connected_items and (acc_id_guess or acc_name_guess):
+    for acc in connected_items:
+     a_id = str(acc.get("account_id") or "").strip()
+     a_name = str(acc.get("account_name") or "").strip()
+     a_uname = str(acc.get("username") or "").strip()
+     if (acc_id_guess and a_id == acc_id_guess) or (acc_name_guess and (_is_same_social_page_name(acc_name_guess, a_name) or _is_same_social_page_name(acc_name_guess, a_uname))):
+      plat_guess = str(acc.get("platform") or "").strip().lower()
+      break
+   if plat_guess and connected_items:
+    healed_row = ensure_external_post_record_in_db(
+    platform=plat_guess,
+    plat_post_id=primary_pid,
+    z_post_id=z_post_id_guess,
+    account_id=acc_id_guess,
+    account_name=acc_name_guess,
+    caption=caption_guess,
+    permalink=permalink_guess,
+    preview_url=preview_guess,
+    connected_items=connected_items
+    )
+    if healed_row:
+     _invalidate_fast_db_cache(["published_posts"])
+     print(f"[✅ AUTO-HEALED MISSING POST RECORD IN DB] requested='{rec_id}' -> resolved='{healed_row.get('id')}' ({plat_guess} / {primary_pid})")
+     return healed_row
+  except Exception as e:
+   print(f"[⚠️ POST AUTO-HEAL DB INSERT WARNING]: {e}")
+
+ return None
+
 @router.post("/api/comments/reply")
 def reply_to_comment(payload: CommentReplyPayload):
  reply_msg = _sanitize_outbound_social_or_email_text(payload.message)
@@ -594,19 +928,17 @@ def reply_to_comment(payload: CommentReplyPayload):
  if not reply_msg and has_file_or_media:
   reply_msg = "Here is the file you requested:"
  try:
-  with db_engine.connect() as conn:
-   row = conn.execute(
-   text("""
-                    SELECT id, platform, page_id, account_name, caption, scheduled_time,
-                           external_post_id, permalink_url, status_message
-                    FROM glennbot_scheduled_posts
-                    WHERE id = :id
-                """),
-   {"id": payload.record_id}
-   ).mappings().first()
-  if not row:
+  orig_rec_id_str = str(payload.record_id or "").strip()
+  r_dict = _find_or_heal_post_row_in_db(
+  record_id=orig_rec_id_str,
+  comment_id=str(payload.comment_id or "").strip(),
+  post_id=str(payload.post_id or "").strip(),
+  platform_hint=str(payload.platform or "").strip(),
+  account_id_hint=str(payload.account_id or "").strip(),
+  account_name_hint=str(payload.account_name or "").strip()
+  )
+  if not r_dict:
    return {"status": "error", "message": "Post record not found in database."}
-  r_dict = dict(row)
   if not is_post_account_connected(r_dict):
    if get_current_zernio_scope() != ZERNIO_SCOPE_ADMIN_ALL:
     return JSONResponse(
@@ -620,7 +952,8 @@ def reply_to_comment(payload: CommentReplyPayload):
    "status": "error",
    "message": "This social media page/account is no longer connected in GlennBot."
    }
-  rec_id_str = str(payload.record_id or "").strip()
+  rec_id_str = str(r_dict.get("id") or orig_rec_id_str).strip()
+  payload.record_id = rec_id_str
   is_ext_post = rec_id_str.startswith("post_ext_")
   platform = (r_dict.get("platform") or "").strip().lower()
   page_id = str(r_dict.get("page_id") or "").strip()
@@ -631,6 +964,13 @@ def reply_to_comment(payload: CommentReplyPayload):
   post_entry = posts_store.get(rec_id_str) or {}
   parent_comm, target_sub_reply = find_parent_and_target_comment(post_entry, raw_target_cid)
   cached_comm = parent_comm or (post_entry.get("comments") or {}).get(raw_target_cid)
+  if not cached_comm and orig_rec_id_str and orig_rec_id_str != rec_id_str:
+   orig_post_entry = posts_store.get(orig_rec_id_str) or {}
+   orig_parent, orig_sub = find_parent_and_target_comment(orig_post_entry, raw_target_cid)
+   if orig_parent or (orig_post_entry.get("comments") or {}).get(raw_target_cid):
+    parent_comm = orig_parent
+    target_sub_reply = orig_sub
+    cached_comm = orig_parent or (orig_post_entry.get("comments") or {}).get(raw_target_cid)
   # FAST-PATH FOR SIMULTANEOUS N8N COMMENT REPLIES:
   # Only perform a synchronous pre-reply Zernio sync if the target comment is NOT yet in CLOUDINARY_COMMENTS_STORE
   # or if we are replying to a nested sub-reply whose ID isn't resolved yet.
@@ -1152,6 +1492,10 @@ class CommentSendDmPayload(BaseModel):
  media_url: Optional[str] = ""
  filename: Optional[str] = ""
  media_type: Optional[str] = ""
+ post_id: Optional[str] = ""
+ platform: Optional[str] = ""
+ account_id: Optional[str] = ""
+ account_name: Optional[str] = ""
 def send_zernio_private_reply(
 post_id: str,
 account_id: str,
@@ -1220,19 +1564,17 @@ def send_dm_to_commenter(payload: CommentSendDmPayload):
  if not dm_msg and not has_file_or_media:
   return {"status": "error", "message": "Please type a Direct Message or attach a file before sending."}
  try:
-  with db_engine.connect() as conn:
-   row = conn.execute(
-   text("""
-                    SELECT id, platform, page_id, account_name, caption, scheduled_time,
-                           external_post_id, permalink_url, status_message
-                    FROM glennbot_scheduled_posts
-                    WHERE id = :id
-                """),
-   {"id": payload.record_id}
-   ).mappings().first()
-  if not row:
+  orig_rec_id_str = str(payload.record_id or "").strip()
+  r_dict = _find_or_heal_post_row_in_db(
+  record_id=orig_rec_id_str,
+  comment_id=str(payload.comment_id or "").strip(),
+  post_id=str(payload.post_id or "").strip(),
+  platform_hint=str(payload.platform or "").strip(),
+  account_id_hint=str(payload.account_id or "").strip(),
+  account_name_hint=str(payload.account_name or "").strip()
+  )
+  if not r_dict:
    return {"status": "error", "message": "Post record not found in database."}
-  r_dict = dict(row)
   if not is_post_account_connected(r_dict):
    if get_current_zernio_scope() != ZERNIO_SCOPE_ADMIN_ALL:
     return JSONResponse(
@@ -1246,7 +1588,8 @@ def send_dm_to_commenter(payload: CommentSendDmPayload):
    "status": "error",
    "message": "This social media page/account is no longer connected in GlennBot."
    }
-  rec_id_str = str(payload.record_id or "").strip()
+  rec_id_str = str(r_dict.get("id") or orig_rec_id_str).strip()
+  payload.record_id = rec_id_str
   is_ext_post = rec_id_str.startswith("post_ext_")
   platform = (r_dict.get("platform") or "").strip().lower()
   if platform not in ("facebook", "instagram"):
@@ -1261,6 +1604,13 @@ def send_dm_to_commenter(payload: CommentSendDmPayload):
   post_entry = posts_store.get(rec_id_str) or {}
   parent_comm, target_sub_reply = find_parent_and_target_comment(post_entry, str(payload.comment_id))
   cached_comm = parent_comm or (post_entry.get("comments") or {}).get(str(payload.comment_id))
+  if not cached_comm and orig_rec_id_str and orig_rec_id_str != rec_id_str:
+   orig_post_entry = posts_store.get(orig_rec_id_str) or {}
+   orig_parent, orig_sub = find_parent_and_target_comment(orig_post_entry, str(payload.comment_id))
+   if orig_parent or (orig_post_entry.get("comments") or {}).get(str(payload.comment_id)):
+    parent_comm = orig_parent
+    target_sub_reply = orig_sub
+    cached_comm = orig_parent or (orig_post_entry.get("comments") or {}).get(str(payload.comment_id))
   z_info = resolve_zernio_post_identifiers(r_dict, force=False)
   if not z_info.get("inbox_post_id") or not z_info.get("zernio_account_id"):
    z_info = resolve_zernio_post_identifiers(r_dict, force=True)
@@ -1952,19 +2302,13 @@ reply_message_hint: str = "",
 cached_comm_override: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
  try:
-  with db_engine.connect() as conn:
-   row = conn.execute(
-   text("""
-                    SELECT id, platform, page_id, account_name, caption, scheduled_time,
-                           external_post_id, permalink_url, status_message
-                    FROM glennbot_scheduled_posts
-                    WHERE id = :id
-                """),
-   {"id": record_id}
-   ).mappings().first()
-  if not row:
+  orig_rec_id_str = str(record_id or "").strip()
+  r_dict = _find_or_heal_post_row_in_db(
+  record_id=orig_rec_id_str,
+  comment_id=str(comment_id or "").strip()
+  )
+  if not r_dict:
    return {"status": "error", "message": "Post record not found in database."}
-  r_dict = dict(row)
   if not is_post_account_connected(r_dict):
    if get_current_zernio_scope() != ZERNIO_SCOPE_ADMIN_ALL:
     return {
@@ -1976,7 +2320,8 @@ cached_comm_override: Optional[Dict[str, Any]] = None
    "status": "error",
    "message": "This social media page/account is no longer connected in GlennBot."
    }
-  rec_id_str = str(record_id or "").strip()
+  rec_id_str = str(r_dict.get("id") or orig_rec_id_str).strip()
+  record_id = rec_id_str
   is_ext_post = rec_id_str.startswith("post_ext_")
   platform = (r_dict.get("platform") or "").strip().lower()
   if action_type == "like" and platform != "facebook":

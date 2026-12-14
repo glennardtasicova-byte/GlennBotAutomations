@@ -874,8 +874,8 @@ def _receive_webhook_event_sync(request: Request, body: Dict[str, Any], raw_byte
        }
        )
       _invalidate_fast_db_cache(["published_posts"])
-     except Exception:
-      pass
+     except Exception as fb_db_err:
+      print(f"[⚠️ WEBHOOK FALLBACK EXTERNAL POST DB INSERT ERROR]: {fb_db_err}")
     if matched_row:
      rec_id = str(matched_row["id"])
      w_permalink = str(p_obj.get("permalink") or p_obj.get("platformPostUrl") or matched_row.get("permalink_url") or "").strip()

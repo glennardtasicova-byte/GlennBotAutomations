@@ -59,6 +59,7 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
 
     def setUp(self):
         self.orig_canvas_state = {
+            "loaded": automations_routes.AUTOMATIONS_CANVAS_STATE.get("loaded", False),
             "workflows": list(automations_routes.AUTOMATIONS_CANVAS_STATE.get("workflows") or []),
             "execution_history": list(automations_routes.AUTOMATIONS_CANVAS_STATE.get("execution_history") or []),
             "loaded_from_cloud": automations_routes.AUTOMATIONS_CANVAS_STATE.get("loaded_from_cloud", False),
@@ -86,11 +87,13 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
             }
         ]
         internal_api_routes.INTERNAL_API_STATE["n8n_webhook_url"] = ""
+        automations_routes.AUTOMATIONS_CANVAS_STATE["loaded"] = True
         automations_routes.AUTOMATIONS_CANVAS_STATE["loaded_from_cloud"] = True
         automations_routes.AUTOMATIONS_CANVAS_STATE["execution_history"] = []
         automations_routes._AUTOMATION_EVENT_DEDUP_MAP.clear()
 
     def tearDown(self):
+        automations_routes.AUTOMATIONS_CANVAS_STATE["loaded"] = self.orig_canvas_state["loaded"]
         automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"] = self.orig_canvas_state["workflows"]
         automations_routes.AUTOMATIONS_CANVAS_STATE["execution_history"] = self.orig_canvas_state["execution_history"]
         automations_routes.AUTOMATIONS_CANVAS_STATE["loaded_from_cloud"] = self.orig_canvas_state["loaded_from_cloud"]
@@ -551,6 +554,182 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
             self.assertEqual(sheet_append_calls[0]["row"]["A"], "Mikee Quintos")
             self.assertEqual(sheet_append_calls[0]["row"]["C"], "CARD_ORDER_991")
             self.assertEqual(sheet_append_calls[0]["row"]["D"], "CAP_CARD_991")
+
+    def test_10_sys02_auto_reply_email_json_passes_if_filter_and_replies(self):
+        sys02_email_json = json.loads((ROOT_DIR / "Portfolio_SYS02_Auto_Reply_Email_Workflow.json").read_text(encoding="utf-8"))
+        # 1. Verify webhook analysis detects email.received cleanly (not email.batch / payment.completed)
+        a_em = internal_api_routes._analyze_n8n_workflow_json(sys02_email_json)
+        self.assertTrue(a_em["events"]["email.received"])
+        self.assertFalse(a_em["events"]["email.batch"])
+        self.assertFalse(a_em["events"]["payment.completed"])
+        self.assertEqual(a_em["webhook_path"], "email-thread-ai-agent")
+
+        # 2. Verify NO `$json.data.` crash pattern exists anywhere in Filter GlennBot Automations Emails
+        if_node = next(n for n in sys02_email_json["nodes"] if n.get("name") == "Filter GlennBot Automations Emails")
+        if_dump = json.dumps(if_node.get("parameters") or {})
+        self.assertNotIn("$json.data.", if_dump)
+
+        # 3. Execute natively with a real incoming client email to glennard.tasico.va@gmail.com
+        incoming_evt = {
+            "event": "email.received",
+            "account_id": "email_gmail_ca_svlaQjI-x1S7",
+            "account_email": "glennard.tasico.va@gmail.com",
+            "message_id": "msg_live_901",
+            "thread_id": "thr_live_901",
+            "subject": "Automation Inquiry",
+            "sender": "Mikee Quintos <meekikintos@gmail.com>",
+            "sender_name": "Mikee Quintos",
+            "sender_email": "meekikintos@gmail.com",
+            "snippet": "Hi Glennard, how much is an n8n automation workflow?",
+            "body": "Hi Glennard, how much is an n8n automation workflow?",
+        }
+        sent_emails = []
+        appended_rows = []
+        with patch.object(automations_routes, "_read_spreadsheet_cells_sync", return_value={"status": "success", "rows": [], "next_empty_row": 2}), \
+             patch.object(automations_routes, "_append_spreadsheet_row_sync", side_effect=lambda b: (appended_rows.append(dict(b)), {"status": "success", "appended_row_number": 2})[1]), \
+             patch.object(automations_routes, "_execute_glennbot_ask_ai_core", return_value={"status": "success", "reply": "Dear Mikee Quintos,\n\nThanks for reaching out! I can help build your n8n workflow.\n\nRegards,\nGlennard"}), \
+             patch.object(automations_routes, "_execute_v1_send_email_inprocess", side_effect=lambda b, is_test_run=False: (sent_emails.append(dict(b)), {"status": "success"})[1]):
+            res_ok = automations_routes._execute_n8n_workflow_json_natively(
+                sys02_email_json,
+                event_type="email.received",
+                event_data=incoming_evt,
+                is_test_run=False,
+            )
+            self.assertEqual(res_ok.get("status"), "success")
+            self.assertEqual(len(sent_emails), 1)
+            self.assertEqual(sent_emails[0]["to"], "meekikintos@gmail.com")
+            self.assertEqual(sent_emails[0]["subject"], "Re: Automation Inquiry")
+            self.assertIn("Dear Mikee Quintos,", sent_emails[0]["body"])
+            self.assertGreaterEqual(len(appended_rows), 2)
+
+        # 4. Self-email from glennard.tasico.va@gmail.com must be routed to FALSE and send ZERO emails!
+        self_evt = dict(incoming_evt, sender_email="glennard.tasico.va@gmail.com", sender="Glennard <glennard.tasico.va@gmail.com>")
+        sent_self = []
+        with patch.object(automations_routes, "_execute_v1_send_email_inprocess", side_effect=lambda b, is_test_run=False: (sent_self.append(dict(b)), {"status": "success"})[1]):
+            automations_routes._execute_n8n_workflow_json_natively(
+                sys02_email_json,
+                event_type="email.received",
+                event_data=self_evt,
+                is_test_run=False,
+            )
+            self.assertEqual(len(sent_self), 0)
+
+    def test_11_v1_comment_reply_resolves_or_auto_heals_missing_post_ext_record(self):
+        import copy
+        from datetime import datetime
+        import pytz
+        from sqlalchemy import text
+        from core.database import db_engine
+        from services.cloudinary_service import CLOUDINARY_COMMENTS_STORE
+        from routers import comment_actions_routes
+
+        rec_ext_id = "post_ext_aca573cdae"
+        canon_id = "post_canon_ig_test_01"
+        post_id_ig = "18119060471005406"
+        comm_id_ig = "17987525078878673"
+        fake_connected = [{
+            "platform": "instagram",
+            "account_id": "acc_ig_glennbot_test",
+            "account_name": "GlennBot Automations",
+            "username": "glennbot.automation",
+        }]
+
+        orig_loaded = CLOUDINARY_COMMENTS_STORE.get("loaded")
+        orig_posts = copy.deepcopy(CLOUDINARY_COMMENTS_STORE.get("posts") or {})
+        try:
+            with db_engine.begin() as conn:
+                conn.execute(text("DELETE FROM glennbot_scheduled_posts WHERE id IN (:a, :b)"), {"a": rec_ext_id, "b": canon_id})
+                conn.execute(
+                    text("""
+                        INSERT INTO glennbot_scheduled_posts
+                        (id, platform, page_id, account_name, post_type, caption, media_preview_url,
+                         scheduled_time, status, status_message, external_post_id, permalink_url)
+                        VALUES (:id, 'instagram', 'acc_ig_glennbot_test', 'GlennBot Automations', 'reels',
+                                'Live IG test post', '', :stime, 'published',
+                                'External API ID: z_ig_1 | Platform ID: 18119060471005406', :extid, '')
+                    """),
+                    {"id": canon_id, "stime": datetime.now(pytz.utc), "extid": post_id_ig},
+                )
+
+            # Case A: Stale post_ext_aca573cdae exists in CLOUDINARY_COMMENTS_STORE, deleted in DB (canonical post exists)
+            CLOUDINARY_COMMENTS_STORE["loaded"] = True
+            CLOUDINARY_COMMENTS_STORE["posts"] = {
+                rec_ext_id: {
+                    "platform": "instagram",
+                    "page_id": "acc_ig_glennbot_test",
+                    "account_name": "GlennBot Automations",
+                    "comments": {
+                        comm_id_ig: {
+                            "comment_id": comm_id_ig,
+                            "record_id": rec_ext_id,
+                            "external_post_id": post_id_ig,
+                            "platform": "instagram",
+                            "account_name": "GlennBot Automations",
+                            "author_name": "glenntasico",
+                            "message": "comment testing",
+                        }
+                    },
+                }
+            }
+            resolved_a = automations_routes._resolve_record_id_for_comment_v1(rec_ext_id, comm_id_ig, post_id_ig)
+            self.assertEqual(resolved_a, canon_id)
+
+            # Case B: Neither post_ext_aca573cdae nor canonical post exists in DB, only in CLOUDINARY_COMMENTS_STORE
+            with db_engine.begin() as conn:
+                conn.execute(text("DELETE FROM glennbot_scheduled_posts WHERE id IN (:a, :b)"), {"a": rec_ext_id, "b": canon_id})
+            with patch.object(comment_actions_routes, "refresh_connected_accounts_cache", return_value=fake_connected), \
+                 patch.object(comment_actions_routes, "get_zernio_commented_posts_list", return_value=[]):
+                row_b = comment_actions_routes._find_or_heal_post_row_in_db(
+                    record_id=rec_ext_id,
+                    comment_id=comm_id_ig,
+                    post_id=post_id_ig,
+                )
+                self.assertIsNotNone(row_b)
+                self.assertEqual(row_b["id"], rec_ext_id)
+                self.assertEqual(row_b["platform"], "instagram")
+                self.assertEqual(row_b["external_post_id"], post_id_ig)
+
+            # Case C: Missing in BOTH DB AND CLOUDINARY_COMMENTS_STORE; exact 5-field payload from n8n screenshot!
+            with db_engine.begin() as conn:
+                conn.execute(text("DELETE FROM glennbot_scheduled_posts WHERE id IN (:a, :b)"), {"a": rec_ext_id, "b": canon_id})
+            CLOUDINARY_COMMENTS_STORE["posts"] = {}
+            captured_reply_payload = []
+            with patch.object(comment_actions_routes, "refresh_connected_accounts_cache", return_value=fake_connected), \
+                 patch.object(comment_actions_routes, "get_zernio_commented_posts_list", return_value=[]), \
+                 patch.object(automations_routes, "reply_to_comment", create=True, side_effect=lambda p: (captured_reply_payload.append(p), {"status": "success", "record_id": p.record_id})[1]), \
+                 patch.object(automations_routes, "CommentReplyPayload", comment_actions_routes.CommentReplyPayload, create=True):
+                res_c = automations_routes._execute_v1_comment_reply_or_dm_inprocess(
+                    {
+                        "record_id": rec_ext_id,
+                        "post_id": post_id_ig,
+                        "comment_id": comm_id_ig,
+                        "message": "Yes, this is a live test!",
+                        "send_dm": False,
+                    },
+                    is_send_dm_route=False,
+                    is_test_run=False,
+                )
+                self.assertEqual(res_c.get("status"), "success")
+                self.assertEqual(len(captured_reply_payload), 1)
+                self.assertEqual(captured_reply_payload[0].record_id, rec_ext_id)
+                self.assertEqual(captured_reply_payload[0].post_id, post_id_ig)
+            # Confirm healed row actually persisted into glennbot_scheduled_posts
+            with db_engine.connect() as conn:
+                persisted = conn.execute(
+                    text("SELECT id, platform, external_post_id FROM glennbot_scheduled_posts WHERE id = :id"),
+                    {"id": rec_ext_id},
+                ).mappings().first()
+                self.assertIsNotNone(persisted)
+                self.assertEqual(persisted["platform"], "instagram")
+                self.assertEqual(persisted["external_post_id"], post_id_ig)
+        finally:
+            CLOUDINARY_COMMENTS_STORE["loaded"] = orig_loaded
+            CLOUDINARY_COMMENTS_STORE["posts"] = orig_posts
+            try:
+                with db_engine.begin() as conn:
+                    conn.execute(text("DELETE FROM glennbot_scheduled_posts WHERE id IN (:a, :b)"), {"a": rec_ext_id, "b": canon_id})
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

@@ -1,0 +1,477 @@
+{
+  "name": "Auto reply to email (GlennBot Automations)",
+  "active": true,
+  "events": {
+    "email.received": true,
+    "comment.received": false,
+    "message.received": false,
+    "sms.received": false,
+    "sms.sent": false
+  },
+  "nodes": [
+    {
+      "id": "node-sys02-email-webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "webhookId": "email-thread-ai-agent",
+      "position": [
+        180,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "email-thread-ai-agent",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "node-sys02-email-filter",
+      "name": "Filter GlennBot Automations Emails",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        420,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.body.event || $json.event || '' }}",
+              "operation": "equal",
+              "value2": "email.received"
+            },
+            {
+              "value1": "={{ $json.body.account_email || $json.account_email || '' }}",
+              "operation": "contains",
+              "value2": "glennard.tasico.va@gmail.com"
+            },
+            {
+              "value1": "={{ $json.body.sender_email || $json.sender_email || '' }}",
+              "operation": "notContains",
+              "value2": "glennard.tasico.va@gmail.com"
+            },
+            {
+              "value1": "={{ $json.body.snippet || $json.body.subject || $json.body.body || $json.snippet || $json.subject || '' }}",
+              "operation": "isNotEmpty",
+              "value2": ""
+            }
+          ]
+        },
+        "combineOperation": "all"
+      }
+    },
+    {
+      "id": "node-supabase-enqueue-email-queue",
+      "name": "Supabase FIFO Email Queue (Enqueue & Acquire Turn)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const SUPABASE_QUEUE_ACTION = 'enqueue_and_acquire';\nconst whNode = $('Webhook Trigger').first().json || $input.first().json || {};\nconst rootBody = (whNode.body && typeof whNode.body === 'object') ? whNode.body : whNode;\nconst wb = (rootBody.data && typeof rootBody.data === 'object') ? rootBody.data : rootBody;\nconst queueId = String(wb.queue_id || `sbq_email_${Date.now()}`).trim();\nconst messageId = String(wb.message_id || wb.id || `mid_${Date.now()}`).trim();\nconst threadId = String(wb.thread_id || messageId).trim();\nreturn [{ json: { ...whNode, queueId, messageId, threadId, status: 'processing' } }];"
+      }
+    },
+    {
+      "id": "node-read-conversations-sheet3",
+      "name": "Read Conversations.xlsx Sheet3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/read?workbook_id=Conversations.xlsx&sheet_name=Sheet3&sync_gdrive=true",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "YOUR_GLENNBOT_API_KEY"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 25000
+        }
+      }
+    },
+    {
+      "id": "node-read-script-sheet1",
+      "name": "Read Script.xlsx Sheet1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/read?workbook_id=Script.xlsx&sheet_name=Sheet1&sync_gdrive=true",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "YOUR_GLENNBOT_API_KEY"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 25000
+        }
+      }
+    },
+    {
+      "id": "node-build-email-thread-pipe",
+      "name": "Build Email Thread ID & Pipe Conversation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1380,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Pure JS Portable Node (works in both n8n & GlennBot Automations Modal): Build Email Thread ID, Pipe Conversation (Conversations.xlsx Sheet3), and Script.xlsx Sheet1 AI Prompt\nconst whNode = $('Webhook Trigger').first().json || {};\nconst rootBody = (whNode.body && typeof whNode.body === 'object') ? whNode.body : whNode;\nconst wb = (rootBody.data && typeof rootBody.data === 'object') ? { ...rootBody, ...rootBody.data } : rootBody;\nconst msgNested = (wb.message && typeof wb.message === 'object') ? wb.message : {};\nconst queueNode = $('Supabase FIFO Email Queue (Enqueue & Acquire Turn)').first().json || {};\nconst convResp = $('Read Conversations.xlsx Sheet3').first().json || {};\nconst scriptResp = $('Read Script.xlsx Sheet1').first().json || {};\n\nconst accountId = String(wb.account_id || 'email_gmail_ca_svlaQjI-x1S7').trim();\nconst accountEmail = String(wb.account_email || wb.to || msgNested.to || 'glennard.tasico.va@gmail.com').trim();\nconst messageId = String(wb.message_id || wb.id || msgNested.id || queueNode.messageId || '').trim();\nconst threadId = String(wb.thread_id || msgNested.thread_id || messageId || queueNode.threadId || '').trim();\nconst emailSubject = String(wb.subject || msgNested.subject || 'Inquiry').trim() || 'Inquiry';\nconst replySubject = /^re:/i.test(emailSubject) ? emailSubject : `Re: ${emailSubject}`;\n\nconst rawSenderStr = String(wb.sender || msgNested.sender || '').trim();\nlet senderName = String(wb.sender_name || msgNested.sender_name || '').trim();\nlet senderEmail = String(wb.sender_email || msgNested.sender_email || '').trim();\nconst angleMatch = rawSenderStr.match(/^\"?([^\"<]+)\"?\\s*<([^>]+)>$/);\nif (angleMatch) {\n  if (!senderName || senderName.includes('@')) senderName = angleMatch[1].trim();\n  if (!senderEmail) senderEmail = angleMatch[2].trim();\n}\nif (!senderEmail) {\n  const emMatch = `${rawSenderStr} ${senderName}`.match(/[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}/);\n  senderEmail = emMatch ? emMatch[0].trim() : '';\n}\nsenderName = senderName.replace(/<[^>]+>/g, '').replace(/^['\"]+|['\"]+$/g, '').trim();\nif (!senderName || senderName.includes('@')) {\n  const localPart = (senderEmail.includes('@') ? senderEmail.split('@')[0] : senderName).trim();\n  const words = localPart.split(/[._\\-+\\d]+/).filter(w => w.length >= 2).map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());\n  senderName = words.length ? words.join(' ') : 'Valued Client';\n}\n\nconst rawBodyCandidate =\n  (typeof wb.body === 'string' && wb.body.trim()) ? wb.body :\n  (typeof msgNested.body === 'string' && msgNested.body.trim()) ? msgNested.body :\n  (typeof wb.snippet === 'string' && wb.snippet.trim()) ? wb.snippet :\n  (typeof msgNested.snippet === 'string' && msgNested.snippet.trim()) ? msgNested.snippet :\n  (typeof wb.message === 'string' && wb.message.trim()) ? wb.message : '';\n\nconst cleanBodyLines = [];\nfor (const ln of String(rawBodyCandidate || '').split(/\\r?\\n/)) {\n  const s = ln.trim();\n  if (/^on\\s+.+wrote:\\s*$/i.test(s) || s.startsWith('-----Original Message-----') || s.startsWith('From: ')) break;\n  if (s.startsWith('>')) continue;\n  cleanBodyLines.push(s);\n}\nlet latestEmailBody = cleanBodyLines.join(' ').replace(/\\|/g, '/').replace(/\\s+/g, ' ').trim();\nif (!latestEmailBody) {\n  latestEmailBody = String(rawBodyCandidate || '').replace(/\\|/g, '/').replace(/\\s+/g, ' ').trim() || emailSubject;\n}\n\nconst emailThreadId = threadId || messageId || senderEmail || 'email_thread';\nconst isOwnEmail = Boolean(wb.is_own || (senderEmail && senderEmail.toLowerCase().includes('glennard.tasico.va@gmail.com') && !messageId.startsWith('test_')));\nconst speakerLabel = isOwnEmail ? 'Glennard (glennard.tasico.va@gmail.com)' : `${senderName} (${senderEmail})`;\nconst newEntry = latestEmailBody ? `${speakerLabel} [Subject: ${emailSubject}]: ${latestEmailBody}` : '';\n\n// Parse Conversations.xlsx Sheet3 rows\nconst parseSheetRows = (respObj) => {\n  const out = [];\n  const rowsArr = Array.isArray(respObj.rows) ? respObj.rows : [];\n  for (let i = 0; i < rowsArr.length; i++) {\n    const r = rowsArr[i];\n    if (!r || typeof r !== 'object') continue;\n    const rowNum = Number(r.row_number || r.rowNumber || r.row || (i + 1));\n    const vals = (r.values && typeof r.values === 'object') ? r.values : r;\n    const colA = String(vals.A ?? vals.a ?? vals['Column A'] ?? '').trim();\n    const colB = String(vals.B ?? vals.b ?? vals['Column B'] ?? '').trim();\n    out.push({ rowNum, colA, colB });\n  }\n  if (!out.length && respObj.cells && typeof respObj.cells === 'object') {\n    const byRow = {};\n    for (const [cellKey, cellVal] of Object.entries(respObj.cells)) {\n      const m = String(cellKey).match(/^([A-Za-z]+)(\\d+)$/);\n      if (!m) continue;\n      const col = m[1].toUpperCase();\n      const rNum = Number(m[2]);\n      byRow[rNum] = byRow[rNum] || { rowNum: rNum, colA: '', colB: '' };\n      if (col === 'A') byRow[rNum].colA = String(cellVal ?? '').trim();\n      if (col === 'B') byRow[rNum].colB = String(cellVal ?? '').trim();\n    }\n    Object.values(byRow).sort((a, b) => a.rowNum - b.rowNum).forEach(x => out.push(x));\n  }\n  return out;\n};\n\nconst convRows = parseSheetRows(convResp);\nconst candTids = [emailThreadId, threadId, messageId, senderEmail].filter(Boolean);\nlet matchedRowIdx = null;\nlet existingPipe = '';\nfor (const pr of convRows) {\n  if (pr.rowNum === 1 && ['thread id', 'thread_id', 'author', 'email', 'sender'].includes(pr.colA.toLowerCase())) continue;\n  if (pr.colA && (candTids.includes(pr.colA) || candTids.some(cid => cid.length >= 6 && pr.colA.includes(cid)))) {\n    matchedRowIdx = pr.rowNum;\n    existingPipe = pr.colB;\n    break;\n  }\n}\nconst nextEmptyRow = Math.max(2, Number(convResp.next_empty_row || (convRows.length + 2)));\nconst sheetRowIdx = matchedRowIdx !== null ? matchedRowIdx : nextEmptyRow;\n\nconst segments = [];\nconst addSeg = (raw) => {\n  const sc = String(raw || '').replace(/\\s+/g, ' ').trim();\n  if (!sc) return;\n  if (segments.length && segments[segments.length - 1].toLowerCase() === sc.toLowerCase()) return;\n  segments.push(sc);\n};\nif (existingPipe) {\n  for (const pt of existingPipe.split('|')) {\n    for (const sl of pt.split(/\\r?\\n/)) addSeg(sl);\n  }\n}\nif (newEntry) addSeg(newEntry);\nconst colBConversation = segments.join(' | ');\n\n// Parse & score Script.xlsx Sheet1 knowledge base\nconst scriptRows = parseSheetRows(scriptResp).filter(r => {\n  if (!r.colA && !r.colB) return false;\n  if (r.rowNum === 1 && (r.colA.toLowerCase().includes('keyword') || r.colA.toLowerCase().includes('question'))) return false;\n  return Boolean(r.colA && r.colB);\n});\nconst queryLow = `${emailSubject} ${latestEmailBody}`.toLowerCase();\nconst queryTokens = new Set(queryLow.split(/[^a-z0-9]+/).filter(t => t.length >= 3));\nconst scoredScripts = scriptRows.map(r => {\n  const kwLow = r.colA.toLowerCase();\n  let score = 0;\n  if (kwLow && queryLow.includes(kwLow)) score += 40;\n  const kwTokens = kwLow.split(/[^a-z0-9]+/).filter(t => t.length >= 3);\n  for (const t of kwTokens) {\n    if (queryTokens.has(t)) score += 10;\n  }\n  return { rowNumber: r.rowNum, keywordsRaw: r.colA, answerGuide: r.colB, score };\n}).sort((a, b) => b.score - a.score);\n\nconst topMatches = scoredScripts.filter(s => s.score >= 18).slice(0, 3);\nconst hasScriptMatch = topMatches.length > 0;\nconst compactScripts = [];\nconst seenScriptRows = new Set();\nfor (const s of [...scoredScripts.slice(0, 6), ...scriptRows.slice(0, 6).map(r => ({ rowNumber: r.rowNum, keywordsRaw: r.colA, answerGuide: r.colB, score: 0 }))]) {\n  if (!seenScriptRows.has(s.rowNumber) && compactScripts.length < 10) {\n    seenScriptRows.add(s.rowNumber);\n    compactScripts.push(s);\n  }\n}\n\nconst faqBlock = compactScripts.length\n  ? compactScripts.map(s => `Row ${s.rowNumber} | Column A (Keywords / Questions): \"${s.keywordsRaw}\" -> Column B (Reference Script / Core Answer): \"${s.answerGuide}\"`).join('\\n')\n  : '(No rows found in Script.xlsx Sheet1 yet)';\nconst closestBlock = hasScriptMatch\n  ? topMatches.map((m, idx) => `#${idx + 1} Closest Match (Row ${m.rowNumber}, Score ${m.score}):\\n  - Column A (Matched Keywords/Question): \"${m.keywordsRaw}\"\\n  - Column B (Base Script Answer to Rephrase): \"${m.answerGuide}\"`).join('\\n\\n')\n  : 'NONE — No row in Column A of Script.xlsx directly matched. Respond naturally like a real human (Glennard) first, clarify what they mean or what they need, and gently connect it to how you can help.';\n\nconst aiContextPrompt = [\n  'You are replying to an incoming client Email sent to glennard.tasico.va@gmail.com as Glennard R. Tasico (speaking in FIRST-PERSON \"I\"/\"me\"/\"my\" or \"ako\"/\"ko\"/\"akin\").',\n  '',\n  'HUMAN-FIRST CONVERSATION & SCRIPT-BASED EMAIL REPLY INSTRUCTIONS (FROM \"Conversations.xlsx\" Sheet3 & \"Script.xlsx\" Sheet1):',\n  '1. Read the Full Email Thread History in Sheet3 (separated by \"|\") carefully so you understand the exact flow, tone, and context of the conversation.',\n  `2. SOUND LIKE A REAL HUMAN FIRST (NEVER SOUND LIKE A CANNED FAQ BOT): If ${senderName}'s email is short, vague, confused, meta, or off-topic, answer their actual question or remark directly and naturally first, and politely clarify where they want the conversation to go before pitching any services.`,\n  `3. WHEN A GENUINE MATCH IS FOUND IN \"Script.xlsx\" COLUMN A: Only when ${senderName} is genuinely asking about a topic in Column A of Script.xlsx (Sheet1), use its corresponding Column B to write a natural, conversational email reply in the sender's language (NEVER copy-paste Column B verbatim).`,\n  `4. UNMATCHED / OFF-TOPIC CLARIFICATION & GENTLE PIVOT: When no row in \"Script.xlsx\" matches, directly address what ${senderName} just said in a warm, human way, clarify their intent or question first, and lightly ask if there is something specific they wanted to ask or if it relates to an Automation or Web App Project.`,\n  '5. MANDATORY EMAIL FORMAT: Format your response as a complete email starting with:',\n  `Dear ${senderName},`,\n  '',\n  '[Your custom helpful response in the sender\\'s language]',\n  '',\n  'Regards,',\n  'Glennard',\n  '',\n  `CLOSEST PRE-SCORED MATCH(ES) FROM Script.xlsx (Sheet1):\\n${closestBlock}`,\n  '',\n  `COMPLETE Script.xlsx (Sheet1) KNOWLEDGE BASE (Column A -> Column B):\\n${faqBlock}`,\n  '',\n  `Email Thread ID: ${emailThreadId}`,\n  `Full Email Thread History in Sheet3 (separated by |):\\n${colBConversation}`,\n  '',\n  `Sender Name: ${senderName} (${senderEmail})`,\n  `Email Subject: \"${emailSubject}\"`,\n  `Latest Email from ${senderName} (${senderEmail}): \"${latestEmailBody}\"`,\n  '',\n  `Write your custom email reply to ${senderName} in the exact same language as their email, starting with 'Dear ${senderName},' and ending with 'Regards,\\nGlennard':`\n].join('\\n');\n\nconst shouldAiReply = (!isOwnEmail) && Boolean(senderEmail) && latestEmailBody.length > 0;\n\nreturn [{\n  json: {\n    queueId: String(queueNode.queueId || ''),\n    sheetRowIdx,\n    targetRowNumber: sheetRowIdx,\n    isExistingThread: matchedRowIdx !== null,\n    emailThreadId,\n    colAThreadId: emailThreadId,\n    pipeConversation: colBConversation,\n    colBConversation,\n    threadId: threadId || emailThreadId,\n    messageId,\n    accountId,\n    accountEmail,\n    pageName: 'Glennard (glennard.tasico.va@gmail.com)',\n    senderName,\n    senderEmail,\n    emailSubject,\n    replySubject,\n    latestEmailBody,\n    isOwnEmail,\n    shouldAiReply,\n    detectedLanguage: 'Auto-Detect (Match Sender Language)',\n    hasScriptMatch,\n    aiContextPrompt,\n    platform: 'email'\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-save-incoming-email-sheet3",
+      "name": "Save Incoming Email to Conversations.xlsx Sheet3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "position": [
+        1620,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/append-row",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workbook_id: 'Conversations.xlsx', sheet_name: 'Sheet3', row_number: $json.sheetRowIdx || 2, match_column: 'A', match_value: $json.colAThreadId, row: { A: $json.colAThreadId, B: $json.colBConversation }, values: { A: $json.colAThreadId, B: $json.colBConversation } }) }}",
+        "options": {
+          "timeout": 25000
+        }
+      }
+    },
+    {
+      "id": "node-check-if-client-email",
+      "name": "Check If Client Email (Prevent Self-Reply Loop)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1860,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($('Build Email Thread ID & Pipe Conversation').first().json.shouldAiReply) }}",
+              "value2": true
+            }
+          ]
+        },
+        "combineOperation": "all"
+      }
+    },
+    {
+      "id": "node-ask-gemini-email-agent",
+      "name": "Ask Gemini 3.5 Flash AI Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2100,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/ai/ask",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ topic: $('Build Email Thread ID & Pipe Conversation').first().json.aiContextPrompt || $('Build Email Thread ID & Pipe Conversation').first().json.colBConversation, tone: 'Professional, warm, helpful first-person email voice as Glennard himself', language: $('Build Email Thread ID & Pipe Conversation').first().json.detectedLanguage || 'Auto-Detect (Match Sender Language)', post_type: 'email_reply', use_search: false }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      }
+    },
+    {
+      "id": "node-format-email-reply-sheet3",
+      "name": "Format Email Reply & Update Sheet3 Pipe History",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2340,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Pure JS Portable Node (works in both n8n & GlennBot Automations Modal): Format Email Reply & Update Sheet3 Pipe History\nconst pipeNode = $('Build Email Thread ID & Pipe Conversation').first().json || {};\nconst aiRes = $input.first().json || {};\nlet aiReplyText = String(aiRes.reply || aiRes.answer || aiRes.text || aiRes.response || '').trim();\naiReplyText = aiReplyText.replace(/^```(?:json|text|markdown)?\\s*/i, '').replace(/\\s*```$/i, '').trim();\nif (aiReplyText.startsWith('{') && aiReplyText.endsWith('}')) {\n  try {\n    const parsed = JSON.parse(aiReplyText);\n    if (parsed && typeof parsed.reply === 'string' && parsed.reply.trim()) {\n      aiReplyText = parsed.reply.trim();\n    }\n  } catch (_e) {}\n}\nif (!aiReplyText) {\n  aiReplyText = `Dear ${pipeNode.senderName || 'Valued Client'},\\n\\nThank you for reaching out! I received your email and will get back to you with full details shortly.\\n\\nRegards,\\nGlennard`;\n}\nlet emailBodyText = aiReplyText;\nif (!/^\\s*(dear|hi|hello|good\\s+)/i.test(emailBodyText)) {\n  emailBodyText = `Dear ${pipeNode.senderName || 'Valued Client'},\\n\\n${emailBodyText}`;\n}\nif (!/(regards|best|sincerely|thanks)[,\\s]*\\n?\\s*glennard/i.test(emailBodyText)) {\n  emailBodyText = `${emailBodyText}\\n\\nRegards,\\nGlennard`;\n}\nconst compactReplyForPipe = emailBodyText.replace(/\\|/g, '/').replace(/\\s+/g, ' ').trim();\nconst baseConv = String(pipeNode.colBConversation || '').trim();\nconst colBWithAiReply = baseConv\n  ? `${baseConv} | Glennard (glennard.tasico.va@gmail.com): ${compactReplyForPipe}`\n  : `Glennard (glennard.tasico.va@gmail.com): ${compactReplyForPipe}`;\n\nreturn [{\n  json: {\n    ...pipeNode,\n    aiReplyText: emailBodyText,\n    emailBodyText,\n    colBWithAiReply\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-send-email-reply-glennbot",
+      "name": "Send Email Reply as GlennBot Automations",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2580,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/emails/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ account_id: $json.accountId || 'email_gmail_ca_svlaQjI-x1S7', from_email: $json.accountEmail || 'glennard.tasico.va@gmail.com', to: $json.senderEmail, recipient_email: $json.senderEmail, subject: $json.replySubject, body: $json.emailBodyText || $json.aiReplyText, message: $json.emailBodyText || $json.aiReplyText, message_id: $json.messageId, thread_id: $json.threadId }) }}",
+        "options": {
+          "timeout": 45000
+        }
+      }
+    },
+    {
+      "id": "node-save-bot-email-reply-sheet3",
+      "name": "Save Bot Response to Conversations.xlsx Sheet3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "position": [
+        2820,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/append-row",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workbook_id: 'Conversations.xlsx', sheet_name: 'Sheet3', row_number: $('Format Email Reply & Update Sheet3 Pipe History').first().json.sheetRowIdx || 2, match_column: 'A', match_value: $('Format Email Reply & Update Sheet3 Pipe History').first().json.colAThreadId, row: { A: $('Format Email Reply & Update Sheet3 Pipe History').first().json.colAThreadId, B: $('Format Email Reply & Update Sheet3 Pipe History').first().json.colBWithAiReply }, values: { A: $('Format Email Reply & Update Sheet3 Pipe History').first().json.colAThreadId, B: $('Format Email Reply & Update Sheet3 Pipe History').first().json.colBWithAiReply } }) }}",
+        "options": {
+          "timeout": 25000
+        }
+      }
+    },
+    {
+      "id": "node-supabase-complete-email-queue",
+      "name": "Complete & Release Turn in Supabase Queue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3060,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const SUPABASE_QUEUE_ACTION = 'complete_and_release';\nreturn [{ json: { status: 'success', queueStatus: 'completed' } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Filter GlennBot Automations Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter GlennBot Automations Emails": {
+      "main": [
+        [
+          {
+            "node": "Supabase FIFO Email Queue (Enqueue & Acquire Turn)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Supabase FIFO Email Queue (Enqueue & Acquire Turn)": {
+      "main": [
+        [
+          {
+            "node": "Read Conversations.xlsx Sheet3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Conversations.xlsx Sheet3": {
+      "main": [
+        [
+          {
+            "node": "Read Script.xlsx Sheet1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Script.xlsx Sheet1": {
+      "main": [
+        [
+          {
+            "node": "Build Email Thread ID & Pipe Conversation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Email Thread ID & Pipe Conversation": {
+      "main": [
+        [
+          {
+            "node": "Save Incoming Email to Conversations.xlsx Sheet3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Incoming Email to Conversations.xlsx Sheet3": {
+      "main": [
+        [
+          {
+            "node": "Check If Client Email (Prevent Self-Reply Loop)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check If Client Email (Prevent Self-Reply Loop)": {
+      "main": [
+        [
+          {
+            "node": "Ask Gemini 3.5 Flash AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Complete & Release Turn in Supabase Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Gemini 3.5 Flash AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Format Email Reply & Update Sheet3 Pipe History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Email Reply & Update Sheet3 Pipe History": {
+      "main": [
+        [
+          {
+            "node": "Send Email Reply as GlennBot Automations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Email Reply as GlennBot Automations": {
+      "main": [
+        [
+          {
+            "node": "Save Bot Response to Conversations.xlsx Sheet3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Bot Response to Conversations.xlsx Sheet3": {
+      "main": [
+        [
+          {
+            "node": "Complete & Release Turn in Supabase Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1074,6 +1074,24 @@ connected_items: List[Dict[str, Any]]
       text("DELETE FROM glennbot_scheduled_posts WHERE id = :dup_id"),
       {"dup_id": dup_ext_id}
       )
+     try:
+      from services import cloudinary_service as _cs_mod
+      _c_store = getattr(_cs_mod, "CLOUDINARY_COMMENTS_STORE", None)
+      if isinstance(_c_store, dict) and isinstance(_c_store.get("posts"), dict):
+       _p_store = _c_store["posts"]
+       _canon_entry = _p_store.setdefault(canonical_matched_id, {"comments": {}, "deleted_comment_ids": []})
+       _canon_cmap = _canon_entry.setdefault("comments", {})
+       for dup_ext_id in duplicate_ext_ids_to_remove:
+        _dup_entry = _p_store.pop(dup_ext_id, None)
+        if isinstance(_dup_entry, dict):
+         for _ck, _cv in (_dup_entry.get("comments") or {}).items():
+          if _ck not in _canon_cmap:
+           if isinstance(_cv, dict):
+            _cv = dict(_cv)
+            _cv["record_id"] = canonical_matched_id
+           _canon_cmap[_ck] = _cv
+     except Exception:
+      pass
    conn.execute(
    text("""
                     INSERT INTO glennbot_scheduled_posts
