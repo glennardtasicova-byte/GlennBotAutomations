@@ -2023,6 +2023,7 @@ class SendMessagePayload(BaseModel):
  media_url: Optional[str] = ""
  filename: Optional[str] = ""
  media_type: Optional[str] = ""
+ platform: Optional[str] = ""
 @router.post("/api/messages/upload_attachment")
 async def upload_dm_or_chat_local_attachment(
 file: UploadFile = File(...),
@@ -2345,17 +2346,37 @@ def send_direct_message_reply(payload: SendMessagePayload, trigger_n8n_webhook: 
       break
   if not _is_conversation_allowed_for_current_scope(target_conv, req_aid_clean, str(payload.conversation_id or "")):
    return JSONResponse({"status": "error", "message": "You do not have permission to send messages from this account."}, status_code=403)
-  default_plat = "whatsapp" if req_aid_clean in ("6af6210fb722435238788b8f", "6adda70399e7b30829e8859c") or str(payload.conversation_id).startswith("wa_live_") else (
+  matched_conn_acc = None
+  if req_aid_clean:
+   try:
+    for ca in (refresh_connected_accounts_cache(force=False) or []):
+     if isinstance(ca, dict) and str(ca.get("account_id") or "").strip() == req_aid_clean:
+      matched_conn_acc = ca
+      break
+   except Exception:
+    matched_conn_acc = None
+  hint_plat = str(getattr(payload, "platform", "") or "").strip().lower()
+  conn_plat = str((matched_conn_acc or {}).get("platform") or "").strip().lower()
+  default_plat = (
+  hint_plat
+  or conn_plat
+  or (
+  "whatsapp" if req_aid_clean in ("6af6210fb722435238788b8f", "6adda70399e7b30829e8859c") or str(payload.conversation_id).startswith("wa_live_") else (
   "instagram" if req_aid_clean == "6ad9e9b2e5d470e468e58d87" or str(payload.conversation_id).startswith("ig_live_") else "facebook"
+  )
+  )
   )
   platform = ((target_conv or {}).get("platform") or default_plat).strip().lower()
   default_acc_name = (
+  str((matched_conn_acc or {}).get("account_name") or "").strip()
+  or (
   "Glennard Tasico" if platform == "whatsapp" or req_aid_clean in ("6af6210fb722435238788b8f", "6adda70399e7b30829e8859c")
   else (
   "glennard.tasico.va" if req_aid_clean == "6ad9e9b2e5d470e468e58d87"
   else (
   "GlennBot Automations" if req_aid_clean == "6af0b109818eb5c88d1e87a6"
   else platform.capitalize()
+  )
   )
   )
   )

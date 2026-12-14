@@ -879,7 +879,76 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
         eval_old = automations_routes._eval_n8n_js_expression(expr_inner, wa_old_payload, {})
         self.assertNotIn("GlennBot Automations", str(eval_old))
 
+    def test_14_automations_modal_dm_send_resolves_new_whatsapp_platform_and_exposes_400_reason(self):
+        from routers import messages_routes
+
+        dm_wf = json.loads((ROOT_DIR / "Portfolio_SYS02_Auto_Reply_DM_Workflow.json").read_text(encoding="utf-8"))
+        # 1. Verify SendMessagePayload accepts new WhatsApp account_id without defaulting to facebook
+        fake_wa_conns = [
+            {"account_id": "6b9999999999999999999999", "platform": "whatsapp", "account_name": "Test Number", "username": "+1 555 320 3003"},
+        ]
+        captured_resolve_args = []
+
+        def fake_resolve_pairs(platform="", account_id="", account_name="", stored_z_acc_id="", preferred_key=""):
+            captured_resolve_args.append((platform, account_id, account_name))
+            return []
+
+        orig_loaded = messages_routes.CLOUDINARY_MESSAGES_STORE.get("loaded")
+        orig_convs = dict(messages_routes.CLOUDINARY_MESSAGES_STORE.get("conversations") or {})
+        try:
+            messages_routes.CLOUDINARY_MESSAGES_STORE["loaded"] = True
+            messages_routes.CLOUDINARY_MESSAGES_STORE["conversations"] = {}
+            with patch.object(messages_routes, "refresh_connected_accounts_cache", return_value=fake_wa_conns), \
+                 patch.object(messages_routes, "deduplicate_and_merge_conversations_store", return_value=False), \
+                 patch.object(messages_routes, "resolve_live_zernio_account_and_key_pairs", side_effect=fake_resolve_pairs):
+                res = messages_routes.send_direct_message_reply(
+                    messages_routes.SendMessagePayload(
+                        conversation_id="conv_new_wa_555",
+                        account_id="6b9999999999999999999999",
+                        recipient_id="639175497760",
+                        message="Hello from +1 555 320 3003",
+                    ),
+                    trigger_n8n_webhook=False,
+                )
+                self.assertEqual(res.get("status"), "error")
+                self.assertEqual(res.get("error_code"), "WHATSAPP_SEND_ERROR")
+                self.assertEqual(captured_resolve_args[0][0], "whatsapp")
+                self.assertEqual(captured_resolve_args[0][1], "6b9999999999999999999999")
+                self.assertEqual(captured_resolve_args[0][2], "Test Number")
+        finally:
+            messages_routes.CLOUDINARY_MESSAGES_STORE["loaded"] = orig_loaded
+            messages_routes.CLOUDINARY_MESSAGES_STORE["conversations"] = orig_convs
+
+        # 2. Verify Automations Modal trace exposes exact error message (not bare HTTP 400)
+        with patch.object(automations_routes, "_read_spreadsheet_cells_sync", return_value={"status": "success", "rows": [], "cells": {}, "next_empty_row": 2}), \
+             patch.object(automations_routes, "_append_spreadsheet_row_sync", return_value={"status": "success", "appended_row_number": 21}), \
+             patch.object(automations_routes, "_execute_glennbot_ask_ai_core", return_value={"status": "success", "reply": "Hello!"}), \
+             patch.object(automations_routes, "enqueue_and_acquire_supabase_comment_queue_turn", return_value={"status": "success", "queueId": "q1"}), \
+             patch.object(automations_routes, "complete_supabase_comment_queue_turn", return_value={"status": "success"}), \
+             patch.object(automations_routes, "_execute_v1_send_message_inprocess", return_value={"status": "error", "message": "Recipient phone number not in allowed list"}), \
+             patch.object(automations_routes, "_schedule_debounced_automations_canvas_save", return_value=None):
+            exec_res = automations_routes._execute_n8n_workflow_json_natively(
+                dm_wf,
+                "message.received",
+                {
+                    "platform": "whatsapp",
+                    "account_id": "6b9999999999999999999999",
+                    "account_name": "Glennard Tasico",
+                    "username": "+1 555 320 3003",
+                    "conversation_id": "conv_new_wa_555",
+                    "participant_id": "639175497760",
+                    "participant_name": "Glennard",
+                    "text": "Hi test",
+                    "is_own": False,
+                },
+                is_test_run=False,
+            )
+            send_step = next(s for s in exec_res["trace"] if s["node_name"] == "Send DM Reply as GlennBot Automations")
+            self.assertEqual(send_step["status"], "error")
+            self.assertIn("Recipient phone number not in allowed list", send_step["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

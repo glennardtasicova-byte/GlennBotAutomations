@@ -468,6 +468,19 @@ preferred_key: str = ""
      continue
     if _does_zernio_account_match_page(a, "", "", account_name):
      _add_pair(k_cand, z_id)
+  # 2.5 WhatsApp fallback: if account ID/display name changed (e.g. switched to +1 555 320 3003), prefer matching live WhatsApp account
+  if not matched_pairs and plat_clean == "whatsapp" and z_accs:
+   for a in z_accs:
+    z_id = str(a.get("_id") or a.get("id") or "").strip()
+    k_cand = str(a.get("_zernio_api_key") or "").strip()
+    if not z_id or not k_cand:
+     continue
+    wa_sig = re.sub(r"\D", "", f"{a.get('displayName') or ''} {a.get('name') or ''} {a.get('username') or ''} {a.get('phone') or ''}")
+    if "5553203003" in wa_sig:
+     _add_pair(k_cand, z_id)
+   if not matched_pairs and len(z_accs) == 1:
+    sole_a = z_accs[0]
+    _add_pair(str(sole_a.get("_zernio_api_key") or "").strip(), str(sole_a.get("_id") or sole_a.get("id") or "").strip())
   if matched_pairs:
    break
  # Fallback if live accounts check had a network hiccup: use ONLY this page's bound key (never all keys from other pages)

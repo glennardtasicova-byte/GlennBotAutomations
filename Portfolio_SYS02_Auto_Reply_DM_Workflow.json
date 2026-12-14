@@ -270,7 +270,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ conversation_id: $('Format AI Reply & Update Pipe History').first().json.conversationId || $('Webhook Trigger').first().json.body.conversation_id, account_id: $('Format AI Reply & Update Pipe History').first().json.accountId || $('Webhook Trigger').first().json.body.account_id || '6af0b109818eb5c88d1e87a6', recipient_id: $('Format AI Reply & Update Pipe History').first().json.participantId || $('Webhook Trigger').first().json.body.participant_id, message: $('Format AI Reply & Update Pipe History').first().json.aiReplyText }) }}",
+        "jsonBody": "={{ JSON.stringify({ conversation_id: $('Format AI Reply & Update Pipe History').first().json.conversationId || $('Webhook Trigger').first().json.body.conversation_id, account_id: $('Format AI Reply & Update Pipe History').first().json.accountId || $('Webhook Trigger').first().json.body.account_id || '6af0b109818eb5c88d1e87a6', recipient_id: $('Format AI Reply & Update Pipe History').first().json.participantId || $('Webhook Trigger').first().json.body.participant_id, platform: $('Format AI Reply & Update Pipe History').first().json.platform || $('Webhook Trigger').first().json.body.platform || '', message: $('Format AI Reply & Update Pipe History').first().json.aiReplyText }) }}",
         "options": {
           "timeout": 30000
         }

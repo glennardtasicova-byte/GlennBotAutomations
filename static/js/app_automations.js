@@ -1765,11 +1765,14 @@
      <div class="text-[10px] text-slate-400 font-mono">${escapeHtml(run.timestamp || '')} • Event: ${escapeHtml(run.event_type || '')}</div>
      <div class="space-y-1 pt-1 border-t border-slate-800/80">
       ${(run.trace || []).map(step => `
-       <div class="text-[11px] flex items-start justify-between gap-2">
-        <span class="${step.status === 'success' ? 'text-emerald-300' : 'text-rose-300'} font-semibold">
-         ${step.status === 'success' ? '✓' : '✕'} ${escapeHtml(step.node_name)}
-        </span>
-        <span class="text-[10px] text-slate-400 text-right">${escapeHtml(step.detail || '')}</span>
+       <div class="space-y-0.5">
+        <div class="text-[11px] flex items-start justify-between gap-2">
+         <span class="${step.status === 'success' ? 'text-emerald-300' : 'text-rose-300'} font-semibold">
+          ${step.status === 'success' ? '✓' : '✕'} ${escapeHtml(step.node_name)}
+         </span>
+         <span class="text-[10px] ${step.status === 'success' ? 'text-slate-400' : 'text-rose-300'} text-right">${escapeHtml(step.detail || '')}</span>
+        </div>
+        ${step.status === 'error' && step.output_preview ? `<div class="text-[10px] font-mono text-rose-300/90 bg-rose-950/40 border border-rose-500/30 rounded px-2 py-1 break-words">${escapeHtml(step.output_preview)}</div>` : ''}
        </div>
       `).join('')}
      </div>

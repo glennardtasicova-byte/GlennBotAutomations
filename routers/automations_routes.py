@@ -1867,8 +1867,12 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    )
    )
    raw_wb_aid = str(wb.get("account_id") or "").strip()
-   if is_wa and raw_wb_aid in ("", "6adda70399e7b30829e8859c", "6af0b109818eb5c88d1e87a6", "6ad9e9b2e5d470e468e58d87"):
-    acc_id = "6af6210fb722435238788b8f"
+   if is_wa and raw_wb_aid in ("", "6adda70399e7b30829e8859c", "6af6210fb722435238788b8f", "6af0b109818eb5c88d1e87a6", "6ad9e9b2e5d470e468e58d87"):
+    try:
+     from routers.messages_routes import _resolve_preferred_whatsapp_account
+     acc_id = _resolve_preferred_whatsapp_account()[0]
+    except Exception:
+     acc_id = "6af6210fb722435238788b8f"
    else:
     acc_id = str(
     raw_wb_aid
@@ -2488,17 +2492,20 @@ is_test_run: bool = False
      is_test_run=is_test_run
      )
      step_status = "success" if out_json.get("status") == "success" else "error"
-     step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath)"
+     err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
+     step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath){err_hint}"
      node_outputs[curr_name] = out_json
     elif method_str == "POST" and api_route_clean == "/api/v1/messages/send":
      out_json = _execute_v1_send_message_inprocess(body_dict, is_test_run=is_test_run)
      step_status = "success" if out_json.get("status") == "success" else "error"
-     step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath)"
+     err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
+     step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath){err_hint}"
      node_outputs[curr_name] = out_json
     elif method_str == "POST" and api_route_clean == "/api/v1/emails/send":
      out_json = _execute_v1_send_email_inprocess(body_dict, is_test_run=is_test_run)
      step_status = "success" if out_json.get("status") in ("success", "skipped") else "error"
-     step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath)"
+     err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
+     step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath){err_hint}"
      node_outputs[curr_name] = out_json
     elif target_url.startswith("http"):
      def _do_http_req(u: str):
@@ -3578,10 +3585,21 @@ def _execute_v1_send_message_inprocess(body: Dict[str, Any], is_test_run: bool =
  recipient_id=rcpt_id,
  message=msg_text,
  file_id=file_id_in,
- media_url=media_url_in
+ media_url=media_url_in,
+ platform=str(body.get("platform") or "").strip().lower()
  )
  trigger_wh = bool(body.get("trigger_webhook", False))
- return send_direct_message_reply(payload, trigger_n8n_webhook=trigger_wh)
+ send_res = send_direct_message_reply(payload, trigger_n8n_webhook=trigger_wh)
+ if isinstance(send_res, dict):
+  return send_res
+ try:
+  raw_b = getattr(send_res, "body", b"")
+  parsed_b = json.loads(raw_b.decode("utf-8", errors="ignore")) if raw_b else {}
+  if isinstance(parsed_b, dict):
+   return parsed_b
+ except Exception:
+  pass
+ return {"status": "error", "message": f"Unexpected response from send_direct_message_reply (status={getattr(send_res, 'status_code', 400)})."}
 @router.post("/api/v1/messages/send")
 async def api_v1_send_message(request: Request):
  """
