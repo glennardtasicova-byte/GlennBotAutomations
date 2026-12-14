@@ -947,8 +947,169 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
             self.assertEqual(send_step["status"], "error")
             self.assertIn("Recipient phone number not in allowed list", send_step["detail"])
 
+    def test_15_sys03_compose_batch_email_multiline_json_and_live_account_fallback(self):
+        """
+        Regression test for SYS-03 failing in both n8n (multi-line jsonBody dict crash)
+        and Automations Modal (/api/email/send + stale email_gmail_ca_58qp11H0JD4J 404).
+        """
+        sys03_wf = json.loads((ROOT_DIR / "Portfolio_SYS03_Compose_Batch_Email_Workflow.json").read_text(encoding="utf-8"))
+        # 1. All 5 HTTP Request nodes must use JSON.stringify string expressions (not raw dicts) and active Composio ID
+        http_nodes = [n for n in sys03_wf["nodes"] if n.get("type") == "n8n-nodes-base.httpRequest"]
+        self.assertEqual(len(http_nodes), 5)
+        for hn in http_nodes:
+            jb = (hn.get("parameters") or {}).get("jsonBody")
+            self.assertIsInstance(jb, str, f"Node '{hn.get('name')}' jsonBody must be an expression string")
+            self.assertTrue(jb.startswith("={{ JSON.stringify("), f"Node '{hn.get('name')}' must use JSON.stringify")
+            self.assertNotIn("email_gmail_ca_58qp11H0JD4J", jb)
+
+        # 2. All 3 SYS-03 actionModes with multi-line + quoted template execute cleanly in Automations Modal
+        multiline_tpl = (
+            'Hi [[First Name]] [[Last Name]],\n\n'
+            'I came across "[[Company Name]]" and wanted to share how we automate CRM outreach.\n\n'
+            'Contact: [[Email Address]] / [[Contact Number]]\n\n'
+            'Best regards,\nGlennard'
+        )
+        captured_appends = []
+        captured_sends = []
+
+        def _fake_append(body):
+            captured_appends.append(body)
+            return {"status": "success", "appended_row_number": len(captured_appends)}
+
+        def _fake_send_email(body, is_test_run=False):
+            captured_sends.append((body, is_test_run))
+            return {"status": "success", "to": body.get("to"), "from_email": "glennard.tasico.va@gmail.com"}
+
+        with patch.object(automations_routes, "_append_spreadsheet_row_sync", side_effect=_fake_append), \
+             patch.object(automations_routes, "_execute_v1_send_email_inprocess", side_effect=_fake_send_email), \
+             patch.object(automations_routes, "_schedule_debounced_automations_canvas_save", return_value=None):
+            res_save = automations_routes._execute_n8n_workflow_json_natively(
+                sys03_wf,
+                "email.batch",
+                {"actionMode": "save_custom_message", "composedMessageRaw": multiline_tpl},
+                is_test_run=False,
+            )
+            self.assertEqual(res_save["status"], "success")
+            self.assertEqual(captured_appends[-1]["sheet_name"], "Sheet1")
+            self.assertIn("[[Company Name]]", captured_appends[-1]["row"]["A"])
+            self.assertIn("\n\n", captured_appends[-1]["row"]["A"])
+
+            res_wait = automations_routes._execute_n8n_workflow_json_natively(
+                sys03_wf,
+                "email.batch",
+                {
+                    "actionMode": "queue_batch_waiting",
+                    "composedMessageRaw": multiline_tpl,
+                    "subjectTemplate": "Quick question for [[Company Name]]",
+                    "firstName": "Glennard",
+                    "lastName": "Tasico",
+                    "companyName": "Nexus Logistics PH",
+                    "emailAddress": "glennardtasico@gmail.com",
+                    "contactNumber": "+63 917 555 0142",
+                    "batchRowKey": "row_nexus_1",
+                },
+                is_test_run=False,
+            )
+            self.assertEqual(res_wait["status"], "success")
+            self.assertEqual(captured_appends[-1]["sheet_name"], "Sheet2")
+            self.assertEqual(captured_appends[-1]["row"]["A"], "Waiting")
+            self.assertIn('"Nexus Logistics PH"', captured_appends[-1]["row"]["H"])
+
+            res_send = automations_routes._execute_n8n_workflow_json_natively(
+                sys03_wf,
+                "email.batch",
+                {
+                    "actionMode": "send_and_mark_done",
+                    "composedMessageRaw": multiline_tpl,
+                    "subjectTemplate": "Quick question for [[Company Name]]",
+                    "firstName": "Glennard",
+                    "lastName": "Tasico",
+                    "companyName": "Nexus Logistics PH",
+                    "emailAddress": "glennardtasico@gmail.com",
+                    "contactNumber": "+63 917 555 0142",
+                    "batchRowKey": "row_nexus_1",
+                },
+                is_test_run=False,
+            )
+            self.assertEqual(res_send["status"], "success")
+            self.assertEqual(len(captured_sends), 1)
+            sent_body, was_test = captured_sends[0]
+            self.assertFalse(was_test)
+            self.assertEqual(sent_body["to"], "glennardtasico@gmail.com")
+            self.assertEqual(sent_body["subject"], "Quick question for Nexus Logistics PH")
+            self.assertIn('"Nexus Logistics PH"', sent_body["body"])
+            self.assertEqual(captured_appends[-1]["row"]["A"], "Done")
+
+        # 3. Auto-heal converts legacy dict jsonBody + /api/email/send + stale account_id cleanly
+        legacy_wf = json.loads(json.dumps(sys03_wf))
+        for nd in legacy_wf["nodes"]:
+            if nd.get("id") == "node-sys03-send-email":
+                nd["parameters"]["url"] = "https://glennbot.2.29.196.54.sslip.io/api/email/send"
+                nd["parameters"]["jsonBody"] = {
+                    "account_id": "={{ 'email_gmail_ca_58qp11H0JD4J' }}",
+                    "to": "={{ $('Parse [[Attributes]] & Prepare Compose.xlsx Data').item.json.emailAddress || '' }}",
+                    "subject": "={{ $('Parse [[Attributes]] & Prepare Compose.xlsx Data').item.json.personalizedSubject || '' }}",
+                    "body": "={{ $('Parse [[Attributes]] & Prepare Compose.xlsx Data').item.json.personalizedMessage || '' }}",
+                }
+        healed = internal_api_routes._auto_inject_credentials_into_workflow_json(legacy_wf, "https://glennbot.2.29.196.54.sslip.io/api/v1")
+        healed_send = next(n for n in healed["nodes"] if n.get("id") == "node-sys03-send-email")
+        self.assertIn("/api/v1/emails/send", healed_send["parameters"]["url"])
+        self.assertIsInstance(healed_send["parameters"]["jsonBody"], str)
+        self.assertIn("JSON.stringify", healed_send["parameters"]["jsonBody"])
+        self.assertIn("email_gmail_ca_svlaQjI-x1S7", healed_send["parameters"]["jsonBody"])
+
+        # 4. _send_single_account_email_sync falls back from stale ID to active glennard.tasico.va@gmail.com account
+        #    while STILL returning 403 if an account belongs to another workspace!
+        import routers.email_send_webhooks_routes as email_send_routes
+        orig_accounts = list(email_send_routes.EMAIL_HUB_STATE.get("accounts") or [])
+        try:
+            email_send_routes.EMAIL_HUB_STATE["accounts"] = [
+                {
+                    "id": "email_gmail_ca_svlaQjI-x1S7",
+                    "composio_connection_id": "ca_svlaQjI-x1S7",
+                    "composio_entity_id": "glennbot_email_user",
+                    "provider": "gmail",
+                    "email_address": "glennard.tasico.va@gmail.com",
+                },
+                {
+                    "id": "email_other_user_acc",
+                    "owner_username": "alice",
+                    "composio_connection_id": "ca_other",
+                    "provider": "gmail",
+                    "email_address": "alice@example.com",
+                },
+            ]
+            with patch.object(email_send_routes, "_load_email_hub_state", return_value=None), \
+                 patch.object(email_send_routes, "_composio_execute_tool", return_value={"successful": True, "data": {"id": "gm_1"}}) as mock_comp:
+                ok_res = email_send_routes._send_single_account_email_sync(
+                    {
+                        "account_id": "email_gmail_ca_58qp11H0JD4J",
+                        "to": "glennardtasico@gmail.com",
+                        "subject": "SYS-03 Test",
+                        "body": "Hello from fallback test",
+                    },
+                    owner_scope="",
+                )
+                self.assertEqual(ok_res.get("status"), "success")
+                mock_comp.assert_called_once()
+                self.assertEqual(mock_comp.call_args[0][1], "ca_svlaQjI-x1S7")
+
+                denied_res = email_send_routes._send_single_account_email_sync(
+                    {
+                        "account_id": "email_other_user_acc",
+                        "to": "glennardtasico@gmail.com",
+                        "subject": "Cross-tenant test",
+                        "body": "Should be denied",
+                    },
+                    owner_scope="bob",
+                )
+                self.assertEqual(getattr(denied_res, "status_code", 200), 403)
+        finally:
+            email_send_routes.EMAIL_HUB_STATE["accounts"] = orig_accounts
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

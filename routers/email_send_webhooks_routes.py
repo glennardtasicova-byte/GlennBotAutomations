@@ -392,9 +392,31 @@ def _send_single_account_email_sync(body: Dict[str, Any], owner_scope: str = "")
  all_accounts_list = EMAIL_HUB_STATE.get("accounts") or []
  accounts_list = [a for a in all_accounts_list if _account_belongs_to_owner_scope(a, owner_scope)]
  if account_id:
-  explicit_match = next((a for a in accounts_list if str(a.get("id")) == account_id or str(a.get("email_address") or "").lower() == account_id.lower()), None)
-  if not explicit_match and any(str(a.get("id")) == account_id or str(a.get("email_address") or "").lower() == account_id.lower() for a in all_accounts_list):
+  explicit_match = next(
+   (
+    a for a in accounts_list
+    if str(a.get("id")) == account_id
+    or str(a.get("composio_connection_id") or "") == account_id
+    or str(a.get("email_address") or "").lower() == account_id.lower()
+   ),
+   None,
+  )
+  if not explicit_match and any(
+   str(a.get("id")) == account_id
+   or str(a.get("composio_connection_id") or "") == account_id
+   or str(a.get("email_address") or "").lower() == account_id.lower()
+   for a in all_accounts_list
+  ):
    return JSONResponse({"status": "error", "message": "Access denied: this email account belongs to another workspace."}, status_code=403)
+  if not explicit_match and owner_scope in ("", CALLER_SCOPE_ADMIN_ALL) and accounts_list:
+   base_only_accs = [a for a in accounts_list if not _get_account_owner_username(a)]
+   preferred_pool = base_only_accs or accounts_list
+   explicit_match = next(
+    (a for a in preferred_pool if "glennard.tasico.va@gmail.com" in str(a.get("email_address") or "").lower()),
+    preferred_pool[0],
+   )
+   if explicit_match:
+    account_id = str(explicit_match.get("id") or "").strip()
   target_acc = explicit_match
  else:
   if owner_scope in ("", CALLER_SCOPE_ADMIN_ALL) and accounts_list:

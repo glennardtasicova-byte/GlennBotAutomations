@@ -449,9 +449,38 @@ base_api_url: str = ""
      and any(k in left_vals_v1[0] for k in ("platform", "event", "sender_email", "account_email", "account_name"))
      ):
       params["combineOperation"] = "any"
+  if n_type.endswith(".code") or n_type.endswith(".function"):
+   js_c = params.get("jsCode") or params.get("functionCode")
+   if isinstance(js_c, str) and "email_gmail_ca_58qp11H0JD4J" in js_c:
+    healed_js = js_c.replace("email_gmail_ca_58qp11H0JD4J", "email_gmail_ca_svlaQjI-x1S7")
+    if "jsCode" in params:
+     params["jsCode"] = healed_js
+    else:
+     params["functionCode"] = healed_js
   if "httprequest" not in n_type:
    continue
   raw_url = str(params.get("url") or "").strip()
+  if "/api/email/send" in raw_url.lower():
+   raw_url = re.sub(r"/api/email/send", "/api/v1/emails/send", raw_url, flags=re.IGNORECASE)
+   params["url"] = raw_url
+  raw_jb_obj = params.get("jsonBody")
+  if isinstance(raw_jb_obj, dict) and str(params.get("specifyBody") or "").strip().lower() == "json":
+   def _dict_to_n8n_js_expr(v_obj: Any) -> str:
+    if isinstance(v_obj, dict):
+     parts_js = [f"{json.dumps(str(k))}: {_dict_to_n8n_js_expr(val)}" for k, val in v_obj.items()]
+     return "{ " + ", ".join(parts_js) + " }"
+    if isinstance(v_obj, list):
+     return "[" + ", ".join(_dict_to_n8n_js_expr(x) for x in v_obj) + "]"
+    if isinstance(v_obj, str):
+     s_val = v_obj.replace("email_gmail_ca_58qp11H0JD4J", "email_gmail_ca_svlaQjI-x1S7")
+     m_ex = re.match(r"^=\{\{\s*(.*?)\s*\}\}$", s_val, re.DOTALL)
+     if m_ex:
+      return f"({m_ex.group(1).strip()})"
+     return json.dumps(s_val, ensure_ascii=False)
+    return json.dumps(v_obj, ensure_ascii=False)
+   params["jsonBody"] = "={{ JSON.stringify(" + _dict_to_n8n_js_expr(raw_jb_obj) + ") }}"
+  elif isinstance(raw_jb_obj, str) and "email_gmail_ca_58qp11H0JD4J" in raw_jb_obj:
+   params["jsonBody"] = raw_jb_obj.replace("email_gmail_ca_58qp11H0JD4J", "email_gmail_ca_svlaQjI-x1S7")
   j_body_raw = str(params.get("jsonBody") or params.get("body") or "")
   if j_body_raw and "($'" in j_body_raw:
    j_body_raw = re.sub(r"\(\$'([^']+)'\)", r"$('\1')", j_body_raw)
@@ -1692,7 +1721,7 @@ def _build_dynamic_test_payload_for_workflow(event_type: str, wf_obj: Optional[D
   "emailAddress": cond_map.get("sender_email") or "test.lead@example.com",
   "contactNumber": "+639171234567",
   "batchRowKey": f"test_batch_row_{ts_now}",
-  "emailAccountId": "email_gmail_ca_58qp11H0JD4J",
+  "emailAccountId": "email_gmail_ca_svlaQjI-x1S7",
   "simulated_test": True
   }
  if event_type == "payment.completed":

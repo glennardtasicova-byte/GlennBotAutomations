@@ -960,7 +960,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   wb = wb_root.get("data") if isinstance(wb_root.get("data"), dict) and not wb_root.get("actionMode") else wb_root
   action_mode = str(wb.get("actionMode") or wb.get("mode") or wb.get("action") or "").strip()
   msg_str_val = wb.get("message") if isinstance(wb.get("message"), str) else ""
-  raw_template = str(wb.get("composedMessageRaw") or wb.get("composed_message") or wb.get("template_message") or msg_str_val or "").strip()
+  raw_template = str(wb.get("composedMessageRaw") or wb.get("composed_message") or wb.get("template_message") or msg_str_val or wb.get("personalizedMessage") or wb.get("body") or "").strip()
   raw_subj_template = str(wb.get("subjectTemplate") or wb.get("subject") or "Quick Outreach for [[Company Name]]").strip()
   full_name_in = str(wb.get("name") or wb.get("full_name") or "").strip()
   name_parts = [p for p in full_name_in.split() if p]
@@ -968,7 +968,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   middle_n = str(wb.get("middleName") or wb.get("middle_name") or (name_parts[1] if len(name_parts) >= 3 else "")).strip()
   last_n = str(wb.get("lastName") or wb.get("last_name") or (" ".join(name_parts[2:]) if len(name_parts) >= 3 else (name_parts[1] if len(name_parts) == 2 else ""))).strip()
   comp_n = str(wb.get("companyName") or wb.get("company_name") or wb.get("company") or "").strip()
-  email_a = str(wb.get("emailAddress") or wb.get("email_address") or wb.get("email") or "").strip()
+  email_a = str(wb.get("emailAddress") or wb.get("email_address") or wb.get("email") or wb.get("to") or "").strip()
   phone_n = str(wb.get("contactNumber") or wb.get("contact_number") or wb.get("phone") or "").strip()
   def _replace_merge_tags(txt: str) -> str:
    if not txt:
@@ -1005,7 +1005,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   rendered_body = _replace_merge_tags(raw_template) or str(wb.get("personalizedMessage") or "").strip()
   rendered_subj = _replace_merge_tags(raw_subj_template) or str(wb.get("personalizedSubject") or "Custom Outreach Message").strip()
   batch_row_key = str(wb.get("batchRowKey") or wb.get("batch_row_key") or f"portfolio_row_{email_a or int(time.time())}").strip()
-  email_acc_id = str(wb.get("emailAccountId") or wb.get("account_id") or "email_gmail_ca_58qp11H0JD4J").strip()
+  email_acc_id = str(wb.get("emailAccountId") or wb.get("account_id") or "email_gmail_ca_svlaQjI-x1S7").strip()
   visitor_tok = str(wb.get("visitorSessionToken") or wb.get("visitor_session_token") or "").strip()
   return {
   "actionMode": action_mode,
@@ -2501,7 +2501,7 @@ is_test_run: bool = False
      err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
      step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath){err_hint}"
      node_outputs[curr_name] = out_json
-    elif method_str == "POST" and api_route_clean == "/api/v1/emails/send":
+    elif method_str == "POST" and api_route_clean in ("/api/v1/emails/send", "/api/email/send"):
      out_json = _execute_v1_send_email_inprocess(body_dict, is_test_run=is_test_run)
      step_status = "success" if out_json.get("status") in ("success", "skipped") else "error"
      err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
@@ -2956,39 +2956,52 @@ async def api_execute_automations_canvas_workflow(request: Request):
   matched_wf = None
   if wf_id:
    matched_wf = next((w for w in canvas_wfs if isinstance(w, dict) and str(w.get("id")) == wf_id), None)
+   if not matched_wf:
+    id_slot = _canonical_automation_slot({"id": wf_id})
+    if id_slot:
+     slot_candidates = [w for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w) == id_slot]
+     matched_wf = next((w for w in slot_candidates if w.get("active", False)), slot_candidates[0] if slot_candidates else None)
   if not matched_wf and isinstance(wf_json, dict):
    probe_slot = _canonical_automation_slot({"id": wf_id, "name": wf_json.get("name") or "", "workflow_json": wf_json})
    probe_name = str(wf_json.get("name") or "").strip().lower()
    if probe_slot:
-    matched_wf = next((w for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w) == probe_slot), None)
+    slot_candidates = [w for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w) == probe_slot]
+    matched_wf = next((w for w in slot_candidates if w.get("active", False)), slot_candidates[0] if slot_candidates else None)
    if not matched_wf and probe_name:
-    matched_wf = next((w for w in canvas_wfs if isinstance(w, dict) and str(w.get("name") or "").strip().lower() == probe_name), None)
+    name_candidates = [w for w in canvas_wfs if isinstance(w, dict) and str(w.get("name") or "").strip().lower() == probe_name]
+    matched_wf = next((w for w in name_candidates if w.get("active", False)), name_candidates[0] if name_candidates else None)
   raw_evt_in = str(body.get("event_type") or "").strip()
   if raw_evt_in == "portfolio.batch_email":
    raw_evt_in = "email.batch"
+  batch_payloads = body.get("batch_payloads") if isinstance(body.get("batch_payloads"), list) else None
+  if not raw_evt_in:
+   probe_payload = (
+    (batch_payloads[0] if (batch_payloads and isinstance(batch_payloads[0], dict)) else None)
+    or (body.get("test_payload") if isinstance(body.get("test_payload"), dict) else None)
+    or (body.get("payload") if isinstance(body.get("payload"), dict) else None)
+    or {}
+   )
+   if str(probe_payload.get("actionMode") or "").strip() in ("save_custom_message", "queue_batch_waiting", "send_and_mark_done", "mark_sending"):
+    raw_evt_in = "email.batch"
   if not matched_wf and raw_evt_in == "email.batch":
-   matched_wf = next(
-    (
-     w for w in canvas_wfs
-     if isinstance(w, dict) and (
-      bool((w.get("events") or {}).get("email.batch"))
-      or bool((w.get("events") or {}).get("portfolio.batch_email"))
-      or _canonical_automation_slot(w) == "glennbot_portfolio_batch_email"
-     )
-    ),
-    None,
-   )
+   batch_candidates = [
+    w for w in canvas_wfs
+    if isinstance(w, dict) and (
+     bool((w.get("events") or {}).get("email.batch"))
+     or bool((w.get("events") or {}).get("portfolio.batch_email"))
+     or _canonical_automation_slot(w) == "glennbot_portfolio_batch_email"
+    )
+   ]
+   matched_wf = next((w for w in batch_candidates if w.get("active", False)), batch_candidates[0] if batch_candidates else None)
   if not matched_wf and raw_evt_in == "payment.completed":
-   matched_wf = next(
-    (
-     w for w in canvas_wfs
-     if isinstance(w, dict) and (
-      bool((w.get("events") or {}).get("payment.completed"))
-      or _canonical_automation_slot(w) == "glennbot_portfolio_paid_customer"
-     )
-    ),
-    None,
-   )
+   pay_candidates = [
+    w for w in canvas_wfs
+    if isinstance(w, dict) and (
+     bool((w.get("events") or {}).get("payment.completed"))
+     or _canonical_automation_slot(w) == "glennbot_portfolio_paid_customer"
+    )
+   ]
+   matched_wf = next((w for w in pay_candidates if w.get("active", False)), pay_candidates[0] if pay_candidates else None)
   if not wf_json and matched_wf:
    wf_json = matched_wf.get("workflow_json")
   patched_json = _auto_inject_credentials_into_workflow_json(wf_json, live_base_api) if (isinstance(wf_json, dict) and isinstance(wf_json.get("nodes"), list)) else None
@@ -2999,11 +3012,13 @@ async def api_execute_automations_canvas_workflow(request: Request):
    sim_event = next((k for k, v in evts.items() if v), "comment.received")
   if sim_event == "portfolio.batch_email":
    sim_event = "email.batch"
+  has_explicit_live_payload = bool(batch_payloads) or isinstance(body.get("test_payload"), dict) or isinstance(body.get("payload"), dict)
   is_test_flag = bool(body.get("is_test_run", True))
   if body.get("live_execution") is True or body.get("is_test_run") is False:
    is_test_flag = False
-  batch_payloads = body.get("batch_payloads") if isinstance(body.get("batch_payloads"), list) else None
-  is_live_dispatch = (not is_test_flag) or (sim_event in ("email.batch", "payment.completed") and (bool(batch_payloads) or isinstance(body.get("test_payload"), dict) or isinstance(body.get("payload"), dict)))
+  elif "is_test_run" not in body and sim_event in ("email.batch", "payment.completed") and has_explicit_live_payload:
+   is_test_flag = False
+  is_live_dispatch = (not is_test_flag) or (sim_event in ("email.batch", "payment.completed") and has_explicit_live_payload)
   # STRICT PURE-JSON GUARD: Never execute in Automations Modal if the workflow is DELETED (`matched_wf is None`) or PAUSED (`active == False`)!
   is_deleted_or_missing = matched_wf is None
   is_canvas_active = bool(matched_wf is not None and matched_wf.get("active", False))
@@ -3150,9 +3165,16 @@ async def api_execute_automations_canvas_workflow(request: Request):
   "execution": None,
   "execution_history": AUTOMATIONS_CANVAS_STATE.get("execution_history") or []
   }
+ failed_step = next((t for t in (res_obj.get("trace") or []) if isinstance(t, dict) and t.get("status") == "error"), None)
+ resp_msg = (
+  f"Executed '{res_obj.get('workflow_name')}' with error at '{failed_step.get('node_name')}': {failed_step.get('detail')}"
+  if failed_step
+  else f"Executed '{res_obj.get('workflow_name')}' ({res_obj.get('steps_count')} nodes in {res_obj.get('duration_ms')}ms)!"
+ )
  return {
  "status": "success",
- "message": f"Executed '{res_obj.get('workflow_name')}' ({res_obj.get('steps_count')} nodes in {res_obj.get('duration_ms')}ms)!",
+ "message": resp_msg,
+ "error_detail": f"{failed_step.get('node_name')}: {failed_step.get('detail')}" if failed_step else "",
  "dispatched_to_n8n": bool(res_obj.get("dispatched_to_n8n", False)),
  "n8n_results": res_obj.get("n8n_results") or [],
  "execution": res_obj,
