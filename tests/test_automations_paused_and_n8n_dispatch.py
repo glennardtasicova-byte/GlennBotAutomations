@@ -1191,6 +1191,163 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
         )
         self.assertEqual(r_blocked.status_code, 401)
 
+    def test_17_sys03_batch_payloads_no_circular_reference_and_full_portfolio_sequence(self):
+        """
+        Regression test for the production HTTP 500 bug where `primary_res["batch_results"] = batch_results`
+        mutated `summary_record` in-place (which was stored by reference in `execution_history`), creating
+        a circular reference (`ValueError: Circular reference detected`) that crashed batch_payloads AND
+        permanently poisoned every subsequent `/api/automations/workflows/execute` call.
+        Also verifies Portfolio's exact `mark_batch_sending` actionMode and `paused=False` when n8n dispatches.
+        """
+        sys03_wf = json.loads(Path("Portfolio_SYS03_Compose_Batch_Email_Workflow.json").read_text(encoding="utf-8"))
+        automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"] = [
+            {
+                "id": "auto_wf_1797242999195_abb55",
+                "name": "Portfolio SYS-03 — Custom Message & Batch Email Automation (Compose.xlsx)",
+                "active": True,
+                "events": {"email.batch": True},
+                "workflow_json": sys03_wf,
+            }
+        ]
+        automations_routes.AUTOMATIONS_CANVAS_STATE["execution_history"] = []
+        internal_api_routes.INTERNAL_API_STATE["n8n_workflows"] = []
+
+        appended_rows = []
+        sent_emails = []
+
+        def _fake_append(body):
+            appended_rows.append(dict(body))
+            return {"status": "success", "appended_row_number": len(appended_rows)}
+
+        def _fake_send_email(body, is_test_run=False):
+            sent_emails.append(dict(body))
+            return {"status": "success", "message": "Email sent"}
+
+        # Do NOT mock `_save_automations_canvas_state(sync_cloud=False)` — let real json.dumps run!
+        with patch.object(automations_routes, "_append_spreadsheet_row_sync", side_effect=_fake_append), \
+             patch.object(automations_routes, "_execute_v1_send_email_inprocess", side_effect=_fake_send_email), \
+             patch.object(automations_routes, "CLOUDINARY_CLOUD_NAME", ""):
+            # 1. Phase 1: `batch_payloads` queue_batch_waiting (previously created circular ref & HTTP 500!)
+            r_batch = self.client.post(
+                "/api/automations/workflows/execute",
+                json={
+                    "event_type": "email.batch",
+                    "live_execution": True,
+                    "batch_payloads": [
+                        {
+                            "actionMode": "queue_batch_waiting",
+                            "firstName": "Glennard",
+                            "lastName": "Tasico",
+                            "companyName": "Nexus Logistics PH",
+                            "emailAddress": "glennardtasico@gmail.com",
+                            "contactNumber": "+63 917 555 0142",
+                            "composedMessageRaw": "Hi [[First Name]] [[Last Name]],\n\nChecking in about [[Company Name]]!",
+                            "batchRowKey": "portfolio_row_test_1",
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(r_batch.status_code, 200, r_batch.text)
+            b_batch = r_batch.json()
+            self.assertEqual(b_batch.get("status"), "success")
+            self.assertEqual(b_batch.get("execution", {}).get("status"), "success")
+            self.assertEqual(b_batch.get("execution", {}).get("batch_count"), 1)
+            self.assertEqual(len(b_batch.get("batch_results") or []), 1)
+            # Confirm execution_history is 100% JSON-serializable with zero circular references
+            json.dumps(automations_routes.AUTOMATIONS_CANVAS_STATE["execution_history"])
+
+            # 2. Immediately follow with Save Custom Message (must NOT hit poisoned history 500!)
+            r_save = self.client.post(
+                "/api/automations/workflows/execute",
+                json={
+                    "event_type": "email.batch",
+                    "test_payload": {
+                        "actionMode": "save_custom_message",
+                        "composedMessageRaw": "Hi [[First Name]],\n\nSecond paragraph!",
+                        "subjectTemplate": "Quick question for [[Company Name]]",
+                    },
+                },
+            )
+            self.assertEqual(r_save.status_code, 200, r_save.text)
+            self.assertEqual(r_save.json().get("status"), "success")
+            self.assertEqual(r_save.json().get("execution", {}).get("status"), "success")
+
+            # 3. Phase 2 Step A: Portfolio's exact `mark_batch_sending` actionMode (even without event_type)
+            r_sending = self.client.post(
+                "/api/automations/workflows/execute",
+                json={
+                    "test_payload": {
+                        "actionMode": "mark_batch_sending",
+                        "firstName": "Glennard",
+                        "lastName": "Tasico",
+                        "companyName": "Nexus Logistics PH",
+                        "emailAddress": "glennardtasico@gmail.com",
+                        "composedMessageRaw": "Hi [[First Name]]",
+                        "batchRowKey": "portfolio_row_test_1",
+                    }
+                },
+            )
+            self.assertEqual(r_sending.status_code, 200, r_sending.text)
+            self.assertEqual(r_sending.json().get("status"), "success")
+            self.assertEqual(r_sending.json().get("execution", {}).get("status"), "success")
+
+            # 4. Phase 2 Step B: `send_and_mark_done`
+            r_done = self.client.post(
+                "/api/automations/workflows/execute",
+                json={
+                    "event_type": "email.batch",
+                    "test_payload": {
+                        "actionMode": "send_and_mark_done",
+                        "firstName": "Glennard",
+                        "lastName": "Tasico",
+                        "companyName": "Nexus Logistics PH",
+                        "emailAddress": "glennardtasico@gmail.com",
+                        "composedMessageRaw": "Hi [[First Name]],\n\nReady to automate [[Company Name]]?",
+                        "subjectTemplate": "Quick question for [[Company Name]]",
+                        "batchRowKey": "portfolio_row_test_1",
+                    },
+                },
+            )
+            self.assertEqual(r_done.status_code, 200, r_done.text)
+            self.assertEqual(r_done.json().get("status"), "success")
+            self.assertEqual(r_done.json().get("execution", {}).get("status"), "success")
+            self.assertEqual(len(sent_emails), 1)
+            self.assertEqual(sent_emails[0].get("to"), "glennardtasico@gmail.com")
+            self.assertEqual(sent_emails[0].get("subject"), "Quick question for Nexus Logistics PH")
+            # Confirm statuses written to Compose.xlsx: Waiting, Sheet1 save, Sending, Sending+Done
+            sheet2_statuses = [r["row"]["A"] for r in appended_rows if r.get("sheet_name") == "Sheet2"]
+            self.assertIn("Waiting", sheet2_statuses)
+            self.assertIn("Sending", sheet2_statuses)
+            self.assertIn("Done", sheet2_statuses)
+
+        # 5. Paused Automations Modal + Enabled n8n -> must return paused=False, status="success", dispatched_to_n8n=True
+        automations_routes.AUTOMATIONS_CANVAS_STATE["workflows"][0]["active"] = False
+        internal_api_routes.INTERNAL_API_STATE["n8n_workflows"] = [
+            {
+                "id": "n8n_sys03_live_17",
+                "name": "Portfolio SYS-03",
+                "enabled": True,
+                "webhook_path": "portfolio-sys03-compose-outreach",
+                "webhook_url": "https://n8n.example.test/webhook/portfolio-sys03-compose-outreach",
+                "events": {"email.batch": True},
+                "workflow_json": sys03_wf,
+            }
+        ]
+        fake_resp = MagicMock(status_code=200, text='{"message":"Workflow was started"}')
+        with patch.object(internal_api_routes.N8N_HTTP_SESSION, "post", return_value=fake_resp):
+            r_n8n = self.client.post(
+                "/api/automations/workflows/execute",
+                json={
+                    "event_type": "email.batch",
+                    "test_payload": {"actionMode": "save_custom_message", "composedMessageRaw": "Hi [[First Name]]"},
+                },
+            )
+            self.assertEqual(r_n8n.status_code, 200)
+            b_n8n = r_n8n.json()
+            self.assertEqual(b_n8n.get("status"), "success")
+            self.assertTrue(b_n8n.get("dispatched_to_n8n"))
+            self.assertFalse(b_n8n.get("paused"))
+
 
 if __name__ == "__main__":
     unittest.main()

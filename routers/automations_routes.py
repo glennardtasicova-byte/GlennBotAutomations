@@ -309,7 +309,20 @@ def _save_automations_canvas_state(sync_cloud: bool = True) -> bool:
   "workflows": AUTOMATIONS_CANVAS_STATE.get("workflows") or [],
   "execution_history": (AUTOMATIONS_CANVAS_STATE.get("execution_history") or [])[:40]
   }
-  raw_bytes = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+  try:
+   raw_bytes = json.dumps(payload, indent=2, ensure_ascii=False, default=str).encode("utf-8")
+  except ValueError:
+   # Defensive fallback: strip any malformed/cyclic execution_history entries rather than crashing live requests with HTTP 500
+   safe_hist = []
+   for h_item in (payload.get("execution_history") or []):
+    try:
+     json.dumps(h_item, ensure_ascii=False, default=str)
+     safe_hist.append(h_item)
+    except Exception:
+     continue
+   AUTOMATIONS_CANVAS_STATE["execution_history"] = safe_hist
+   payload["execution_history"] = safe_hist
+   raw_bytes = json.dumps(payload, indent=2, ensure_ascii=False, default=str).encode("utf-8")
   try:
    with open(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH, "w", encoding="utf-8") as f:
     f.write(raw_bytes.decode("utf-8"))
@@ -2609,7 +2622,7 @@ is_test_run: bool = False
  }
  with AUTOMATIONS_CANVAS_LOCK:
   hist = list(AUTOMATIONS_CANVAS_STATE.get("execution_history") or [])
-  hist.insert(0, summary_record)
+  hist.insert(0, copy.deepcopy(summary_record))
   AUTOMATIONS_CANVAS_STATE["execution_history"] = hist[:50]
  _schedule_debounced_automations_canvas_save(delay_seconds=0.6)
  with INTERNAL_API_LOCK:
@@ -2952,11 +2965,11 @@ async def api_execute_automations_canvas_workflow(request: Request):
   or (body.get("payload") if isinstance(body.get("payload"), dict) else None)
   or {}
  )
- req_action_mode = str(req_probe_item.get("actionMode") or "").strip()
+ req_action_mode = str(req_probe_item.get("actionMode") or body.get("actionMode") or "").strip()
  is_public_portfolio_sys03_call = (
   req_evt_raw in ("email.batch", "portfolio.batch_email")
   or req_wf_id_raw == "auto_wf_glennbot_portfolio_sys03_batch_email"
-  or req_action_mode in ("save_custom_message", "queue_batch_waiting", "send_and_mark_done", "mark_sending")
+  or req_action_mode in ("save_custom_message", "queue_batch_waiting", "mark_batch_sending", "mark_sending", "send_and_mark_done")
  )
  if not is_admin_sess and not is_valid_api_key and not is_public_portfolio_sys03_call:
   if not sess:
@@ -3007,14 +3020,14 @@ async def api_execute_automations_canvas_workflow(request: Request):
     or (body.get("payload") if isinstance(body.get("payload"), dict) else None)
     or {}
    )
-   if str(probe_payload.get("actionMode") or "").strip() in ("save_custom_message", "queue_batch_waiting", "send_and_mark_done", "mark_sending"):
+   if str(probe_payload.get("actionMode") or body.get("actionMode") or "").strip() in ("save_custom_message", "queue_batch_waiting", "mark_batch_sending", "mark_sending", "send_and_mark_done"):
     raw_evt_in = "email.batch"
   if not matched_wf and raw_evt_in == "email.batch":
    batch_candidates = [
     w for w in canvas_wfs
     if isinstance(w, dict) and (
-     bool((w.get("events") or {}).get("email.batch"))
-     or bool((w.get("events") or {}).get("portfolio.batch_email"))
+     bool((w.get("events") if isinstance(w.get("events"), dict) else {}).get("email.batch"))
+     or bool((w.get("events") if isinstance(w.get("events"), dict) else {}).get("portfolio.batch_email"))
      or _canonical_automation_slot(w) == "glennbot_portfolio_batch_email"
     )
    ]
@@ -3143,9 +3156,10 @@ async def api_execute_automations_canvas_workflow(request: Request):
     except Exception as exc:
      batch_results.append({"status": "error", "error": str(exc)})
    _schedule_debounced_automations_canvas_save()
-   primary_res = batch_results[0] if batch_results else {}
-   primary_res["batch_count"] = len(batch_results)
-   primary_res["batch_results"] = batch_results
+   clean_batch_results = [dict(b) if isinstance(b, dict) else b for b in batch_results]
+   primary_res = dict(clean_batch_results[0]) if (clean_batch_results and isinstance(clean_batch_results[0], dict)) else {}
+   primary_res["batch_count"] = len(clean_batch_results)
+   primary_res["batch_results"] = clean_batch_results
    primary_res["dispatched_to_n8n"] = n8n_dispatched_any
    primary_res["n8n_results"] = n8n_dispatch_results
    return primary_res, None
@@ -3180,12 +3194,13 @@ async def api_execute_automations_canvas_workflow(request: Request):
  if err_str:
   return JSONResponse({"status": "error", "message": err_str}, status_code=400)
  if res_obj.get("skipped_canvas_paused"):
+  was_dispatched_n8n = bool(res_obj.get("dispatched_to_n8n", False))
   return {
   "status": res_obj.get("status", "paused"),
-  "paused": bool(not res_obj.get("deleted_or_missing", False)),
+  "paused": bool((not res_obj.get("deleted_or_missing", False)) and (not was_dispatched_n8n)),
   "deleted_or_missing": bool(res_obj.get("deleted_or_missing", False)),
   "skipped_canvas_paused": True,
-  "dispatched_to_n8n": bool(res_obj.get("dispatched_to_n8n", False)),
+  "dispatched_to_n8n": was_dispatched_n8n,
   "n8n_results": res_obj.get("n8n_results") or [],
   "message": res_obj.get("message") or "Workflow is PAUSED in Automations Modal.",
   "execution": None,
