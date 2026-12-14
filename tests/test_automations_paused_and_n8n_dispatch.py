@@ -798,6 +798,88 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
         finally:
             internal_api_routes.INTERNAL_API_STATE["last_ai_generated_workflow"] = orig_last_ai
 
+    def test_13_whatsapp_dm_sender_updated_to_1_555_320_3003_across_json_and_backend(self):
+        from routers import messages_routes
+
+        dm_json_path = ROOT_DIR / "Portfolio_SYS02_Auto_Reply_DM_Workflow.json"
+        self.assertTrue(dm_json_path.exists(), "Portfolio_SYS02_Auto_Reply_DM_Workflow.json must exist")
+        raw_text = dm_json_path.read_text(encoding="utf-8")
+        dm_wf = json.loads(raw_text)
+
+        self.assertIn("+1 555 320 3003", raw_text)
+        self.assertIn("5553203003", raw_text)
+        self.assertNotIn("+63 917 549 7760", raw_text)
+        self.assertNotIn("$json.data.", raw_text)
+
+        analyzed = internal_api_routes._analyze_n8n_workflow_json(dm_wf)
+        evts = analyzed.get("events") or {}
+        self.assertTrue(evts.get("message.received"))
+        self.assertFalse(evts.get("comment.received"))
+        self.assertFalse(evts.get("email.received"))
+
+        # Verify own-sender classification: +1 555 320 3003 is own, personal +63 917 549 7760 is customer (is_own=False)
+        msg_from_bot = messages_routes._parse_single_message_item(
+            {"id": "m_bot_1", "sender": {"id": "15553203003", "name": "Glennard Tasico"}, "text": "Hi there!"},
+            account_id="acc_wa_new",
+            account_name="Glennard Tasico",
+            platform="whatsapp",
+        )
+        self.assertTrue(msg_from_bot["is_own"])
+
+        msg_from_personal_ph = messages_routes._parse_single_message_item(
+            {"id": "m_cust_1", "sender": {"id": "639175497760", "name": "Glennard"}, "text": "Hello test!"},
+            account_id="acc_wa_new",
+            account_name="Glennard Tasico",
+            platform="whatsapp",
+        )
+        self.assertFalse(msg_from_personal_ph["is_own"])
+
+        # Verify preferred WhatsApp account lookup prefers +1 555 320 3003 over legacy +63 917 549 7760
+        fake_wa_conns = [
+            {"account_id": "acc_wa_old", "platform": "whatsapp", "account_name": "Glennard Tasico", "username": "+63 917 549 7760"},
+            {"account_id": "acc_wa_us_555", "platform": "whatsapp", "account_name": "Glennard Tasico", "username": "+1 555 320 3003"},
+        ]
+        with patch.object(messages_routes, "refresh_connected_accounts_cache", return_value=fake_wa_conns):
+            pref_id, pref_name, pref_uname = messages_routes._resolve_preferred_whatsapp_account()
+            self.assertEqual(pref_id, "acc_wa_us_555")
+            self.assertEqual(pref_uname, "+1 555 320 3003")
+
+        # Verify Filter GlennBot Automations DMs expression passes +1 555 320 3003 and excludes legacy +63 917 549 7760
+        filter_node = next(n for n in dm_wf["nodes"] if n.get("name") == "Filter GlennBot Automations DMs")
+        expr_val1 = filter_node["parameters"]["conditions"]["string"][0]["value1"]
+        expr_inner = expr_val1.strip()[3:-2].strip()
+
+        wa_new_payload = {
+            "body": {
+                "event": "message.received",
+                "platform": "whatsapp",
+                "account_id": "acc_wa_us_555",
+                "account_name": "Glennard Tasico",
+                "username": "+1 555 320 3003",
+                "sender_phone": "+63 917 549 7760",
+                "conversation_id": "wa_conv_1",
+                "is_own": False,
+            }
+        }
+        eval_new = automations_routes._eval_n8n_js_expression(expr_inner, wa_new_payload, {})
+        self.assertIn("GlennBot Automations", str(eval_new))
+        self.assertIn("+1 555 320 3003", str(eval_new))
+
+        wa_old_payload = {
+            "body": {
+                "event": "message.received",
+                "platform": "whatsapp",
+                "account_id": "6af6210fb722435238788b8f",
+                "account_name": "Glennard Tasico (+63 917 549 7760)",
+                "username": "+63 917 549 7760",
+                "conversation_id": "wa_conv_old",
+                "is_own": False,
+            }
+        }
+        eval_old = automations_routes._eval_n8n_js_expression(expr_inner, wa_old_payload, {})
+        self.assertNotIn("GlennBot Automations", str(eval_old))
+
 
 if __name__ == "__main__":
     unittest.main()
+

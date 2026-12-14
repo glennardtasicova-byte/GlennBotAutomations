@@ -506,11 +506,11 @@ def _eval_single_n8n_js_token(token_expr: str, current_json: Dict[str, Any], nod
  if t.startswith("(() =>") or "const rawReply" in t:
   raw_rep = str(current_json.get("reply") or current_json.get("response") or current_json.get("text") or "").strip()
   return raw_rep
- # Support GlennBot Automations + TikTok (@glennbot.automation) / Instagram (@glennard.tasico.va) / WhatsApp (Glennard Tasico +63 917 549 7760 / +63 995 260 1753) ternary account filter expressions
- if ("glennbot.automation" in t or "glennard.tasico.va" in t or "9175497760" in t or "9952601753" in t) and "account_name" in t:
+ # Support GlennBot Automations + TikTok (@glennbot.automation) / Instagram (@glennard.tasico.va) / WhatsApp (Glennard Tasico +1 555 320 3003) ternary account filter expressions
+ if ("glennbot.automation" in t or "glennard.tasico.va" in t or "5553203003" in t or "9175497760" in t or "9952601753" in t) and "account_name" in t:
   raw_acc = str(_deep_get_path(current_json, "body.account_name") or _deep_get_path(current_json, "account_name") or "").strip()
   raw_un = str(_deep_get_path(current_json, "body.username") or _deep_get_path(current_json, "username") or "").strip()
-  raw_phone = str(_deep_get_path(current_json, "body.recipient_phone") or _deep_get_path(current_json, "body.sender_phone") or _deep_get_path(current_json, "recipient_phone") or _deep_get_path(current_json, "sender_phone") or "").strip()
+  raw_phone = str(_deep_get_path(current_json, "body.account_phone") or _deep_get_path(current_json, "body.recipient_phone") or _deep_get_path(current_json, "account_phone") or _deep_get_path(current_json, "recipient_phone") or "").strip()
   raw_aid = str(_deep_get_path(current_json, "body.account_id") or _deep_get_path(current_json, "account_id") or "").strip()
   raw_cid = str(_deep_get_path(current_json, "body.conversation_id") or _deep_get_path(current_json, "conversation_id") or "").strip()
   raw_plat = str(_deep_get_path(current_json, "body.platform") or _deep_get_path(current_json, "platform") or "").strip().lower()
@@ -520,13 +520,15 @@ def _eval_single_n8n_js_token(token_expr: str, current_json: Dict[str, Any], nod
    return raw_acc or "tiktok_excluded"
   if "glennbot.automation" in t and ("glennbot.automation" in raw_acc.lower() or raw_rec == "post_ext_19fdfb7f26" or raw_pid == "7706791793546906901"):
    return "GlennBot Automations (@glennbot.automation)"
-  compact_str = (raw_acc + " " + raw_un + " " + raw_phone).replace(" ", "")
+  compact_str = re.sub(r"[\s+\-()]+", "", f"{raw_acc} {raw_un} {raw_phone}")
+  if raw_plat == "whatsapp" and "9175497760" in compact_str and "5553203003" not in compact_str and not raw_cid.startswith("wa_live_"):
+   return raw_acc or "old_whatsapp_excluded"
   if (
   "glennbot automations" in raw_acc.lower()
   or "glennard.tasico.va" in raw_acc.lower()
   or "glennard.tasico.va" in raw_un.lower()
   or "glennard tasico" in raw_acc.lower()
-  or "9175497760" in compact_str
+  or "5553203003" in compact_str
   or "9952601753" in compact_str
   or "happyfinds" in raw_acc.lower()
   or raw_plat == "whatsapp"
@@ -534,7 +536,7 @@ def _eval_single_n8n_js_token(token_expr: str, current_json: Dict[str, Any], nod
   or raw_cid.startswith(("ig_live_", "fb_live_", "wa_live_", "portfolio_"))
   or (raw_plat == "instagram" and raw_aid != "6ad9ee49e4e4ef78ebbb24c1")
   ):
-   return "GlennBot Automations (Facebook / Instagram / WhatsApp Glennard Tasico +63 917 549 7760)"
+   return "GlennBot Automations (Facebook / Instagram / WhatsApp Glennard Tasico +1 555 320 3003)"
   return raw_acc
  # Support Email account filter expression for glennard.tasico.va@gmail.com (`email_gmail_ca_svlaQjI-x1S7`)
  if "glennard.tasico.va@gmail.com" in t and ("account_email" in t or "sender_email" in t or "email_gmail_ca_" in t):
@@ -1845,14 +1847,14 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    msg_id = str(wb.get("message_id") or wb.get("id") or msg_nested.get("id") or "").strip()
    raw_acc = str(wb.get("account_name") or wb.get("username") or "").strip()
    raw_plat = str(wb.get("platform") or msg_nested.get("platform") or "").strip().lower()
-   compact_acc_dm = (raw_acc + " " + str(wb.get("username") or "") + " " + str(wb.get("recipient_phone") or "")).replace(" ", "")
+   compact_acc_dm = re.sub(r"[\s+\-()]+", "", f"{raw_acc} {wb.get('username') or ''} {wb.get('account_phone') or wb.get('recipient_phone') or ''}")
    is_wa = (
    raw_plat == "whatsapp"
    or str(wb.get("account_id") or "").strip() in ("6af6210fb722435238788b8f", "6adda70399e7b30829e8859c")
    or conv_id.startswith("wa_live_")
    or "glennard tasico" in raw_acc.lower()
    or "happyfinds" in raw_acc.lower()
-   or "9175497760" in compact_acc_dm
+   or "5553203003" in compact_acc_dm
    or "9952601753" in compact_acc_dm
    )
    is_ig = (
@@ -1872,7 +1874,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
     raw_wb_aid
     or ("6af6210fb722435238788b8f" if is_wa else ("6ad9e9b2e5d470e468e58d87" if is_ig else "6af0b109818eb5c88d1e87a6"))
     ).strip()
-   acc_name = "Glennard Tasico (+63 917 549 7760)" if is_wa else ("@glennard.tasico.va" if is_ig else "GlennBot Automations")
+   acc_name = "Glennard Tasico (+1 555 320 3003)" if is_wa else ("@glennard.tasico.va" if is_ig else "GlennBot Automations")
    is_own_msg = bool(wb.get("is_own", wb.get("is_own_message", msg_nested.get("is_own", False))))
    raw_text = str(
    wb.get("text")
@@ -1938,7 +1940,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    for idx_m, m in enumerate(top_matches)
    ) if has_match else "NONE — No row in Column A of Script.xlsx directly matched. Respond naturally like a real human (Glennard) first, clarify what they mean or where the conversation is going, and do NOT dump a robotic sales pitch."
    plat_label = (
-   "WhatsApp Direct Message (Glennard Tasico • +63 917 549 7760)" if is_wa
+   "WhatsApp Direct Message (Glennard Tasico • +1 555 320 3003)" if is_wa
    else ("Instagram Direct Message (@glennard.tasico.va — GlennBot Automations)" if is_ig else "Facebook Page (GlennBot Automations)")
    )
    ai_prompt = (

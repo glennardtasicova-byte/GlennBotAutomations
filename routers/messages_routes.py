@@ -117,6 +117,36 @@ router = APIRouter()
 #    with "See More" (+10 per page) and Filter by Social Media Page
 # 3) Real-time webhook message capture + Cloudinary persistence
 MESSAGES_SYNC_LOCK = threading.Lock()
+DEFAULT_WHATSAPP_ACCOUNT_ID = "6af6210fb722435238788b8f"
+DEFAULT_WHATSAPP_ACCOUNT_NAME = "Glennard Tasico"
+DEFAULT_WHATSAPP_SENDER_PHONE = "+1 555 320 3003"
+def _resolve_preferred_whatsapp_account() -> Tuple[str, str, str]:
+ """
+ Resolve the preferred connected WhatsApp account for Reply-to-DM (+1 555 320 3003).
+ Automatically picks any connected WhatsApp account matching 5553203003 first,
+ then any non-legacy WhatsApp account, falling back to +1 555 320 3003 defaults.
+ """
+ try:
+  connected = list(refresh_connected_accounts_cache(force=False) or [])
+  wa_conns = [a for a in connected if str(a.get("platform") or "").strip().lower() == "whatsapp"]
+  for acc in wa_conns:
+   sig = re.sub(r"\D", "", f"{acc.get('account_name') or ''} {acc.get('username') or ''} {acc.get('phone') or ''}")
+   if "5553203003" in sig:
+    aid = str(acc.get("account_id") or DEFAULT_WHATSAPP_ACCOUNT_ID).strip() or DEFAULT_WHATSAPP_ACCOUNT_ID
+    aname = str(acc.get("account_name") or DEFAULT_WHATSAPP_ACCOUNT_NAME).strip() or DEFAULT_WHATSAPP_ACCOUNT_NAME
+    uname = str(acc.get("username") or DEFAULT_WHATSAPP_SENDER_PHONE).strip() or DEFAULT_WHATSAPP_SENDER_PHONE
+    return aid, aname, uname
+  for acc in wa_conns:
+   sig = re.sub(r"\D", "", f"{acc.get('account_name') or ''} {acc.get('username') or ''} {acc.get('phone') or ''}")
+   if "9175497760" in sig:
+    continue
+   aid = str(acc.get("account_id") or DEFAULT_WHATSAPP_ACCOUNT_ID).strip() or DEFAULT_WHATSAPP_ACCOUNT_ID
+   aname = str(acc.get("account_name") or DEFAULT_WHATSAPP_ACCOUNT_NAME).strip() or DEFAULT_WHATSAPP_ACCOUNT_NAME
+   uname = str(acc.get("username") or DEFAULT_WHATSAPP_SENDER_PHONE).strip() or DEFAULT_WHATSAPP_SENDER_PHONE
+   return aid, aname, uname
+ except Exception:
+  pass
+ return DEFAULT_WHATSAPP_ACCOUNT_ID, DEFAULT_WHATSAPP_ACCOUNT_NAME, DEFAULT_WHATSAPP_SENDER_PHONE
 def _parse_single_message_item(
 m_raw: Dict[str, Any],
 account_id: str,
@@ -192,7 +222,7 @@ participant_fallback_avatar: str = ""
  and plat_low != "whatsapp"
  and (not sender_id or sender_id == str(account_id))
  )
- if plat_low == "whatsapp" and sender_digits and "9175497760" in sender_digits and not explicit_inbound:
+ if plat_low == "whatsapp" and sender_digits and "5553203003" in sender_digits and not explicit_inbound:
   same_name_as_acc = True
  is_own = bool(
  m_raw.get("isOwn") is True
@@ -560,7 +590,7 @@ platform: str
    is_distinct_wa_contact = bool(
    (platform or "").strip().lower() == "whatsapp"
    and c_digits
-   and "9175497760" not in c_digits
+   and "5553203003" not in c_digits
    and c_id != str(account_id)
    )
    if (not is_distinct_wa_contact and c_name.lstrip("@").lower() == acc_clean) or (c_id and c_id == str(account_id)):
@@ -599,7 +629,7 @@ platform: str
     is_distinct_wa_pt = bool(
     (platform or "").strip().lower() == "whatsapp"
     and pt_digits
-    and "9175497760" not in pt_digits
+    and "5553203003" not in pt_digits
     and c_id != str(account_id)
     )
     is_owner = bool(
@@ -1172,7 +1202,7 @@ def deduplicate_and_merge_conversations_store(connected_items: Optional[List[Dic
   if c_plat in ("whatsapp", "sms"):
    for ph_cand in (c_obj.get("participant_phone"), p_id, c_obj.get("participant_handle"), c_obj.get("platform_conversation_id"), c_cid):
     ph_d = _extract_comparable_phone_digits(ph_cand)
-    if ph_d and "9175497760" not in ph_d:
+    if ph_d and "5553203003" not in ph_d:
      wa_phone_ident = ph_d[-10:] if len(ph_d) >= 10 else ph_d
      break
   person_ident = wa_phone_ident or p_name_norm or p_id
@@ -1577,7 +1607,7 @@ page_limits: str = ""
     "zernio_account_id": str(c_obj.get("zernio_account_id") or c_acc_id),
     "platform": c_plat or "sms",
     "account_name": str(c_obj.get("account_name") or ("Glennard Tasico" if c_plat == "whatsapp" else "SMS Gateway (SIM 2)")),
-    "username": str(c_obj.get("account_username") or c_obj.get("username") or ("+63 917 549 7760" if c_plat == "whatsapp" else "")),
+    "username": str(c_obj.get("account_username") or c_obj.get("username") or ("+1 555 320 3003" if c_plat == "whatsapp" else "")),
     "avatar_url": ""
     }
     connected_by_acc_id[c_acc_id] = synth_acc
@@ -1735,17 +1765,18 @@ force: bool = True
    "whatsapp" if clean_cid.startswith("wa_live_")
    else ("instagram" if clean_cid.startswith("ig_live_") else "facebook")
    )
+   wa_pref_id, wa_pref_name, wa_pref_uname = _resolve_preferred_whatsapp_account()
    default_acc_id = (
-   "6af6210fb722435238788b8f" if eff_plat == "whatsapp"
+   wa_pref_id if eff_plat == "whatsapp"
    else ("6ad9e9b2e5d470e468e58d87" if eff_plat == "instagram" else "6af0b109818eb5c88d1e87a6")
    )
    eff_acc_id = default_acc_id if (not clean_req_aid or clean_req_aid in ("6adda70399e7b30829e8859c", "6af0b109818eb5c88d1e87a6", "6ad9e9b2e5d470e468e58d87") and eff_plat == "whatsapp") else clean_req_aid
    eff_acc_name = (
-   "Glennard Tasico" if eff_plat == "whatsapp"
+   wa_pref_name if eff_plat == "whatsapp"
    else ("GlennBot Automations (@glennard.tasico.va)" if eff_plat == "instagram" else "GlennBot Automations")
    )
    eff_uname = (
-   "+63 917 549 7760" if eff_plat == "whatsapp"
+   wa_pref_uname if eff_plat == "whatsapp"
    else ("glennard.tasico.va" if eff_plat == "instagram" else "GlennBot Automations")
    )
    now_dt = datetime.now(pytz.timezone("Asia/Manila"))
@@ -2987,19 +3018,20 @@ def receive_portfolio_live_showcase_dm(payload: PortfolioLiveDmPayload):
   payload.platform
   or ("whatsapp" if clean_cid.startswith("wa_live_") else ("instagram" if clean_cid.startswith("ig_live_") else "facebook"))
   ).strip().lower()
+  wa_pref_id, wa_pref_name, wa_pref_uname = _resolve_preferred_whatsapp_account()
   default_acc_id = (
-  "6af6210fb722435238788b8f" if eff_plat == "whatsapp"
+  wa_pref_id if eff_plat == "whatsapp"
   else ("6ad9e9b2e5d470e468e58d87" if eff_plat == "instagram" else "6af0b109818eb5c88d1e87a6")
   )
   raw_req_acc_id = str(payload.account_id or "").strip()
-  if eff_plat == "whatsapp" and raw_req_acc_id in ("", "6af0b109818eb5c88d1e87a6", "6ad9e9b2e5d470e468e58d87", "6adda70399e7b30829e8859c"):
-   eff_acc_id = "6af6210fb722435238788b8f"
+  if eff_plat == "whatsapp" and raw_req_acc_id in ("", "6af0b109818eb5c88d1e87a6", "6ad9e9b2e5d470e468e58d87", "6adda70399e7b30829e8859c", "6af6210fb722435238788b8f"):
+   eff_acc_id = wa_pref_id
   elif eff_plat == "instagram" and raw_req_acc_id in ("", "6af0b109818eb5c88d1e87a6"):
    eff_acc_id = "6ad9e9b2e5d470e468e58d87"
   else:
    eff_acc_id = raw_req_acc_id or default_acc_id
   default_acc_name = (
-  "Glennard Tasico" if eff_plat == "whatsapp"
+  wa_pref_name if eff_plat == "whatsapp"
   else ("GlennBot Automations (@glennard.tasico.va)" if eff_plat == "instagram" else "GlennBot Automations")
   )
   eff_acc_name = str(payload.account_name or default_acc_name).strip() or default_acc_name
@@ -3110,7 +3142,7 @@ def receive_portfolio_live_showcase_dm(payload: PortfolioLiveDmPayload):
        sp_lbl = eff_acc_name if m_h.get("is_own") else str(m_h.get("sender_name") or eff_part_name)
        transcript_lines.append(f"{sp_lbl}: {str(m_h.get('message')).strip()}")
      acc_uname = (
-     "+63 917 549 7760" if eff_plat == "whatsapp"
+     wa_pref_uname if eff_plat == "whatsapp"
      else ("glennard.tasico.va" if eff_plat == "instagram" else "")
      )
      _execute_active_dashboard_automations_for_event(

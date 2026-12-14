@@ -337,7 +337,7 @@ max_wait_seconds: float = 180.0
  raw_pid = str(wb.get("post_id") or wb.get("zernio_post_id") or wb.get("external_post_id") or ("dm_inbox" if wb.get("conversation_id") else "")).strip()
  raw_rid = str(wb.get("record_id") or ("sheet2_dm" if wb.get("conversation_id") else "")).strip()
  raw_plat = str(wb.get("platform") or msg_obj_nested.get("platform") or "facebook").strip().lower()
- raw_acc = str(wb.get("account_name") or wb.get("username") or ("Glennard Tasico (+63 917 549 7760)" if raw_plat == "whatsapp" else "GlennBot Automations")).strip()
+ raw_acc = str(wb.get("account_name") or wb.get("username") or ("Glennard Tasico (+1 555 320 3003)" if raw_plat == "whatsapp" else "GlennBot Automations")).strip()
  raw_auth = str(wb.get("author_name") or wb.get("participant_name") or msg_obj_nested.get("sender_name") or wb.get("sender_name") or "Commenter").strip()
  raw_msg = str(
  wb.get("text")

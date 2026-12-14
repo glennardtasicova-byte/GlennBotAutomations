@@ -376,15 +376,25 @@ def _receive_webhook_event_sync(request: Request, body: Dict[str, Any], raw_byte
     if len(plat_conns) == 1:
      matched_acc = plat_conns[0]
     elif plat_conns:
-     # Prefer GlennBot Automations / @glennard.tasico.va / Glennard Tasico (+63 917 549 7760) if multiple accounts exist on the platform
-     for p_acc in plat_conns:
-      p_aid = str(p_acc.get("account_id") or "").strip()
-      p_aname = str(p_acc.get("account_name") or "").strip().lower()
-      if p_aid in ("6af0b109818eb5c88d1e87a6", "6ad9e9b2e5d470e468e58d87", "6af6210fb722435238788b8f") or any(
-      k in p_aname for k in ("glennbot", "glennard.tasico", "glennard tasico", "9175497760")
-      ):
-       matched_acc = p_acc
-       break
+     # Prefer WhatsApp +1 555 320 3003, GlennBot Automations, or @glennard.tasico.va if multiple accounts exist on the platform
+     if incoming_plat == "whatsapp":
+      for p_acc in plat_conns:
+       p_wa_sig = re.sub(r"\D", "", f"{p_acc.get('account_name') or ''} {p_acc.get('username') or ''}")
+       if "5553203003" in p_wa_sig:
+        matched_acc = p_acc
+        break
+     if not matched_acc:
+      for p_acc in plat_conns:
+       p_aid = str(p_acc.get("account_id") or "").strip()
+       p_aname = str(p_acc.get("account_name") or "").strip().lower()
+       p_uname_d = re.sub(r"\D", "", f"{p_acc.get('account_name') or ''} {p_acc.get('username') or ''}")
+       if incoming_plat == "whatsapp" and "9175497760" in p_uname_d and "5553203003" not in p_uname_d:
+        continue
+       if p_aid in ("6af0b109818eb5c88d1e87a6", "6ad9e9b2e5d470e468e58d87", "6af6210fb722435238788b8f") or any(
+       k in p_aname for k in ("glennbot", "glennard.tasico", "glennard tasico", "5553203003")
+       ):
+        matched_acc = p_acc
+        break
      if not matched_acc:
       matched_acc = plat_conns[0]
    if not matched_acc and (incoming_plat in ("facebook", "instagram", "whatsapp") or incoming_acc_id):
@@ -574,7 +584,7 @@ def _receive_webhook_event_sync(request: Request, body: Dict[str, Any], raw_byte
      "platform": plat,
      "account_id": db_acc_id,
      "account_name": acc_name,
-     "username": matched_acc.get("username") or ("+63 917 549 7760" if plat == "whatsapp" else ""),
+     "username": matched_acc.get("username") or ("+1 555 320 3003" if plat == "whatsapp" else ""),
      "conversation_id": conv_id,
      "participant_id": part_id,
      "participant_name": part_name,
@@ -585,7 +595,7 @@ def _receive_webhook_event_sync(request: Request, body: Dict[str, Any], raw_byte
      "platform": plat,
      "account_id": db_acc_id,
      "account_name": acc_name,
-     "username": matched_acc.get("username") or ("+63 917 549 7760" if plat == "whatsapp" else ""),
+     "username": matched_acc.get("username") or ("+1 555 320 3003" if plat == "whatsapp" else ""),
      "conversation_id": conv_id,
      "participant_id": part_id,
      "participant_name": part_name,
