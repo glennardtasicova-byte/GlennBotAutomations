@@ -2827,20 +2827,25 @@ async def api_ask_ai_generate_n8n_workflow(request: Request):
 }}
 """
  request_parts = list(inline_parts) + [{"text": f"{system_instruction}\n\n{full_prompt}"}]
+ from services.ai_service import build_gemini_generate_content_request, is_vertex_express_api_key
+ is_vertex_key = is_vertex_express_api_key(api_key)
  last_err = ""
  for current_model in candidate_models:
-  gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{current_model}:generateContent?key={api_key}"
-  payload = {
-  "contents": [{"parts": request_parts}],
-  "generationConfig": {
-  "temperature": 0.2,
-  "maxOutputTokens": 8192,
-  "responseMimeType": "application/json"
-  }
-  }
+  if is_vertex_key and current_model == "gemini-flash-latest":
+   continue
+  gemini_url, gemini_headers, payload = build_gemini_generate_content_request(
+   model_name=current_model,
+   api_key=api_key,
+   parts=request_parts,
+   generation_config={
+   "temperature": 0.2,
+   "maxOutputTokens": 8192,
+   "responseMimeType": "application/json"
+   },
+  )
   for attempt in range(1, 3):
    try:
-    resp = await run_in_threadpool(lambda: requests.post(gemini_url, json=payload, timeout=65))
+    resp = await run_in_threadpool(lambda: requests.post(gemini_url, headers=gemini_headers, json=payload, timeout=65))
     if resp.status_code == 200:
      res_data = resp.json()
      candidates = res_data.get("candidates", [])

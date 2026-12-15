@@ -3,7 +3,7 @@ import re
 import json
 import time
 import xml.etree.ElementTree as ET
-from typing import List, Optional, Any
+from typing import Any, Dict, List, Optional, Tuple
 import requests
 from pydantic import BaseModel
 from fastapi.responses import JSONResponse
@@ -144,6 +144,45 @@ def _sanitize_outbound_social_or_email_text(raw_val: Any) -> str:
     if str(unquoted).strip():
      return str(unquoted).strip()
  return s
+def is_vertex_express_api_key(api_key: str) -> bool:
+ """Returns True for Vertex AI Express Mode API keys (prefix 'AQ.') or explicit GEMINI_API_MODE=vertex."""
+ mode_env = (os.getenv("GEMINI_API_MODE") or "").strip().lower()
+ if mode_env in ("vertex", "vertex_ai", "vertexai", "express"):
+  return True
+ if mode_env in ("aistudio", "ai_studio", "developer"):
+  return False
+ return str(api_key or "").strip().startswith("AQ.")
+
+
+def build_gemini_generate_content_request(
+ model_name: str,
+ api_key: str,
+ parts: List[Dict[str, Any]],
+ generation_config: Dict[str, Any],
+) -> Tuple[str, Dict[str, str], Dict[str, Any]]:
+ """
+ Builds the (url, headers, payload) tuple for Gemini generateContent, automatically routing
+ Vertex AI Express Mode keys ('AQ.') to aiplatform.googleapis.com and standard Google AI Studio
+ keys ('AIza...') to generativelanguage.googleapis.com.
+ """
+ clean_key = str(api_key or "").strip()
+ clean_model = str(model_name or "gemini-2.5-flash").strip()
+ payload = {
+  "contents": [{"role": "user", "parts": parts}],
+  "generationConfig": generation_config,
+ }
+ if is_vertex_express_api_key(clean_key):
+  url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{clean_model}:generateContent"
+  headers = {
+   "Content-Type": "application/json",
+   "x-goog-api-key": clean_key,
+  }
+  return url, headers, payload
+ url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent?key={clean_key}"
+ headers = {"Content-Type": "application/json"}
+ return url, headers, payload
+
+
 def _execute_glennbot_ask_ai_core(
 user_topic: str,
 tone_str: str = "engaging",
@@ -331,19 +370,24 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
 """
  last_err = ""
  if api_key:
+  is_vertex_key = is_vertex_express_api_key(api_key)
+  gen_cfg = {
+  "temperature": 0.45 if is_script_guided_reply else (0.55 if is_reply_mode else 0.65),
+  "maxOutputTokens": 2048 if is_script_guided_reply else 4096,
+  "responseMimeType": "application/json"
+  }
   for current_model in candidate_models:
-   gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{current_model}:generateContent?key={api_key}"
-   payload = {
-   "contents": [{"parts": [{"text": f"{system_instruction}\n\n{prompt}"}]}],
-   "generationConfig": {
-   "temperature": 0.45 if is_script_guided_reply else (0.55 if is_reply_mode else 0.65),
-   "maxOutputTokens": 2048 if is_script_guided_reply else 4096,
-   "responseMimeType": "application/json"
-   }
-   }
+   if is_vertex_key and current_model == "gemini-flash-latest":
+    continue
+   gemini_url, gemini_headers, payload = build_gemini_generate_content_request(
+    model_name=current_model,
+    api_key=api_key,
+    parts=[{"text": f"{system_instruction}\n\n{prompt}"}],
+    generation_config=gen_cfg,
+   )
    for attempt in range(1, 3):
     try:
-     resp = requests.post(gemini_url, json=payload, timeout=16)
+     resp = requests.post(gemini_url, headers=gemini_headers, json=payload, timeout=16)
      if resp.status_code == 200:
       res_data = resp.json()
       candidates = res_data.get("candidates", [])
@@ -404,6 +448,7 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
       return {
       "status": "success",
       "model": current_model,
+      "provider": "vertex_ai_express" if is_vertex_key else "google_ai_studio",
       "reply": reply_text,
       "response": reply_text,
       "text": reply_text,

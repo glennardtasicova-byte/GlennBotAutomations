@@ -16,7 +16,7 @@ from core.config import HTTP_SESSION, MANILA_TZ
 
 RAG_EMBEDDING_DIM = db_mod.RAG_EMBEDDING_DIM
 DEFAULT_EMBEDDING_MODEL = (os.getenv("GEMINI_EMBEDDING_MODEL") or "gemini-embedding-001").strip() or "gemini-embedding-001"
-_FALLBACK_EMBEDDING_MODELS = ("gemini-embedding-001", "text-embedding-004")
+_FALLBACK_EMBEDDING_MODELS = ("gemini-embedding-001", "text-embedding-005", "text-embedding-004")
 
 _QUERY_EMBED_CACHE_LOCK = threading.Lock()
 _QUERY_EMBED_CACHE: Dict[str, Tuple[float, List[float]]] = {}
@@ -181,24 +181,54 @@ def embed_text_via_gemini(
         if m and m not in models_to_try:
             models_to_try.append(m)
 
+    from services.ai_service import is_vertex_express_api_key
+    is_vertex_key = is_vertex_express_api_key(api_key)
+
     for model_name in models_to_try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:embedContent"
-        body = {
-            "model": f"models/{model_name}",
-            "content": {"parts": [{"text": clean_text[:6000]}]},
-            "taskType": task_type,
-            "outputDimensionality": RAG_EMBEDDING_DIM,
-        }
         try:
-            resp = HTTP_SESSION.post(
-                url,
-                params={"key": api_key},
-                json=body,
-                timeout=timeout,
-            )
+            if is_vertex_key:
+                url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model_name}:predict"
+                headers = {
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": api_key,
+                }
+                body = {
+                    "instances": [
+                        {
+                            "content": clean_text[:6000],
+                            "task_type": task_type,
+                        }
+                    ],
+                    "parameters": {
+                        "outputDimensionality": RAG_EMBEDDING_DIM,
+                    },
+                }
+                resp = HTTP_SESSION.post(
+                    url,
+                    headers=headers,
+                    json=body,
+                    timeout=timeout,
+                )
+            else:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:embedContent"
+                body = {
+                    "model": f"models/{model_name}",
+                    "content": {"parts": [{"text": clean_text[:6000]}]},
+                    "taskType": task_type,
+                    "outputDimensionality": RAG_EMBEDDING_DIM,
+                }
+                resp = HTTP_SESSION.post(
+                    url,
+                    params={"key": api_key},
+                    json=body,
+                    timeout=timeout,
+                )
             if resp.status_code == 200:
                 data = resp.json() or {}
                 values = ((data.get("embedding") or {}).get("values")) or []
+                if not values and isinstance(data.get("predictions"), list) and data["predictions"]:
+                    pred0 = data["predictions"][0] or {}
+                    values = ((pred0.get("embeddings") or {}).get("values")) or []
                 if isinstance(values, list) and len(values) >= 16:
                     norm_vec = l2_normalize_vector(values, target_dim=RAG_EMBEDDING_DIM)
                     if cache_key:
