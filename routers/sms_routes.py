@@ -192,38 +192,42 @@ def _load_textbee_config_from_cloudinary() -> Dict[str, Any]:
  env_sim_id = (os.getenv("TEXTBEE_SIM_SUBSCRIPTION_ID") or "").strip()
  env_wh_sec = (os.getenv("TEXTBEE_WEBHOOK_SECRET") or os.getenv("TEXTBEE_SIGNING_SECRET") or "").strip()
  try:
-  res = cloudinary.api.resource(CLOUDINARY_TEXTBEE_CONFIG_PUBLIC_ID, resource_type="raw")
-  sec_url = res.get("secure_url") or res.get("url")
-  if sec_url:
-   resp = HTTP_SESSION.get(sec_url, timeout=10)
-   if resp.status_code == 200:
-    data = resp.json()
-    if isinstance(data, dict):
-     cloud_key = str(data.get("api_key") or "").strip()
-     cloud_dev = str(data.get("device_id") or "").strip()
-     cloud_sim = str(data.get("sim_subscription_id") or "").strip()
-     cloud_sec = str(data.get("webhook_secret") or "").strip()
-     # Auto-heal if the 24-hex Device ID was previously stored inside cloud_key
-     if re.fullmatch(r"[0-9a-fA-F]{24}", cloud_key):
-      if not cloud_dev:
-       cloud_dev = cloud_key
-      cloud_key = ""
-     if env_api_key and not re.fullmatch(r"[0-9a-fA-F]{24}", env_api_key):
-      TEXTBEE_API_KEY = env_api_key
-     elif cloud_key:
-      TEXTBEE_API_KEY = cloud_key
-     if env_dev_id:
-      TEXTBEE_DEVICE_ID = env_dev_id
-     elif cloud_dev:
-      TEXTBEE_DEVICE_ID = cloud_dev
-     if env_sim_id:
-      TEXTBEE_SIM_SUBSCRIPTION_ID = env_sim_id
-     elif cloud_sim:
-      TEXTBEE_SIM_SUBSCRIPTION_ID = cloud_sim
-     if env_wh_sec:
-      TEXTBEE_WEBHOOK_SECRET = env_wh_sec
-     elif cloud_sec:
-      TEXTBEE_WEBHOOK_SECRET = cloud_sec
+  data = db_load_kv_state("textbee_sms_config_v1")
+  if not isinstance(data, dict) and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+   res = cloudinary.api.resource(CLOUDINARY_TEXTBEE_CONFIG_PUBLIC_ID, resource_type="raw")
+   sec_url = res.get("secure_url") or res.get("url")
+   if sec_url:
+    resp = HTTP_SESSION.get(sec_url, timeout=10)
+    if resp.status_code == 200:
+     data = resp.json()
+     if isinstance(data, dict):
+      db_save_kv_state("textbee_sms_config_v1", data)
+  if isinstance(data, dict):
+   cloud_key = str(data.get("api_key") or "").strip()
+   cloud_dev = str(data.get("device_id") or "").strip()
+   cloud_sim = str(data.get("sim_subscription_id") or "").strip()
+   cloud_sec = str(data.get("webhook_secret") or "").strip()
+   # Auto-heal if the 24-hex Device ID was previously stored inside cloud_key
+   if re.fullmatch(r"[0-9a-fA-F]{24}", cloud_key):
+    if not cloud_dev:
+     cloud_dev = cloud_key
+    cloud_key = ""
+   if env_api_key and not re.fullmatch(r"[0-9a-fA-F]{24}", env_api_key):
+    TEXTBEE_API_KEY = env_api_key
+   elif cloud_key:
+    TEXTBEE_API_KEY = cloud_key
+   if env_dev_id:
+    TEXTBEE_DEVICE_ID = env_dev_id
+   elif cloud_dev:
+    TEXTBEE_DEVICE_ID = cloud_dev
+   if env_sim_id:
+    TEXTBEE_SIM_SUBSCRIPTION_ID = env_sim_id
+   elif cloud_sim:
+    TEXTBEE_SIM_SUBSCRIPTION_ID = cloud_sim
+   if env_wh_sec:
+    TEXTBEE_WEBHOOK_SECRET = env_wh_sec
+   elif cloud_sec:
+    TEXTBEE_WEBHOOK_SECRET = cloud_sec
  except Exception:
   pass
  # Final safety auto-heal if TEXTBEE_API_KEY was a 24-hex device ID
@@ -237,17 +241,19 @@ def _load_textbee_config_from_cloudinary() -> Dict[str, Any]:
  TEXTBEE_RUNTIME_CONFIG["webhook_secret"] = TEXTBEE_WEBHOOK_SECRET or ""
  return TEXTBEE_RUNTIME_CONFIG
 def _save_textbee_config_to_cloudinary(cfg: Dict[str, Any]):
- try:
-  raw_bytes = json.dumps(cfg, indent=2).encode("utf-8")
-  cloudinary.uploader.upload(
-  io.BytesIO(raw_bytes),
-  resource_type="raw",
-  public_id=CLOUDINARY_TEXTBEE_CONFIG_PUBLIC_ID,
-  overwrite=True,
-  invalidate=True
-  )
- except Exception as e:
-  print(f"[⚠️ TEXTBEE CLOUDINARY CONFIG SAVE WARNING]: {e}")
+ db_save_kv_state("textbee_sms_config_v1", cfg if isinstance(cfg, dict) else {})
+ if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  try:
+   raw_bytes = json.dumps(cfg, indent=2).encode("utf-8")
+   cloudinary.uploader.upload(
+   io.BytesIO(raw_bytes),
+   resource_type="raw",
+   public_id=CLOUDINARY_TEXTBEE_CONFIG_PUBLIC_ID,
+   overwrite=True,
+   invalidate=True
+   )
+  except Exception as e:
+   print(f"[⚠️ TEXTBEE CLOUDINARY CONFIG SAVE WARNING]: {e}")
 def _discover_textbee_devices(api_key: str = "") -> List[Dict[str, Any]]:
  """
     Queries TextBee.dev API (`GET /api/v1/gateway/devices`) using `x-api-key`

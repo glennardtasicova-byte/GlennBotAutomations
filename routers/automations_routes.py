@@ -58,6 +58,7 @@ _detect_local_ngrok_tunnel_url,
 _extract_origin_from_request,
 _RUNTIME_URL_STATE,
 )
+from core.database import db_load_kv_state, db_save_kv_state
 from routers.spreadsheet_routes import (
 _read_spreadsheet_cells_sync,
 _append_spreadsheet_row_sync,
@@ -209,8 +210,16 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
    return AUTOMATIONS_CANVAS_STATE
   wf_list: List[Dict[str, Any]] = []
   exec_hist: List[Dict[str, Any]] = []
+  loaded_db = False
   loaded_cloud = False
-  if not disk_changed_by_other_worker and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  if not disk_changed_by_other_worker:
+   db_data = db_load_kv_state("automations_canvas_workflows_v1")
+   if isinstance(db_data, dict) and isinstance(db_data.get("workflows"), list):
+    wf_list = db_data["workflows"]
+    loaded_db = True
+    if isinstance(db_data.get("execution_history"), list):
+     exec_hist = db_data["execution_history"][:40]
+  if not disk_changed_by_other_worker and not loaded_db and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
    try:
     res = cloudinary.api.resource(CLOUDINARY_AUTOMATIONS_CANVAS_PUBLIC_ID, resource_type="raw")
     sec_url = (res or {}).get("secure_url")
@@ -222,11 +231,12 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
       if isinstance(c_data.get("workflows"), list):
        wf_list = c_data["workflows"]
        loaded_cloud = True
+       db_save_kv_state("automations_canvas_workflows_v1", c_data)
       if isinstance(c_data.get("execution_history"), list):
        exec_hist = c_data["execution_history"][:40]
    except Exception:
     pass
-  if not loaded_cloud and os.path.exists(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH):
+  if not loaded_db and not loaded_cloud and os.path.exists(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH):
    try:
     with open(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH, "r", encoding="utf-8") as f:
      l_data = json.load(f) or {}
@@ -234,6 +244,8 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
       wf_list = l_data["workflows"]
      if isinstance(l_data.get("execution_history"), list):
       exec_hist = l_data["execution_history"][:40]
+     if not disk_changed_by_other_worker and wf_list:
+      db_save_kv_state("automations_canvas_workflows_v1", l_data)
    except Exception:
     pass
   # Deduplicate any duplicate Post or DM workflows (e.g. if user uploaded one in the Dashboard and another was seeded)
@@ -283,14 +295,16 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
   AUTOMATIONS_CANVAS_STATE["loaded"] = True
   if seeded_or_healed:
    try:
-    raw_seed_bytes = json.dumps({
+    healed_payload = {
     "version": 1,
     "updated_at": datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p"),
     "workflows": wf_list,
     "execution_history": exec_hist[:40]
-    }, indent=2, ensure_ascii=False)
+    }
+    raw_seed_bytes = json.dumps(healed_payload, indent=2, ensure_ascii=False)
     with open(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH, "w", encoding="utf-8") as cf:
      cf.write(raw_seed_bytes)
+    db_save_kv_state("automations_canvas_workflows_v1", healed_payload)
    except Exception:
     pass
   try:
@@ -331,6 +345,8 @@ def _save_automations_canvas_state(sync_cloud: bool = True) -> bool:
    pass
  if not sync_cloud:
   return True
+ saved_db = db_save_kv_state("automations_canvas_workflows_v1", payload)
+ saved_cloud = False
  if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
   try:
    cloudinary.uploader.upload(
@@ -340,10 +356,10 @@ def _save_automations_canvas_state(sync_cloud: bool = True) -> bool:
    overwrite=True,
    invalidate=True
    )
-   return True
+   saved_cloud = True
   except Exception as e:
    print(f"[AutomationsCanvas] Cloudinary save warning: {e}")
- return False
+ return bool(saved_db or saved_cloud)
 def _schedule_debounced_automations_canvas_save(delay_seconds: float = 0.6) -> None:
  """
     Saves local Automations Canvas cache immediately (<0.5ms) and coalesces Cloudinary uploads
@@ -1697,6 +1713,21 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
      if kw_tokens:
       sc += round((t_hits / len(kw_tokens)) * 18)
     scored_list.append({**ent, "score": sc})
+   # Hybrid RAG boost: blend pgvector semantic cosine similarity into Script.xlsx scoring
+   try:
+    from services.rag_vector_service import search_rag_chunks as _rag_search
+    _sem_hits = _rag_search(query_text, source_name="Script.xlsx", top_k=5, min_similarity=0.58)
+    if _sem_hits:
+     _sem_by_row = {int(h["rowNumber"]): float(h.get("similarity") or 0.0) for h in _sem_hits if h.get("rowNumber")}
+     for _item in scored_list:
+      _rn = int(_item.get("rowNumber") or 0)
+      _sim = _sem_by_row.get(_rn, 0.0)
+      if _sim >= 0.58:
+       _boost = max(6, round((_sim - 0.50) * 70))
+       _item["score"] = int(_item.get("score") or 0) + _boost
+       _item["semantic_similarity"] = round(_sim, 4)
+   except Exception:
+    pass
    scored_list.sort(key=lambda x: x["score"], reverse=True)
    compact_entries: List[Dict[str, Any]] = []
    seen_rnums: Set[int] = set()
@@ -4479,13 +4510,18 @@ def _load_paypal_backend_config(force_cloud: bool = False) -> Dict[str, Any]:
   if PAYPAL_RUNTIME_STATE.get("loaded") and not force_cloud and PAYPAL_RUNTIME_STATE.get("client_id"):
    return PAYPAL_RUNTIME_STATE
   loaded_data: Dict[str, Any] = {}
-  if os.path.exists(LOCAL_PAYPAL_CONFIG_CACHE_PATH) and not force_cloud:
+  loaded_db = False
+  db_d = db_load_kv_state("paypal_config_v1")
+  if isinstance(db_d, dict) and (db_d.get("client_id") or db_d.get("transactions") or db_d.get("mode")):
+   loaded_data = db_d
+   loaded_db = True
+  if not loaded_db and os.path.exists(LOCAL_PAYPAL_CONFIG_CACHE_PATH) and not force_cloud:
    try:
     with open(LOCAL_PAYPAL_CONFIG_CACHE_PATH, "r", encoding="utf-8") as f:
      loaded_data = json.load(f) or {}
    except Exception:
     loaded_data = {}
-  if (not loaded_data.get("client_id") or force_cloud) and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  if (not loaded_db and (not loaded_data.get("client_id") or force_cloud)) and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
    try:
     res = cloudinary.api.resource(CLOUDINARY_PAYPAL_CONFIG_PUBLIC_ID, resource_type="raw")
     sec_url = (res or {}).get("secure_url")
@@ -4496,6 +4532,8 @@ def _load_paypal_backend_config(force_cloud: bool = False) -> Dict[str, Any]:
       loaded_data = r.json() or {}
    except Exception:
     pass
+  if not loaded_db and isinstance(loaded_data, dict) and (loaded_data.get("client_id") or loaded_data.get("transactions")):
+   db_save_kv_state("paypal_config_v1", loaded_data)
   if loaded_data.get("client_id") and not PAYPAL_RUNTIME_STATE.get("client_id"):
    PAYPAL_RUNTIME_STATE["client_id"] = str(loaded_data.get("client_id") or "").strip()
   if loaded_data.get("client_secret") and not PAYPAL_RUNTIME_STATE.get("client_secret"):
@@ -4522,6 +4560,8 @@ def _save_paypal_backend_config(sync_cloud: bool = True) -> None:
     f.write(raw_bytes.decode("utf-8"))
   except Exception:
    pass
+ if sync_cloud:
+  db_save_kv_state("paypal_config_v1", payload)
  if sync_cloud and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
   try:
    cloudinary.uploader.upload(

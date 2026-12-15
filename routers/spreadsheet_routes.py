@@ -2242,17 +2242,24 @@ def _load_spreadsheets_store(force_cloud: bool = False) -> Dict[str, Any]:
     _ensure_script_xlsx_all_english(w)
    return SPREADSHEETS_STORE
   workbooks: List[Dict[str, Any]] = []
+  loaded_db = False
   loaded_local = False
-  if os.path.exists(LOCAL_SPREADSHEETS_CACHE_PATH):
+  db_data = db_load_kv_state("spreadsheets_store_v1")
+  if isinstance(db_data, dict) and isinstance(db_data.get("workbooks"), list):
+   workbooks = db_data["workbooks"]
+   loaded_db = True
+  if not loaded_db and os.path.exists(LOCAL_SPREADSHEETS_CACHE_PATH):
    try:
     with open(LOCAL_SPREADSHEETS_CACHE_PATH, "r", encoding="utf-8") as f:
      data = json.load(f) or {}
      if isinstance(data.get("workbooks"), list):
       workbooks = data["workbooks"]
       loaded_local = True
+      if workbooks:
+       db_save_kv_state("spreadsheets_store_v1", data)
    except Exception:
     pass
-  if not loaded_local and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  if not loaded_db and not loaded_local and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
    try:
     res = cloudinary.api.resource(
     CLOUDINARY_SPREADSHEETS_STORE_PUBLIC_ID,
@@ -2266,6 +2273,7 @@ def _load_spreadsheets_store(force_cloud: bool = False) -> Dict[str, Any]:
       data = r.json() or {}
       if isinstance(data.get("workbooks"), list):
        workbooks = data["workbooks"]
+       db_save_kv_state("spreadsheets_store_v1", data)
    except Exception:
     pass
   # Filter out any unsaved placeholder workbook and normalize all numeric cells
@@ -2297,6 +2305,16 @@ def _save_spreadsheets_store() -> bool:
     f.write(raw_bytes.decode("utf-8"))
   except Exception:
    pass
+ db_save_kv_state("spreadsheets_store_v1", payload)
+ try:
+  from services.rag_vector_service import schedule_sync_script_workbook_to_rag
+  for _wb_rag in clean_wbs:
+   _wb_nm = str(_wb_rag.get("name") or _wb_rag.get("title") or "").strip().lower()
+   if _wb_nm == "script.xlsx" or _wb_nm.startswith("script."):
+    schedule_sync_script_workbook_to_rag(_wb_rag)
+    break
+ except Exception:
+  pass
  if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
   def _bg_upload_cloud():
    try:

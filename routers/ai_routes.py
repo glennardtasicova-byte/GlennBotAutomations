@@ -42,3 +42,117 @@ async def api_ask_ai(request: Request):
  use_search=use_search
  )
  )
+
+
+def _require_rag_admin_or_api_key(request: Request):
+ """Allows either Master Admin dashboard session or a valid Internal API Key."""
+ from fastapi.responses import JSONResponse
+ from routers.internal_api_routes import _verify_internal_api_key
+ from routers.settings_rbac_routes import _get_authenticated_dashboard_session
+
+ if _verify_internal_api_key(request):
+  return None
+ sess = _get_authenticated_dashboard_session(request)
+ if not sess:
+  return JSONResponse(
+   status_code=401,
+   content={"status": "error", "message": "Authentication required. Sign in as Administrator or supply a valid X-API-Key."},
+  )
+ if not sess.get("is_admin"):
+  return JSONResponse(
+   status_code=403,
+   content={"status": "error", "message": "Administrator access or Internal API Key required for pgvector RAG management."},
+  )
+ return None
+
+
+@router.get("/api/rag/status")
+@router.get("/api/v1/rag/status")
+async def api_rag_status(request: Request):
+ deny = _require_rag_admin_or_api_key(request)
+ if deny is not None:
+  return deny
+ from services.rag_vector_service import get_rag_vector_status
+ return await run_in_threadpool(get_rag_vector_status)
+
+
+@router.post("/api/rag/sync")
+@router.post("/api/v1/rag/sync")
+async def api_rag_sync(request: Request):
+ deny = _require_rag_admin_or_api_key(request)
+ if deny is not None:
+  return deny
+ try:
+  body = await request.json()
+ except Exception:
+  body = {}
+ if not isinstance(body, dict):
+  body = {}
+ force_reindex = bool(body.get("force_reindex", False))
+ sync_gdrive = bool(body.get("sync_gdrive", True))
+
+ def _run_sync_script():
+  from routers.spreadsheet_routes import _load_spreadsheets_store, _sync_spreadsheets_with_gdrive_and_vault
+  from services.rag_vector_service import sync_script_workbook_to_rag
+  if sync_gdrive:
+   try:
+    wbs, _ = _sync_spreadsheets_with_gdrive_and_vault(force_gdrive_check=True, target_id="Script.xlsx")
+   except Exception:
+    wbs = (_load_spreadsheets_store() or {}).get("workbooks") or []
+  else:
+   wbs = (_load_spreadsheets_store() or {}).get("workbooks") or []
+  target_wb = None
+  for wb in (wbs or []):
+   nm = str((wb or {}).get("name") or (wb or {}).get("title") or "").strip().lower()
+   if nm == "script.xlsx" or nm.startswith("script."):
+    target_wb = wb
+    break
+  if not target_wb:
+   return {"status": "error", "message": "Script.xlsx workbook not found in Spreadsheets store."}
+  return sync_script_workbook_to_rag(target_wb, force_reindex=force_reindex)
+
+ return await run_in_threadpool(_run_sync_script)
+
+
+@router.post("/api/v1/rag/search")
+@router.post("/api/rag/search")
+async def api_rag_search(request: Request):
+ deny = _require_rag_admin_or_api_key(request)
+ if deny is not None:
+  return deny
+ try:
+  body = await request.json()
+ except Exception:
+  body = {}
+ if not isinstance(body, dict):
+  body = {}
+ query_text = str(body.get("query") or body.get("q") or body.get("text") or "").strip()
+ source_name = str(body.get("source_name") or "Script.xlsx").strip()
+ try:
+  top_k = max(1, min(int(body.get("top_k", 5)), 25))
+ except Exception:
+  top_k = 5
+ try:
+  min_sim = max(0.0, min(float(body.get("min_similarity", 0.55)), 1.0))
+ except Exception:
+  min_sim = 0.55
+ from services.rag_vector_service import search_rag_chunks, get_rag_vector_status
+ hits = await run_in_threadpool(
+  lambda: search_rag_chunks(
+   query_text=query_text,
+   source_name=source_name,
+   top_k=top_k,
+   min_similarity=min_sim,
+  )
+ )
+ st = await run_in_threadpool(get_rag_vector_status)
+ return {
+  "status": "success",
+  "query": query_text,
+  "source_name": source_name,
+  "pgvector_enabled": st.get("pgvector_enabled"),
+  "search_engine": st.get("search_engine"),
+  "count": len(hits),
+  "matches": hits,
+ }
+

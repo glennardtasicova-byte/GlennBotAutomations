@@ -149,9 +149,15 @@ def _load_files_vault_store(force_cloud: bool = False) -> Dict[str, Any]:
   if FILES_VAULT_STORE.get("loaded") and not force_cloud:
    return FILES_VAULT_STORE
   loaded_files: List[Dict[str, Any]] = []
+  loaded_from_db = False
   loaded_from_cloud = False
-  # 1. Try loading from Cloudinary JSON store
-  if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  # 1. Try loading from PostgreSQL (`glennbot_kv_state`) first
+  db_data = db_load_kv_state("files_vault_v1")
+  if isinstance(db_data, dict) and isinstance(db_data.get("files"), list):
+   loaded_files = db_data["files"]
+   loaded_from_db = True
+  # 2. Fallback / auto-backfill from Cloudinary JSON store
+  if not loaded_from_db and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
    try:
     res = cloudinary.api.resource(
     CLOUDINARY_FILES_VAULT_PUBLIC_ID,
@@ -166,15 +172,18 @@ def _load_files_vault_store(force_cloud: bool = False) -> Dict[str, Any]:
       if isinstance(data.get("files"), list):
        loaded_files = data["files"]
        loaded_from_cloud = True
+       db_save_kv_state("files_vault_v1", data)
    except Exception:
     pass
-  # 2. Fallback to local disk cache if Cloudinary resource not created yet
-  if not loaded_from_cloud and os.path.exists(LOCAL_FILES_VAULT_CACHE_PATH):
+  # 3. Fallback to local disk cache if neither DB nor Cloudinary has the index yet
+  if not loaded_from_db and not loaded_from_cloud and os.path.exists(LOCAL_FILES_VAULT_CACHE_PATH):
    try:
     with open(LOCAL_FILES_VAULT_CACHE_PATH, "r", encoding="utf-8") as f:
      data = json.load(f) or {}
      if isinstance(data.get("files"), list):
       loaded_files = data["files"]
+      if loaded_files:
+       db_save_kv_state("files_vault_v1", data)
    except Exception:
     pass
   FILES_VAULT_STORE["files"] = loaded_files
@@ -194,6 +203,7 @@ def _save_files_vault_store() -> bool:
     f.write(raw_bytes.decode("utf-8"))
   except Exception:
    pass
+ db_save_kv_state("files_vault_v1", payload)
  if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
   def _bg_upload_vault_cloud():
    try:

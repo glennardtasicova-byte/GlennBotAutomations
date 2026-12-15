@@ -24,7 +24,7 @@ ZERNIO_CLOUDINARY_PUBLIC_ID,
 CLOUDINARY_COMMENTS_PUBLIC_ID,
 CLOUDINARY_MESSAGES_PUBLIC_ID,
 )
-from core.database import extract_all_known_ids_for_row
+from core.database import extract_all_known_ids_for_row, db_load_kv_state, db_save_kv_state
 from services.gdrive_service import (
 extract_gdrive_file_id_from_url,
 delete_media_from_gdrive,
@@ -84,8 +84,13 @@ def load_registered_user_ext_keys_store(force_cloud: bool = False) -> Dict[str, 
   if USER_EXT_KEYS_STORE.get("loaded") and not force_cloud:
    return USER_EXT_KEYS_STORE
  by_user: Dict[str, Any] = {}
+ loaded_db = False
  loaded_cloud = False
- if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+ db_data = db_load_kv_state("registered_user_external_keys_v1")
+ if isinstance(db_data, dict) and isinstance(db_data.get("by_user"), dict):
+  by_user = db_data["by_user"]
+  loaded_db = True
+ if not loaded_db and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
   try:
    res = cloudinary.api.resource(USER_EXT_KEYS_CLOUDINARY_ID, resource_type="raw")
    sec_url = (res or {}).get("secure_url")
@@ -97,14 +102,17 @@ def load_registered_user_ext_keys_store(force_cloud: bool = False) -> Dict[str, 
      if isinstance(d.get("by_user"), dict):
       by_user = d["by_user"]
       loaded_cloud = True
+      db_save_kv_state("registered_user_external_keys_v1", d)
   except Exception:
    pass
- if not loaded_cloud and os.path.exists(USER_EXT_KEYS_CACHE_PATH):
+ if not loaded_db and not loaded_cloud and os.path.exists(USER_EXT_KEYS_CACHE_PATH):
   try:
    with open(USER_EXT_KEYS_CACHE_PATH, "r", encoding="utf-8") as f:
     d = json.load(f) or {}
     if isinstance(d.get("by_user"), dict):
      by_user = d["by_user"]
+     if by_user:
+      db_save_kv_state("registered_user_external_keys_v1", d)
   except Exception:
    pass
  with USER_EXT_KEYS_LOCK:
@@ -125,6 +133,7 @@ def save_registered_user_ext_keys_store() -> bool:
     f.write(raw_bytes.decode("utf-8"))
   except Exception:
    pass
+ db_save_kv_state("registered_user_external_keys_v1", payload)
  if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
   try:
    cloudinary.uploader.upload(
@@ -179,67 +188,80 @@ def get_preferred_active_zernio_key_for_scope(scope: Optional[str] = None) -> st
 
 def load_external_keys_from_cloudinary() -> Dict[str, Any]:
  try:
-  res = cloudinary.api.resource(ZERNIO_CLOUDINARY_PUBLIC_ID, resource_type="raw")
-  sec_url = res.get("secure_url")
-  if sec_url:
-   sep = "&" if "?" in sec_url else "?"
-   r = HTTP_SESSION.get(f"{sec_url}{sep}_t={int(time.time())}", timeout=15)
-   if r.status_code == 200:
-    data = r.json()
-    raw_entries = data.get("entries") or data.get("keys") or []
-    normalized_entries = []
-    seen = set()
-    if ENV_EXTERNAL_API_KEY:
-     seen.add(ENV_EXTERNAL_API_KEY)
-    for item in raw_entries:
-     if isinstance(item, str):
-      k_str = item.strip()
-      if k_str and k_str not in seen:
-       seen.add(k_str)
-       normalized_entries.append({
-       "id": _make_key_id(k_str),
-       "api_key": k_str,
-       "added_at": data.get("updated_at") or datetime.now(pytz.timezone("Asia/Manila")).strftime("%b %d, %Y • %I:%M %p"),
-       "forced_in_use": True
-       })
-     elif isinstance(item, dict):
-      k_str = str(item.get("api_key") or "").strip()
-      if k_str and k_str not in seen:
-       seen.add(k_str)
-       normalized_entries.append({
-       "id": item.get("id") or _make_key_id(k_str),
-       "api_key": k_str,
-       "added_at": item.get("added_at") or datetime.now(pytz.timezone("Asia/Manila")).strftime("%b %d, %Y • %I:%M %p"),
-       "forced_in_use": bool(item.get("forced_in_use", False))
-       })
-    EXTERNAL_KEYS_STATE["cloudinary_entries"] = normalized_entries
-    EXTERNAL_KEYS_STATE["preferred_active_key"] = (data.get("active_key") or "").strip()
-    EXTERNAL_KEYS_STATE["loaded_from_cloudinary"] = True
-    print(f"[☁️ CLOUDINARY API POOL] Loaded {len(normalized_entries)} additional External API key(s) from Cloudinary.")
-    return data
+  data = db_load_kv_state("zernio_api_keys_v1")
+  source_label = "PostgreSQL"
+  if not isinstance(data, dict) or not (isinstance(data.get("entries"), list) or isinstance(data.get("keys"), list)):
+   data = None
+   if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+    res = cloudinary.api.resource(ZERNIO_CLOUDINARY_PUBLIC_ID, resource_type="raw")
+    sec_url = res.get("secure_url")
+    if sec_url:
+     sep = "&" if "?" in sec_url else "?"
+     r = HTTP_SESSION.get(f"{sec_url}{sep}_t={int(time.time())}", timeout=15)
+     if r.status_code == 200:
+      data = r.json()
+      source_label = "Cloudinary"
+      if isinstance(data, dict):
+       db_save_kv_state("zernio_api_keys_v1", data)
+  if isinstance(data, dict):
+   raw_entries = data.get("entries") or data.get("keys") or []
+   normalized_entries = []
+   seen = set()
+   if ENV_EXTERNAL_API_KEY:
+    seen.add(ENV_EXTERNAL_API_KEY)
+   for item in raw_entries:
+    if isinstance(item, str):
+     k_str = item.strip()
+     if k_str and k_str not in seen:
+      seen.add(k_str)
+      normalized_entries.append({
+      "id": _make_key_id(k_str),
+      "api_key": k_str,
+      "added_at": data.get("updated_at") or datetime.now(pytz.timezone("Asia/Manila")).strftime("%b %d, %Y • %I:%M %p"),
+      "forced_in_use": True
+      })
+    elif isinstance(item, dict):
+     k_str = str(item.get("api_key") or "").strip()
+     if k_str and k_str not in seen:
+      seen.add(k_str)
+      normalized_entries.append({
+      "id": item.get("id") or _make_key_id(k_str),
+      "api_key": k_str,
+      "added_at": item.get("added_at") or datetime.now(pytz.timezone("Asia/Manila")).strftime("%b %d, %Y • %I:%M %p"),
+      "forced_in_use": bool(item.get("forced_in_use", False))
+      })
+   EXTERNAL_KEYS_STATE["cloudinary_entries"] = normalized_entries
+   EXTERNAL_KEYS_STATE["preferred_active_key"] = (data.get("active_key") or "").strip()
+   EXTERNAL_KEYS_STATE["loaded_from_cloudinary"] = True
+   print(f"[☁️ API POOL] Loaded {len(normalized_entries)} additional External API key(s) from {source_label}.")
+   return data
  except Exception:
-  EXTERNAL_KEYS_STATE["loaded_from_cloudinary"] = True
+  pass
+ EXTERNAL_KEYS_STATE["loaded_from_cloudinary"] = True
  return {}
 def sync_external_keys_to_cloudinary() -> bool:
- try:
-  payload_obj = {
-  "active_key": EXTERNAL_KEYS_STATE.get("preferred_active_key") or "",
-  "entries": EXTERNAL_KEYS_STATE.get("cloudinary_entries") or [],
-  "keys": [e["api_key"] for e in (EXTERNAL_KEYS_STATE.get("cloudinary_entries") or []) if e.get("api_key")],
-  "updated_at": datetime.now(pytz.timezone("Asia/Manila")).isoformat()
-  }
-  payload_bytes = json.dumps(payload_obj, indent=2).encode("utf-8")
-  cloudinary.uploader.upload(
-  io.BytesIO(payload_bytes),
-  public_id=ZERNIO_CLOUDINARY_PUBLIC_ID,
-  resource_type="raw",
-  overwrite=True,
-  invalidate=True
-  )
-  return True
- except Exception as e:
-  print(f"[❌ CLOUDINARY SYNC KEYS ERROR]: {e}")
-  return False
+ payload_obj = {
+ "active_key": EXTERNAL_KEYS_STATE.get("preferred_active_key") or "",
+ "entries": EXTERNAL_KEYS_STATE.get("cloudinary_entries") or [],
+ "keys": [e["api_key"] for e in (EXTERNAL_KEYS_STATE.get("cloudinary_entries") or []) if e.get("api_key")],
+ "updated_at": datetime.now(pytz.timezone("Asia/Manila")).isoformat()
+ }
+ saved_db = db_save_kv_state("zernio_api_keys_v1", payload_obj)
+ saved_cloud = False
+ if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  try:
+   payload_bytes = json.dumps(payload_obj, indent=2).encode("utf-8")
+   cloudinary.uploader.upload(
+   io.BytesIO(payload_bytes),
+   public_id=ZERNIO_CLOUDINARY_PUBLIC_ID,
+   resource_type="raw",
+   overwrite=True,
+   invalidate=True
+   )
+   saved_cloud = True
+  except Exception as e:
+   print(f"[❌ CLOUDINARY SYNC KEYS ERROR]: {e}")
+ return bool(saved_db or saved_cloud)
 def get_all_external_key_records(scope: Optional[str] = None) -> List[Dict[str, Any]]:
  eff_scope = get_current_zernio_scope() if scope is None else str(scope or "").strip().lower()
  if eff_scope == ZERNIO_SCOPE_UNAUTH:
@@ -635,28 +657,36 @@ _skip_bg_trigger: bool = False
 def load_comments_store_from_cloudinary() -> Dict[str, Any]:
  with CLOUDINARY_COMMENTS_LOCK:
   try:
-   res = cloudinary.api.resource(CLOUDINARY_COMMENTS_PUBLIC_ID, resource_type="raw")
-   sec_url = res.get("secure_url")
-   if sec_url:
-    sep = "&" if "?" in sec_url else "?"
-    r = HTTP_SESSION.get(f"{sec_url}{sep}_t={int(time.time())}", timeout=15)
-    if r.status_code == 200:
-     data = r.json()
-     if isinstance(data, dict) and isinstance(data.get("posts"), dict):
-      CLOUDINARY_COMMENTS_STORE["posts"] = data["posts"]
-      if isinstance(data.get("authors"), dict):
-       CLOUDINARY_COMMENTS_STORE["authors"] = data["authors"]
-      CLOUDINARY_COMMENTS_STORE["loaded"] = True
-      for p_entry in data["posts"].values():
-       for c_obj in (p_entry.get("comments") or {}).values():
-        remember_author_identity(
-        c_obj.get("author_id", ""),
-        c_obj.get("author_name", ""),
-        c_obj.get("author_handle", ""),
-        c_obj.get("author_avatar", "")
-        )
-      print(f"[☁️ CLOUDINARY COMMENTS] Loaded comment history for {len(data['posts'])} post(s) from Cloudinary.")
-      return CLOUDINARY_COMMENTS_STORE["posts"]
+   data = db_load_kv_state("comments_notifications_v1")
+   source_label = "PostgreSQL"
+   if not isinstance(data, dict) or not isinstance(data.get("posts"), dict):
+    data = None
+    if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+     res = cloudinary.api.resource(CLOUDINARY_COMMENTS_PUBLIC_ID, resource_type="raw")
+     sec_url = res.get("secure_url")
+     if sec_url:
+      sep = "&" if "?" in sec_url else "?"
+      r = HTTP_SESSION.get(f"{sec_url}{sep}_t={int(time.time())}", timeout=15)
+      if r.status_code == 200:
+       data = r.json()
+       source_label = "Cloudinary"
+       if isinstance(data, dict) and isinstance(data.get("posts"), dict):
+        db_save_kv_state("comments_notifications_v1", data)
+   if isinstance(data, dict) and isinstance(data.get("posts"), dict):
+    CLOUDINARY_COMMENTS_STORE["posts"] = data["posts"]
+    if isinstance(data.get("authors"), dict):
+     CLOUDINARY_COMMENTS_STORE["authors"] = data["authors"]
+    CLOUDINARY_COMMENTS_STORE["loaded"] = True
+    for p_entry in data["posts"].values():
+     for c_obj in (p_entry.get("comments") or {}).values():
+      remember_author_identity(
+      c_obj.get("author_id", ""),
+      c_obj.get("author_name", ""),
+      c_obj.get("author_handle", ""),
+      c_obj.get("author_avatar", "")
+      )
+    print(f"[☁️ COMMENTS STORE] Loaded comment history for {len(data['posts'])} post(s) from {source_label}.")
+    return CLOUDINARY_COMMENTS_STORE["posts"]
   except Exception:
    pass
   CLOUDINARY_COMMENTS_STORE["loaded"] = True
@@ -672,16 +702,23 @@ def save_comments_store_to_cloudinary() -> bool:
    }
    payload_bytes = json.dumps(payload_obj, indent=2).encode("utf-8")
   with _CLOUDINARY_COMMENTS_UPLOAD_LOCK:
-   cloudinary.uploader.upload(
-   io.BytesIO(payload_bytes),
-   public_id=CLOUDINARY_COMMENTS_PUBLIC_ID,
-   resource_type="raw",
-   overwrite=True,
-   invalidate=True
-   )
-  return True
+   saved_db = db_save_kv_state("comments_notifications_v1", payload_obj)
+   saved_cloud = False
+   if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+    try:
+     cloudinary.uploader.upload(
+     io.BytesIO(payload_bytes),
+     public_id=CLOUDINARY_COMMENTS_PUBLIC_ID,
+     resource_type="raw",
+     overwrite=True,
+     invalidate=True
+     )
+     saved_cloud = True
+    except Exception as e:
+     print(f"[⚠️ CLOUDINARY COMMENTS SAVE ERROR]: {e}")
+  return bool(saved_db or saved_cloud)
  except Exception as e:
-  print(f"[⚠️ CLOUDINARY COMMENTS SAVE ERROR]: {e}")
+  print(f"[⚠️ COMMENTS SAVE ERROR]: {e}")
   return False
 def save_comments_store_async():
  threading.Thread(target=save_comments_store_to_cloudinary, daemon=True).start()
@@ -699,20 +736,28 @@ CLOUDINARY_MESSAGES_LOCK = threading.Lock()
 def load_messages_store_from_cloudinary() -> Dict[str, Any]:
  with CLOUDINARY_MESSAGES_LOCK:
   try:
-   res = cloudinary.api.resource(CLOUDINARY_MESSAGES_PUBLIC_ID, resource_type="raw")
-   sec_url = res.get("secure_url")
-   if sec_url:
-    sep = "&" if "?" in sec_url else "?"
-    r = HTTP_SESSION.get(f"{sec_url}{sep}_t={int(time.time())}", timeout=15)
-    if r.status_code == 200:
-     data = r.json()
-     if isinstance(data, dict) and isinstance(data.get("conversations"), dict):
-      CLOUDINARY_MESSAGES_STORE["conversations"] = data["conversations"]
-      if isinstance(data.get("deleted_message_ids"), list):
-       CLOUDINARY_MESSAGES_STORE["deleted_message_ids"] = [str(x) for x in data["deleted_message_ids"] if x]
-      CLOUDINARY_MESSAGES_STORE["loaded"] = True
-      print(f"[☁️ CLOUDINARY MESSAGES] Loaded {len(data['conversations'])} conversation(s) from Cloudinary.")
-      return CLOUDINARY_MESSAGES_STORE["conversations"]
+   data = db_load_kv_state("messages_inbox_v1")
+   source_label = "PostgreSQL"
+   if not isinstance(data, dict) or not isinstance(data.get("conversations"), dict):
+    data = None
+    if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+     res = cloudinary.api.resource(CLOUDINARY_MESSAGES_PUBLIC_ID, resource_type="raw")
+     sec_url = res.get("secure_url")
+     if sec_url:
+      sep = "&" if "?" in sec_url else "?"
+      r = HTTP_SESSION.get(f"{sec_url}{sep}_t={int(time.time())}", timeout=15)
+      if r.status_code == 200:
+       data = r.json()
+       source_label = "Cloudinary"
+       if isinstance(data, dict) and isinstance(data.get("conversations"), dict):
+        db_save_kv_state("messages_inbox_v1", data)
+   if isinstance(data, dict) and isinstance(data.get("conversations"), dict):
+    CLOUDINARY_MESSAGES_STORE["conversations"] = data["conversations"]
+    if isinstance(data.get("deleted_message_ids"), list):
+     CLOUDINARY_MESSAGES_STORE["deleted_message_ids"] = [str(x) for x in data["deleted_message_ids"] if x]
+    CLOUDINARY_MESSAGES_STORE["loaded"] = True
+    print(f"[☁️ MESSAGES STORE] Loaded {len(data['conversations'])} conversation(s) from {source_label}.")
+    return CLOUDINARY_MESSAGES_STORE["conversations"]
   except Exception:
    pass
   CLOUDINARY_MESSAGES_STORE["loaded"] = True
@@ -728,16 +773,23 @@ def save_messages_store_to_cloudinary() -> bool:
    }
    payload_bytes = json.dumps(payload_obj, indent=2).encode("utf-8")
   with _CLOUDINARY_MESSAGES_UPLOAD_LOCK:
-   cloudinary.uploader.upload(
-   io.BytesIO(payload_bytes),
-   public_id=CLOUDINARY_MESSAGES_PUBLIC_ID,
-   resource_type="raw",
-   overwrite=True,
-   invalidate=True
-   )
-  return True
+   saved_db = db_save_kv_state("messages_inbox_v1", payload_obj)
+   saved_cloud = False
+   if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+    try:
+     cloudinary.uploader.upload(
+     io.BytesIO(payload_bytes),
+     public_id=CLOUDINARY_MESSAGES_PUBLIC_ID,
+     resource_type="raw",
+     overwrite=True,
+     invalidate=True
+     )
+     saved_cloud = True
+    except Exception as e:
+     print(f"[⚠️ CLOUDINARY MESSAGES SAVE ERROR]: {e}")
+  return bool(saved_db or saved_cloud)
  except Exception as e:
-  print(f"[⚠️ CLOUDINARY MESSAGES SAVE ERROR]: {e}")
+  print(f"[⚠️ MESSAGES SAVE ERROR]: {e}")
   return False
 def save_messages_store_async():
  threading.Thread(target=save_messages_store_to_cloudinary, daemon=True).start()

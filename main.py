@@ -441,9 +441,76 @@ app.include_router(calendar_booking_router)
 app.include_router(ai_router)
 app.include_router(portfolio_email_router)
 # Ensure APScheduler and continuous background poller start non-blockingly once server binds
+def _backfill_all_kv_states_to_db_once() -> None:
+ """
+ Ensures all 11 legacy Cloudinary JSON config/state stores are backfilled into
+ PostgreSQL (`glennbot_kv_state`) on startup so a subsequent `pg_dump` captures
+ 100% of app configuration and state without requiring every modal to be opened.
+ """
+ if not (CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET):
+  return
+ try:
+  from core.database import db_list_kv_state_keys
+  existing_keys = set(db_list_kv_state_keys())
+ except Exception:
+  existing_keys = set()
+ from services.cloudinary_service import (
+  load_registered_user_ext_keys_store,
+  load_external_keys_from_cloudinary,
+  load_comments_store_from_cloudinary,
+  load_messages_store_from_cloudinary,
+ )
+ from services.gdrive_service import _load_gdrive_auth_store
+ from routers.sms_routes import _load_textbee_config_from_cloudinary
+ from routers.settings_rbac_routes import _load_user_settings_profiles_store
+ from routers.files_routes import _load_files_vault_store
+ from routers.spreadsheet_routes import _load_spreadsheets_store
+ from routers.automations_routes import (
+  _load_automations_canvas_state,
+  _load_paypal_backend_config,
+ )
+ loaders = [
+  ("automations_canvas_workflows_v1", _load_automations_canvas_state),
+  ("paypal_config_v1", _load_paypal_backend_config),
+  ("user_settings_profiles_v1", _load_user_settings_profiles_store),
+  ("files_vault_v1", _load_files_vault_store),
+  ("spreadsheets_store_v1", _load_spreadsheets_store),
+  ("textbee_sms_config_v1", _load_textbee_config_from_cloudinary),
+  ("google_drive_oauth_token_v1", _load_gdrive_auth_store),
+  ("zernio_api_keys_v1", load_external_keys_from_cloudinary),
+  ("registered_user_external_keys_v1", load_registered_user_ext_keys_store),
+  ("comments_notifications_v1", load_comments_store_from_cloudinary),
+  ("messages_inbox_v1", load_messages_store_from_cloudinary),
+ ]
+ backfilled = 0
+ for state_key, loader_fn in loaders:
+  if state_key in existing_keys:
+   continue
+  try:
+   loader_fn()
+   backfilled += 1
+  except Exception:
+   pass
+ if backfilled:
+  print(f"[DB KV State] Startup backfill checked {backfilled} missing state store(s) into PostgreSQL.")
 def _start_scheduler_and_recovery_bg():
  try:
   init_records_db()
+ except Exception:
+  pass
+ try:
+  _backfill_all_kv_states_to_db_once()
+ except Exception:
+  pass
+ try:
+  from routers.spreadsheet_routes import _load_spreadsheets_store
+  from services.rag_vector_service import schedule_sync_script_workbook_to_rag
+  _wbs_boot = (_load_spreadsheets_store() or {}).get("workbooks") or []
+  for _wb_b in _wbs_boot:
+   _wb_b_nm = str((_wb_b or {}).get("name") or (_wb_b or {}).get("title") or "").strip().lower()
+   if _wb_b_nm == "script.xlsx" or _wb_b_nm.startswith("script."):
+    schedule_sync_script_workbook_to_rag(_wb_b, delay_seconds=3.0)
+    break
  except Exception:
   pass
  if not scheduler.running:

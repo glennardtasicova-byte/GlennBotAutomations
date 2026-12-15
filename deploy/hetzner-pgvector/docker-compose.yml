@@ -1,0 +1,35 @@
+services:
+  glennbot-postgres:
+    image: pgvector/pgvector:pg16
+    container_name: glennbot-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-glennbot}
+      POSTGRES_USER: ${POSTGRES_USER:-glennbot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.postgres}
+      TZ: Asia/Manila
+    # Bound strictly to localhost (127.0.0.1) so PostgreSQL is NEVER exposed to the public internet
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - glennbot_pgdata:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/01_init_pgvector.sql:ro
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=256MB"
+      - "-c"
+      - "effective_cache_size=768MB"
+      - "-c"
+      - "work_mem=16MB"
+      - "-c"
+      - "max_connections=100"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-glennbot} -d ${POSTGRES_DB:-glennbot}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  glennbot_pgdata:
+    name: glennbot_pgdata

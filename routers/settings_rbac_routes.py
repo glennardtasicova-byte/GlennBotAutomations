@@ -168,8 +168,13 @@ def _load_user_settings_profiles_store(force_cloud: bool = False) -> Dict[str, A
   if USER_SETTINGS_PROFILES_STORE.get("loaded") and not force_cloud:
    return USER_SETTINGS_PROFILES_STORE
   profiles_map: Dict[str, Any] = {}
+  loaded_db = False
   loaded_cloud = False
-  if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  db_data = db_load_kv_state("user_settings_profiles_v1")
+  if isinstance(db_data, dict) and isinstance(db_data.get("profiles"), dict):
+   profiles_map = db_data["profiles"]
+   loaded_db = True
+  if not loaded_db and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
    try:
     res = cloudinary.api.resource(
     CLOUDINARY_USER_SETTINGS_PUBLIC_ID,
@@ -184,14 +189,17 @@ def _load_user_settings_profiles_store(force_cloud: bool = False) -> Dict[str, A
       if isinstance(data.get("profiles"), dict):
        profiles_map = data["profiles"]
        loaded_cloud = True
+       db_save_kv_state("user_settings_profiles_v1", data)
    except Exception:
     pass
-  if not loaded_cloud and os.path.exists(LOCAL_USER_SETTINGS_CACHE_PATH):
+  if not loaded_db and not loaded_cloud and os.path.exists(LOCAL_USER_SETTINGS_CACHE_PATH):
    try:
     with open(LOCAL_USER_SETTINGS_CACHE_PATH, "r", encoding="utf-8") as f:
      data = json.load(f) or {}
      if isinstance(data.get("profiles"), dict):
       profiles_map = data["profiles"]
+      if profiles_map:
+       db_save_kv_state("user_settings_profiles_v1", data)
    except Exception:
     pass
   USER_SETTINGS_PROFILES_STORE["profiles"] = profiles_map
@@ -210,6 +218,8 @@ def _save_user_settings_profiles_store() -> bool:
     f.write(raw_bytes.decode("utf-8"))
   except Exception:
    pass
+ saved_db = db_save_kv_state("user_settings_profiles_v1", payload)
+ saved_cloud = False
  if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
   try:
    cloudinary.uploader.upload(
@@ -219,10 +229,10 @@ def _save_user_settings_profiles_store() -> bool:
    overwrite=True,
    invalidate=True
    )
-   return True
+   saved_cloud = True
   except Exception as e:
    print(f"[⚠️ USER SETTINGS CLOUDINARY SAVE WARNING]: {e}")
- return False
+ return bool(saved_db or saved_cloud)
 def _resolve_settings_profile_identity(sess: Optional[Dict[str, Any]]) -> Tuple[str, str, str]:
  """
     Resolves (profile_key, role_label, account_display) based on who is logged in:

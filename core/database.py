@@ -248,7 +248,29 @@ def init_records_db():
                 completed_at TIMESTAMPTZ
             );
         """))
+  conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS glennbot_kv_state (
+                state_key VARCHAR(128) PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+            );
+        """))
+  conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS glennbot_rag_chunks (
+                chunk_id VARCHAR(128) PRIMARY KEY,
+                source_name VARCHAR(128) NOT NULL,
+                sheet_name VARCHAR(128) DEFAULT 'Sheet1',
+                row_number INTEGER NOT NULL,
+                keywords_text TEXT NOT NULL,
+                answer_text TEXT NOT NULL,
+                content_hash VARCHAR(64) NOT NULL,
+                embedding_json TEXT DEFAULT '',
+                updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+            );
+        """))
+  conn.execute(text("CREATE INDEX IF NOT EXISTS idx_glennbot_rag_source ON glennbot_rag_chunks (source_name);"))
  if not DATABASE_URL.startswith("sqlite"):
+  _try_enable_pgvector_on_rag_table()
   for col_sql in (
   "ALTER TABLE glennbot_scheduled_posts ADD COLUMN IF NOT EXISTS external_post_id VARCHAR(128);",
   "ALTER TABLE glennbot_scheduled_posts ADD COLUMN IF NOT EXISTS permalink_url TEXT;",
@@ -267,6 +289,165 @@ if DATABASE_URL.startswith("sqlite"):
 import json as _db_json
 import uuid as _db_uuid
 import threading as _queue_threading
+
+_KV_STATE_TABLE_LOCK = _queue_threading.Lock()
+_KV_STATE_TABLE_READY = False
+
+
+def _ensure_kv_state_table() -> None:
+ global _KV_STATE_TABLE_READY
+ if _KV_STATE_TABLE_READY:
+  return
+ with _KV_STATE_TABLE_LOCK:
+  if _KV_STATE_TABLE_READY:
+   return
+  try:
+   with db_engine.begin() as conn:
+    conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS glennbot_kv_state (
+                    state_key VARCHAR(128) PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+                );
+            """))
+   _KV_STATE_TABLE_READY = True
+  except Exception as e:
+   print(f"[DB KV State] Table init warning: {e}")
+
+
+def db_load_kv_state(state_key: str) -> Optional[Dict[str, Any]]:
+ """Loads a structured JSON config/state dict from PostgreSQL (`glennbot_kv_state`)."""
+ clean_key = str(state_key or "").strip()
+ if not clean_key:
+  return None
+ _ensure_kv_state_table()
+ try:
+  with db_engine.connect() as conn:
+   row = conn.execute(
+    text("SELECT payload_json FROM glennbot_kv_state WHERE state_key = :k"),
+    {"k": clean_key},
+   ).mappings().first()
+  if not row:
+   return None
+  raw = row.get("payload_json")
+  if not raw:
+   return None
+  parsed = _db_json.loads(raw) if isinstance(raw, str) else raw
+  return parsed if isinstance(parsed, dict) else None
+ except Exception as e:
+  print(f"[DB KV State] Load warning for '{clean_key}': {type(e).__name__}")
+  return None
+
+
+def db_save_kv_state(state_key: str, payload: Dict[str, Any]) -> bool:
+ """Atomically upserts a structured JSON config/state dict into PostgreSQL (`glennbot_kv_state`)."""
+ clean_key = str(state_key or "").strip()
+ if not clean_key or not isinstance(payload, dict):
+  return False
+ _ensure_kv_state_table()
+ try:
+  serialized = _db_json.dumps(payload, ensure_ascii=False, default=str)
+  now_utc = datetime.now(pytz.utc)
+  with db_engine.begin() as conn:
+   conn.execute(
+    text("""
+                INSERT INTO glennbot_kv_state (state_key, payload_json, updated_at)
+                VALUES (:k, :p, :ts)
+                ON CONFLICT (state_key) DO UPDATE SET
+                    payload_json = EXCLUDED.payload_json,
+                    updated_at = EXCLUDED.updated_at
+            """),
+    {"k": clean_key, "p": serialized, "ts": now_utc},
+   )
+  return True
+ except Exception as e:
+  print(f"[DB KV State] Save warning for '{clean_key}': {type(e).__name__}")
+  return False
+
+
+def db_list_kv_state_keys() -> List[str]:
+ """Returns the list of state keys currently persisted in PostgreSQL (`glennbot_kv_state`)."""
+ _ensure_kv_state_table()
+ try:
+  with db_engine.connect() as conn:
+   rows = conn.execute(
+    text("SELECT state_key FROM glennbot_kv_state ORDER BY state_key ASC")
+   ).mappings().all()
+  return [str(r["state_key"]) for r in rows if r.get("state_key")]
+ except Exception:
+  return []
+
+
+_RAG_TABLE_LOCK = _queue_threading.Lock()
+_RAG_TABLE_READY = False
+_PGVECTOR_ENABLED = False
+RAG_EMBEDDING_DIM = 768
+
+
+def _try_enable_pgvector_on_rag_table() -> bool:
+ """
+ Enables `pgvector` (`CREATE EXTENSION IF NOT EXISTS vector`), adds the native
+ `embedding vector(768)` column, and creates an HNSW cosine index when running on
+ a pgvector-capable PostgreSQL instance (e.g. Hetzner `pgvector/pgvector:pg16`).
+ Safely returns False on SQLite or PostgreSQL instances without the `vector` extension.
+ """
+ global _PGVECTOR_ENABLED
+ dialect_name = str(getattr(getattr(db_engine, "dialect", None), "name", "") or "").lower()
+ if dialect_name == "sqlite" or str(getattr(db_engine, "url", "")).startswith("sqlite"):
+  _PGVECTOR_ENABLED = False
+  return False
+ try:
+  with db_engine.begin() as conn:
+   conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
+   conn.execute(text(f"ALTER TABLE glennbot_rag_chunks ADD COLUMN IF NOT EXISTS embedding vector({RAG_EMBEDDING_DIM});"))
+   conn.execute(text("""
+                CREATE INDEX IF NOT EXISTS idx_glennbot_rag_embedding_hnsw
+                ON glennbot_rag_chunks USING hnsw (embedding vector_cosine_ops);
+            """))
+  _PGVECTOR_ENABLED = True
+  return True
+ except Exception as e:
+  _PGVECTOR_ENABLED = False
+  print(f"[DB RAG] pgvector native extension unavailable ({type(e).__name__}); using JSON-vector fallback.")
+  return False
+
+
+def ensure_rag_chunks_table() -> bool:
+ """Ensures `glennbot_rag_chunks` exists and probes pgvector availability once."""
+ global _RAG_TABLE_READY
+ if _RAG_TABLE_READY:
+  return _PGVECTOR_ENABLED
+ with _RAG_TABLE_LOCK:
+  if _RAG_TABLE_READY:
+   return _PGVECTOR_ENABLED
+  try:
+   with db_engine.begin() as conn:
+    conn.execute(text("""
+                    CREATE TABLE IF NOT EXISTS glennbot_rag_chunks (
+                        chunk_id VARCHAR(128) PRIMARY KEY,
+                        source_name VARCHAR(128) NOT NULL,
+                        sheet_name VARCHAR(128) DEFAULT 'Sheet1',
+                        row_number INTEGER NOT NULL,
+                        keywords_text TEXT NOT NULL,
+                        answer_text TEXT NOT NULL,
+                        content_hash VARCHAR(64) NOT NULL,
+                        embedding_json TEXT DEFAULT '',
+                        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+                    );
+                """))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS idx_glennbot_rag_source ON glennbot_rag_chunks (source_name);"))
+   _try_enable_pgvector_on_rag_table()
+   _RAG_TABLE_READY = True
+  except Exception as e:
+   print(f"[DB RAG] Table init warning: {type(e).__name__}")
+  return _PGVECTOR_ENABLED
+
+
+def is_pgvector_enabled() -> bool:
+ ensure_rag_chunks_table()
+ return bool(_PGVECTOR_ENABLED)
+
+
 SUPABASE_COMMENT_QUEUE_LOCK = _queue_threading.RLock()
 SUPABASE_COMMENT_QUEUE_COND = _queue_threading.Condition(SUPABASE_COMMENT_QUEUE_LOCK)
 _SUPABASE_QUEUE_TABLE_READY = False

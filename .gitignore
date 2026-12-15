@@ -30,5 +30,6 @@ paypal_config_cache.json
 public/assets/aistudio/
 .playwright-cli/
 .pytest_cache/
+pg_migration_backups/
 .DS_Store
 Thumbs.db

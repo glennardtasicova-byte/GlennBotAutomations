@@ -30,6 +30,7 @@ GOOGLE_DRIVE_REFRESH_TOKEN,
 CLOUDINARY_GDRIVE_TOKEN_PUBLIC_ID,
 LOCAL_GDRIVE_TOKEN_CACHE_PATH,
 )
+from core.database import db_load_kv_state, db_save_kv_state
 cloudinary.config(
 cloud_name=CLOUDINARY_CLOUD_NAME,
 api_key=CLOUDINARY_API_KEY,
@@ -55,7 +56,12 @@ def _load_gdrive_auth_store(force_cloud: bool = False) -> Dict[str, Any]:
    return dict(GDRIVE_AUTH_CACHE)
  env_rt = (os.getenv("GOOGLE_DRIVE_REFRESH_TOKEN") or GOOGLE_DRIVE_REFRESH_TOKEN or "").strip()
  loaded_data: Dict[str, Any] = {}
- if os.path.exists(LOCAL_GDRIVE_TOKEN_CACHE_PATH) and not force_cloud:
+ loaded_db = False
+ db_d = db_load_kv_state("google_drive_oauth_token_v1")
+ if isinstance(db_d, dict) and (db_d.get("refresh_token") or db_d.get("folder_id")):
+  loaded_data.update(db_d)
+  loaded_db = True
+ if not loaded_data.get("refresh_token") and os.path.exists(LOCAL_GDRIVE_TOKEN_CACHE_PATH) and not force_cloud:
   try:
    with open(LOCAL_GDRIVE_TOKEN_CACHE_PATH, "r", encoding="utf-8") as f:
     d = json.load(f)
@@ -63,7 +69,7 @@ def _load_gdrive_auth_store(force_cloud: bool = False) -> Dict[str, Any]:
      loaded_data.update(d)
   except Exception:
    pass
- if (force_cloud or not loaded_data.get("refresh_token")) and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+ if (not loaded_db and (force_cloud or not loaded_data.get("refresh_token"))) and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
   try:
    res = cloudinary.api.resource(CLOUDINARY_GDRIVE_TOKEN_PUBLIC_ID, resource_type="raw")
    sec_url = res.get("secure_url")
@@ -76,6 +82,8 @@ def _load_gdrive_auth_store(force_cloud: bool = False) -> Dict[str, Any]:
       loaded_data.update(d)
   except Exception:
    pass
+ if not loaded_db and (loaded_data.get("refresh_token") or loaded_data.get("folder_id")):
+  db_save_kv_state("google_drive_oauth_token_v1", loaded_data)
  with GDRIVE_AUTH_LOCK:
   if env_rt and not loaded_data.get("refresh_token"):
    loaded_data["refresh_token"] = env_rt
@@ -108,6 +116,7 @@ def _save_gdrive_auth_store(refresh_token: str = "", folder_id: str = "", connec
    json.dump(payload, f, ensure_ascii=False, indent=2)
  except Exception:
   pass
+ db_save_kv_state("google_drive_oauth_token_v1", payload)
  rt_val = payload.get("refresh_token") or ""
  if rt_val:
   env_path = os.path.join(BASE_DIR, ".env")
