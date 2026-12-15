@@ -2830,9 +2830,9 @@ async def api_ask_ai_generate_n8n_workflow(request: Request):
  request_parts = list(inline_parts) + [{"text": f"{system_instruction}\n\n{full_prompt}"}]
  last_err = ""
  primary_model_err = ""
- for api_key in api_keys_pool:
-  is_vertex_key = is_vertex_express_api_key(api_key)
-  for current_model in candidate_models:
+ for current_model in candidate_models:
+  for api_key in api_keys_pool:
+   is_vertex_key = is_vertex_express_api_key(api_key)
    if is_vertex_key and current_model == "gemini-flash-latest":
     continue
    gemini_url, gemini_headers, payload = build_gemini_generate_content_request(

@@ -192,7 +192,7 @@ def build_gemini_generate_content_request(
  keys ('AIza...') to generativelanguage.googleapis.com.
  """
  clean_key = str(api_key or "").strip()
- clean_model = str(model_name or "gemini-2.5-flash").strip()
+ clean_model = str(model_name or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash").strip() or "gemini-3.5-flash"
  payload = {
   "contents": [{"role": "user", "parts": parts}],
   "generationConfig": generation_config,
@@ -388,14 +388,15 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
 }}
 """
  last_err = ""
- for api_key in api_keys_pool:
-  is_vertex_key = is_vertex_express_api_key(api_key)
-  gen_cfg = {
-  "temperature": 0.45 if is_script_guided_reply else (0.55 if is_reply_mode else 0.65),
-  "maxOutputTokens": 2048 if is_script_guided_reply else 4096,
-  "responseMimeType": "application/json"
-  }
-  for current_model in candidate_models:
+ primary_model_err = ""
+ gen_cfg = {
+ "temperature": 0.45 if is_script_guided_reply else (0.55 if is_reply_mode else 0.65),
+ "maxOutputTokens": 2048 if is_script_guided_reply else 4096,
+ "responseMimeType": "application/json"
+ }
+ for current_model in candidate_models:
+  for api_key in api_keys_pool:
+   is_vertex_key = is_vertex_express_api_key(api_key)
    if is_vertex_key and current_model == "gemini-flash-latest":
     continue
    gemini_url, gemini_headers, payload = build_gemini_generate_content_request(
@@ -406,7 +407,7 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
    )
    for attempt in range(1, 3):
     try:
-     resp = requests.post(gemini_url, headers=gemini_headers, json=payload, timeout=16)
+     resp = requests.post(gemini_url, headers=gemini_headers, json=payload, timeout=60)
      if resp.status_code == 200:
       res_data = resp.json()
       candidates = res_data.get("candidates", [])
@@ -501,17 +502,25 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
       }
      elif resp.status_code in (429, 503) and attempt == 1:
       last_err = f"Gemini {current_model} returned HTTP {resp.status_code}: {resp.text[:200]}"
+      if not primary_model_err:
+       primary_model_err = last_err
       time.sleep(1.1)
       continue
      elif resp.status_code in (429, 404, 503, 500):
       last_err = f"Gemini {current_model} returned HTTP {resp.status_code}: {resp.text[:200]}"
+      if not primary_model_err:
+       primary_model_err = last_err
       break
      else:
       err_detail = resp.text[:300]
-      last_err = f"Gemini API returned HTTP {resp.status_code}: {err_detail}"
+      last_err = f"Gemini API ({current_model}) returned HTTP {resp.status_code}: {err_detail}"
+      if not primary_model_err:
+       primary_model_err = last_err
       break
     except Exception as ex:
      last_err = f"Network error connecting to Gemini API ({current_model}): {str(ex)}"
+     if not primary_model_err:
+      primary_model_err = last_err
      if attempt == 1:
       time.sleep(0.8)
       continue
@@ -659,4 +668,5 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
   "caption": fallback_reply,
   }
   }
- return JSONResponse(status_code=500, content={"status": "error", "message": last_err or "Failed to connect to Gemini."})
+ final_err = primary_model_err if (primary_model_err and primary_model_err != last_err) else (last_err or "Failed to connect to Gemini.")
+ return JSONResponse(status_code=500, content={"status": "error", "message": final_err})

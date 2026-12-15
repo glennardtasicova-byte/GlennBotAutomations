@@ -390,6 +390,65 @@ class TestPgvectorHybridRAG(unittest.TestCase):
             pool = ai_svc.get_gemini_api_key_pool()
             self.assertEqual(pool[:3], ["AQ.primary_key_w59Q", "AQ.backup_key_1", "AIzaBackupKey2"])
 
+    def test_08_env_gemini_model_honored_first_with_60s_timeout_and_key_failover(self):
+        import services.ai_service as ai_svc
+
+        calls = []
+
+        class _MockResp:
+            def __init__(self, status_code, body_dict=None, text=""):
+                self.status_code = status_code
+                self._body = body_dict or {}
+                self.text = text
+
+            def json(self):
+                return self._body
+
+        def _mock_post(url, headers=None, json=None, timeout=None):
+            calls.append((url, timeout))
+            # Key #1 returns 429 on gemini-3.5-flash; Key #2 succeeds on gemini-3.5-flash
+            if "AQ.key_one" in url:
+                return _MockResp(429, text='{"error":{"code":429,"message":"quota"}}')
+            return _MockResp(
+                200,
+                body_dict={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"text": '{"reply": "Hello from Gemini 3.5 Flash!", "title": "Test", "caption": "Hello from Gemini 3.5 Flash!"}'}
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "GEMINI_MODEL": "gemini-3.5-flash",
+                    "GEMINI_API_KEY": "AQ.key_one",
+                    "GEMINI_BACKUP_API_KEYS": "AQ.key_two",
+                },
+                clear=False,
+            ),
+            patch.object(ai_svc.requests, "post", side_effect=_mock_post),
+            patch.object(ai_svc.time, "sleep", return_value=None),
+        ):
+            res = ai_svc._execute_glennbot_ask_ai_core(
+                user_topic="Write a quick hello caption",
+                use_search=False,
+            )
+            self.assertEqual(res.get("status"), "success")
+            self.assertEqual(res.get("model"), "gemini-3.5-flash")
+            # All calls must target gemini-3.5-flash (rotated to key_two BEFORE downgrading to 2.5-flash!)
+            self.assertGreaterEqual(len(calls), 2)
+            for called_url, called_timeout in calls:
+                self.assertIn("/models/gemini-3.5-flash:generateContent", called_url)
+                self.assertGreaterEqual(called_timeout, 45)
+
 
 if __name__ == "__main__":
     unittest.main()

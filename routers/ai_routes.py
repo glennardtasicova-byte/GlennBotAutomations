@@ -1,3 +1,4 @@
+from typing import Any, Dict
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from services.ai_service import AskAIRequest, _execute_glennbot_ask_ai_core
