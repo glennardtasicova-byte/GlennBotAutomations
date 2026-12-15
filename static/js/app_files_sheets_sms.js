@@ -42,8 +42,9 @@
      pill.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 font-semibold flex items-center gap-1';
      pill.innerHTML = `<i class="fab fa-google-drive text-[9px]"></i> Google Drive Connected (<code class="text-white">${escapeHTML(folderName)}</code>)`;
     } else {
+     const isAdminPill = Boolean(vaultIsAdmin || (window.gbCurrentAuthUser && window.gbCurrentAuthUser.is_admin));
      pill.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40 font-semibold flex items-center gap-1';
-     pill.innerHTML = `<i class="fab fa-google-drive text-[9px]"></i> Google Drive (<code class="text-white">${escapeHTML(folderName)}</code> • Click Connect)`;
+     pill.innerHTML = `<i class="fab fa-google-drive text-[9px]"></i> Google Drive (<code class="text-white">${escapeHTML(folderName)}</code>${isAdminPill ? ' • Click Connect' : ' • Admin Drive Pending'})`;
     }
    }
    const banner = document.getElementById('gdrive-auth-banner');
@@ -65,7 +66,7 @@
     if (btnLabel) btnLabel.textContent = 'Reconnect Google Drive';
     if (pasteBox) pasteBox.classList.add('hidden');
    } else {
-    const isAdminUser = Boolean(window.gbAuthState && window.gbAuthState.user && window.gbAuthState.user.is_admin);
+    const isAdminUser = Boolean(vaultIsAdmin || (window.gbCurrentAuthUser && window.gbCurrentAuthUser.is_admin));
     const folderLabel = escapeHTML(gdriveAuthState.folder_name || 'GlennBot_Media_Vault');
     if (banner) banner.className = 'p-3 rounded-xl bg-amber-950/25 border border-amber-500/50 mb-3 shrink-0 flex flex-col gap-2.5';
     if (titleEl) {
@@ -184,7 +185,7 @@
   function renderVaultAdminFolderFilterBar() {
    const bar = document.getElementById('vault-admin-folder-filter-bar');
    if (!bar) return;
-   const isAdminUser = Boolean(vaultIsAdmin || (window.gbAuthState && window.gbAuthState.user && window.gbAuthState.user.is_admin));
+   const isAdminUser = Boolean(vaultIsAdmin || (window.gbCurrentAuthUser && window.gbCurrentAuthUser.is_admin));
    if (!isAdminUser || !Array.isArray(vaultAdminFolders) || vaultAdminFolders.length === 0) {
     bar.classList.add('hidden');
     bar.innerHTML = '';
@@ -421,7 +422,7 @@
    const container = document.getElementById('vault-files-table-container');
    if (!container) return;
    const q = (document.getElementById('vault-files-search')?.value || '').trim().toLowerCase();
-   const isAdminUser = Boolean(vaultIsAdmin || (window.gbAuthState && window.gbAuthState.user && window.gbAuthState.user.is_admin));
+   const isAdminUser = Boolean(vaultIsAdmin || (window.gbCurrentAuthUser && window.gbCurrentAuthUser.is_admin));
    const folderFilter = isAdminUser ? String(vaultActiveFolderFilter || 'all').toLowerCase() : 'all';
    const filtered = (vaultFilesList || []).filter(item => {
     const itemScope = String(item.owner_scope || '').trim().toLowerCase();
@@ -587,6 +588,7 @@
    };
   }
   let savedSpreadsheetsList = [];
+  let spreadsheetsIsAdmin = false;
   let currentSpreadsheetWorkbook = createBlankSpreadsheetWorkbookState();
   let activeSheetIndex = 0;
   let activeCellCoord = 'A1';
@@ -1807,7 +1809,7 @@
     const activeWbId = String(currentSpreadsheetWorkbook.workbook_id || '');
     const placeholderSelected = !activeWbId ? 'selected' : '';
     let optionsHTML = `<option value="" ${placeholderSelected}>-- Select Spreadsheet (.xlsx / .xls) --</option>`;
-    const isAdminUser = Boolean(window.gbAuthState && window.gbAuthState.user && window.gbAuthState.user.is_admin);
+    const isAdminUser = Boolean(spreadsheetsIsAdmin || (window.gbCurrentAuthUser && window.gbCurrentAuthUser.is_admin));
     optionsHTML += validWorkbooks.map(wb => {
      const wbId = String(wb.workbook_id || '');
      const selected = activeWbId && wbId === activeWbId ? 'selected' : '';
@@ -1831,6 +1833,7 @@
     });
     const data = await res.json();
     if (data.status === 'success' && Array.isArray(data.workbooks)) {
+     if ('is_admin' in data) spreadsheetsIsAdmin = Boolean(data.is_admin);
      savedSpreadsheetsList = data.workbooks.map(w => ssSanitizeWorkbookCells(w));
      spreadsheetInitialized = true;
      // IMPORTANT: Keep worksheet blank by default unless the user has already selected a workbook!
@@ -3260,6 +3263,7 @@
        titleEl.value = currentSpreadsheetWorkbook.title || titleVal;
       }
      }
+     if ('is_admin' in data) spreadsheetsIsAdmin = Boolean(data.is_admin);
      if (Array.isArray(data.workbooks)) {
       savedSpreadsheetsList = data.workbooks;
      }
@@ -3409,6 +3413,7 @@
     const res = await fetch(`/api/spreadsheets/${encodeURIComponent(wbId)}`, { method: 'DELETE' });
     const data = await res.json();
     if (data.status === 'success') {
+     if ('is_admin' in data) spreadsheetsIsAdmin = Boolean(data.is_admin);
      savedSpreadsheetsList = Array.isArray(data.workbooks) ? data.workbooks : [];
      if (Array.isArray(data.files)) {
       vaultFilesList = data.files;
@@ -3808,6 +3813,11 @@
    window.gbDashboardInitialized = false;
    // Reset client-side cached data so switching accounts never leaks stale UI state
    vaultFilesList = [];
+   vaultAdminFolders = [];
+   vaultIsAdmin = false;
+   vaultActiveFolderFilter = 'all';
+   spreadsheetsIsAdmin = false;
+   renderVaultAdminFolderFilterBar();
    if (typeof savedSpreadsheetsList !== 'undefined') savedSpreadsheetsList = [];
    if (typeof crmContactsList !== 'undefined') crmContactsList = [];
    if (typeof socialAccounts !== 'undefined') socialAccounts = [];

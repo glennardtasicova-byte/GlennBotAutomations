@@ -116,6 +116,7 @@
  <div class="flex items-center gap-2 flex-wrap">
  <span class="font-bold text-xs sm:text-sm text-white truncate">${escapeHTML(acc.account_name)}</span>
  <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">Connected</span>
+ ${acc.owner_username ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 border border-violet-400/40 font-semibold inline-flex items-center gap-1" title="Connected by registered user ${escapeHTML(acc.owner_username)}"><i class="fas fa-user text-[8px]"></i> User: ${escapeHTML(acc.owner_username)}</span>` : ''}
  </div>
  <div class="text-[11px] text-slate-400 truncate mt-0.5">
                                         ${subLabel} • <span class="${acc.platform === 'sms' ? 'text-emerald-300' : 'text-purple-300'}">${apiSourceBadge}</span>

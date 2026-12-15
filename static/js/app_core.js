@@ -288,7 +288,9 @@
    } else if (window.gbCurrentAuthUser) {
     activeSettingsAccountLabel = window.gbCurrentAuthUser.is_admin
      ? `Administrator (${window.gbCurrentAuthUser.email || 'glennardtasico@gmail.com'})`
-     : `Client (${window.gbCurrentAuthUser.user_id || '.env'})`;
+     : (window.gbCurrentAuthUser.role === 'registered'
+      ? `Account (${window.gbCurrentAuthUser.display_name || window.gbCurrentAuthUser.user_id || 'User'})`
+      : `Client (${window.gbCurrentAuthUser.user_id || '.env'})`);
    }
    const lblEl = document.getElementById('settings-active-profile-label');
    if (lblEl) {
