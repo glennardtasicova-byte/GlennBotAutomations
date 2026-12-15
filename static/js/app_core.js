@@ -298,10 +298,10 @@
    if (pillEl) {
     if (syncState === 'saving') {
      pillEl.className = 'px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-bold shrink-0';
-     pillEl.innerHTML = '<i class="fas fa-circle-notch fa-spin mr-1"></i>Saving to Cloudinary...';
+     pillEl.innerHTML = '<i class="fas fa-circle-notch fa-spin mr-1"></i>Saving to PostgreSQL...';
     } else {
      pillEl.className = 'px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold shrink-0';
-     pillEl.innerHTML = '<i class="fas fa-cloud-upload-alt mr-1"></i>Saved in Cloudinary';
+     pillEl.innerHTML = '<i class="fas fa-database mr-1"></i>Saved in PostgreSQL';
     }
    }
   }
@@ -389,7 +389,7 @@
     'dark': 'Dark Mode (Carbon Obsidian)'
    };
    const acctLabel = activeSettingsAccountLabel || 'your account';
-   showToast(`🎨 Theme set to "${themeLabels[cleanTheme]}" & saved to Cloudinary for ${acctLabel}!`);
+   showToast(`🎨 Theme set to "${themeLabels[cleanTheme]}" & saved to PostgreSQL for ${acctLabel}!`);
   }
   function applyUserSettingsToDOM() {
    const activeTheme = ['default', 'light', 'dark'].includes(String(userSettings.theme || '').toLowerCase())
@@ -483,7 +483,7 @@
   function resetUserSettingsToDefault() {
    userSettings = Object.assign({}, DEFAULT_USER_SETTINGS);
    saveUserSettings(true);
-   showToast("⚙️ Settings & Theme restored to defaults (saved to Cloudinary)!");
+   showToast("⚙️ Settings & Theme restored to defaults (saved to PostgreSQL)!");
   }
   function openSettingsModal() {
    updateSettingsProfileBannerUI('', 'synced');
@@ -784,7 +784,7 @@
         Set In Use
        </button>
       ` : ''}
-      <button type="button" onclick="deleteExternalApiKey('${item.id}', '${escapeHTML(item.masked_key)}')" class="px-2.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-600 border border-rose-500/60 text-rose-200 hover:text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all" title="Delete from Cloudinary">
+      <button type="button" onclick="deleteExternalApiKey('${item.id}', '${escapeHTML(item.masked_key)}')" class="px-2.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-600 border border-rose-500/60 text-rose-200 hover:text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all" title="Delete from PostgreSQL">
        <i class="fas fa-trash-alt text-[10px]"></i> <span>Delete</span>
       </button>
      </div>`;
@@ -819,7 +819,7 @@
     container.innerHTML = `
      <div class="text-center py-8 text-slate-400 text-xs">
       <i class="fas fa-circle-notch fa-spin text-2xl text-gb-cyan mb-2"></i>
-      <p>Syncing API key history & usage from Cloudinary...</p>
+      <p>Syncing API key history & usage from PostgreSQL...</p>
      </div>
     `;
    }
@@ -857,7 +857,7 @@
     if (data.status === 'success') {
      input.value = '';
      renderExternalApiKeysHistoryList(data.keys || []);
-     showToast(`☁️ Added API Key (${data.masked_key}) to Cloudinary as "${data.assigned_status}"!`);
+     showToast(`💾 Added API Key (${data.masked_key}) to PostgreSQL as "${data.assigned_status}"!`);
      if (activeConnectModalTab === 'tiktok') {
       scanTikTokAccountsToSelect(true);
      } else if (activeConnectModalTab === 'youtube') {
@@ -870,7 +870,7 @@
     }
    } catch (e) {
     console.error("Add External API Key error:", e);
-    alert("❌ Network error while saving API Key to Cloudinary.");
+    alert("❌ Network error while saving API Key to PostgreSQL.");
    } finally {
     btn.innerHTML = origHTML;
     btn.disabled = false;
@@ -891,7 +891,7 @@
    }
   }
   async function deleteExternalApiKey(keyId, maskedKey) {
-   if (!confirm(`Delete External API Key (${maskedKey}) from Cloudinary?\n\nAll social media accounts, scheduled/queued posts, comment notifications, and messages linked to this API key will also be removed automatically.`)) return;
+   if (!confirm(`Delete External API Key (${maskedKey}) from PostgreSQL?\n\nAll social media accounts, scheduled/queued posts, comment notifications, and messages linked to this API key will also be removed automatically.`)) return;
    try {
     const res = await fetch(`/api/external_api/keys/${encodeURIComponent(keyId)}`, { method: 'DELETE' });
     const data = await res.json();
@@ -981,7 +981,7 @@
       <i class="fas fa-copy text-gb-cyan"></i> <span>Sync Caption & Time</span>
      </button>
      <button type="button" onclick="openLoadPresetModal()"
-      onmouseenter="showActionBubble(event, 'Load Custom Selection', 'Load a saved group of Social Media Pages/Accounts from Supabase.')"
+      onmouseenter="showActionBubble(event, 'Load Custom Selection', 'Load a saved group of Social Media Pages/Accounts from PostgreSQL.')"
       onmousemove="movePostTooltip(event)" onmouseleave="hidePostTooltip()"
       class="docked-tab-btn">
       <i class="fas fa-folder-open text-amber-400"></i> <span>Load Custom Selection</span>
@@ -1249,7 +1249,7 @@
     });
     let data = await res.json();
     if (data.status === 'success') {
-     showToast(`💾 Preset "${presetName.trim()}" saved to Supabase!`);
+     showToast(`💾 Preset "${presetName.trim()}" saved to PostgreSQL!`);
     } else {
      alert("❌ Error saving preset: " + (data.message || "Unknown error"));
     }
@@ -1262,7 +1262,7 @@
    hidePostTooltip();
    const container = document.getElementById('preset-list-container');
    openModalWithFade('preset-modal');
-   container.innerHTML = `<div class="text-center py-8 text-slate-400 text-xs"><i class="fas fa-circle-notch fa-spin text-gb-cyan text-2xl mb-2"></i><p>Loading saved presets from Supabase...</p></div>`;
+   container.innerHTML = `<div class="text-center py-8 text-slate-400 text-xs"><i class="fas fa-circle-notch fa-spin text-gb-cyan text-2xl mb-2"></i><p>Loading saved presets from PostgreSQL...</p></div>`;
    try {
     let res = await fetch('/api/presets');
     let data = await res.json();
@@ -2219,7 +2219,7 @@
    },
    'external-api-manager-modal': {
     title: 'Manage External API Keys — Expanded View',
-    subtitle: 'Multi-Workspace Zernio & Cloudinary API Failover Configuration',
+    subtitle: 'Multi-Workspace Zernio & PostgreSQL API Failover Configuration',
     icon: 'fa-key',
     width: 960,
     height: 820,

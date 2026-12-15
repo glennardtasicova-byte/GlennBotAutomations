@@ -127,7 +127,7 @@
       populateNewSmsCrmContactsDropdown();
      }
      if (showFeedback) {
-      showToast(`📒 Synced ${crmContactsList.length} contact(s) from Cloudinary, WhatsApp & Telegram!`);
+      showToast(`📒 Synced ${crmContactsList.length} contact(s) from PostgreSQL, WhatsApp & Telegram!`);
      }
     }
    } catch (e) {
@@ -152,7 +152,7 @@
     }
     return;
    }
-   showToast('🔄 Syncing contacts from Cloudinary, WhatsApp & Telegram and combining duplicate numbers/emails...');
+   showToast('🔄 Syncing contacts from PostgreSQL, WhatsApp & Telegram and combining duplicate numbers/emails...');
    try {
     const res = await fetch('/api/contacts/sync', { method: 'POST' });
     const data = await res.json();
@@ -164,7 +164,7 @@
      if (mergedCount > 0) {
       showToast(`✅ Synced ${crmContactsList.length} contact(s) & combined ${mergedCount} duplicate phone/email record(s) into 1!`);
      } else {
-      showToast(`✅ Synced ${crmContactsList.length} contact(s) from Cloudinary, WhatsApp & Telegram!`);
+      showToast(`✅ Synced ${crmContactsList.length} contact(s) from PostgreSQL, WhatsApp & Telegram!`);
      }
     } else {
      await fetchCrmContacts(true);
@@ -1219,7 +1219,7 @@
  <h4 class="text-sm font-bold text-white">${crmContactsList.length === 0 ? 'No Contacts in CRM Database Yet' : 'No Matching Contacts Found'}</h4>
  <p class="text-xs text-slate-400 max-w-md mt-1">
                             ${crmContactsList.length === 0
-                                ? 'Click "+ Create Contact", click "Import Contacts" (Google Contacts or via Apollo CSV), or click "Sync & Combine" to pull from Cloudinary / WhatsApp / Telegram!'
+                                ? 'Click "+ Create Contact", click "Import Contacts" (Google Contacts or via Apollo CSV), or click "Sync & Combine" to pull from PostgreSQL / WhatsApp / Telegram!'
                                 : 'Try clearing your search or changing the Platform / Category filter above.'}
  </p>
                         ${crmContactsList.length === 0 ? `

@@ -1142,7 +1142,7 @@ async def api_save_user_settings(request: Request):
  "account_label": account_label,
  "updated_at": now_str,
  "settings": norm_settings,
- "message": f"Settings & Theme ('{norm_settings['theme']}') saved to Cloudinary for {account_label}!"
+ "message": f"Settings & Theme ('{norm_settings['theme']}') saved to PostgreSQL for {account_label}!"
  }
 @router.post("/api/auth/register")
 async def api_dashboard_register_account(request: Request):
@@ -2968,7 +2968,7 @@ def _delete_n8n_workflow_sync(workflow_id: str):
  _save_internal_api_to_cloudinary()
  return {
  "status": "success",
- "message": "Workflow automation permanently removed from Database and Cloudinary.",
+ "message": "Workflow automation permanently removed from PostgreSQL.",
  "n8n_workflows": INTERNAL_API_STATE.get("n8n_workflows") or []
  }
 @router.post("/api/internal-api/n8n-webhook")

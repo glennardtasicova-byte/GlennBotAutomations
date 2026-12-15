@@ -855,7 +855,7 @@ def _create_or_update_crm_contact_sync(body: Dict[str, Any], owner_scope: str = 
   })
  return {
  "status": "success",
- "message": f"Contact combined & saved ({matched_reason})!" if (existing_match and matched_reason != "id") else "Contact saved to CRM Database & Cloudinary!",
+ "message": f"Contact combined & saved ({matched_reason})!" if (existing_match and matched_reason != "id") else "Contact saved to CRM PostgreSQL Database!",
  "contact": _with_contact_owner_meta(saved),
  "updated_existing": bool(existing_match),
  "combined_duplicate": bool(existing_match and matched_reason != "id"),

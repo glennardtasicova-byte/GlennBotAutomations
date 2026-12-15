@@ -236,7 +236,7 @@
       </span>
      </div>
      <span id="settings-cloudinary-sync-pill" class="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold shrink-0">
-      <i class="fas fa-check-circle mr-1"></i>Synced to Cloudinary
+      <i class="fas fa-check-circle mr-1"></i>Synced to PostgreSQL
      </span>
     </div>
     <!-- Feature 0: Dashboard Theme & Appearance Selector (Default Cyber Neon / Light Mode / Dark Mode) -->
@@ -251,7 +251,7 @@
       </span>
      </div>
      <p class="text-[11px] text-slate-400 leading-relaxed">
-      Choose your preferred workspace appearance. Fonts and contrast automatically adapt for maximum readability, and your choice is saved to <strong>Cloudinary</strong> specifically for your logged-in account (Client vs. Administrator).
+      Choose your preferred workspace appearance. Fonts and contrast automatically adapt for maximum readability, and your choice is saved to <strong>PostgreSQL</strong> specifically for your logged-in account (Client vs. Administrator).
      </p>
      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
       <!-- Option 1: Default Theme (Cyber Neon) -->
@@ -446,7 +446,7 @@
      Could not generate OAuth link: Could not retrieve or create an External API profile.
     </p>
     <p class="text-[11px] text-slate-400 leading-normal">
-     You have reached the 2-account limit on the current External API key. Click <strong>Manage API</strong> to view your API history or add a new API key to the buffer (auto-saved to Cloudinary).
+     You have reached the 2-account limit on the current External API key. Click <strong>Manage API</strong> to view your API history or add a new API key to the buffer (auto-saved to PostgreSQL).
     </p>
     <div class="pt-2 flex items-center justify-end gap-2.5">
      <button type="button" onclick="openManageApiModal()" class="px-4 py-2 rounded-xl bg-gb-cyan/15 hover:bg-gb-cyan/25 border border-gb-cyan text-gb-cyan text-xs font-bold flex items-center gap-1.5 transition-all shadow-[0_0_12px_rgba(0,240,255,0.2)]">
@@ -490,7 +490,7 @@
    <!-- Add New API Key (Buffer / In Use) Bar -->
    <div class="p-4 sm:px-5 bg-slate-900/75 border-b border-slate-800 space-y-2">
     <label for="new-external-api-key-input" class="text-xs font-semibold text-slate-200 flex items-center justify-between">
-     <span><i class="fas fa-plus-circle text-gb-cyan mr-1.5"></i>Add External API Key (Auto-Saved to Cloudinary)</span>
+     <span><i class="fas fa-plus-circle text-gb-cyan mr-1.5"></i>Add External API Key (Auto-Saved to PostgreSQL)</span>
      <span class="text-[10px] text-slate-400 font-normal">Auto-tagged as <strong>In use</strong> or <strong>Buffer</strong></span>
     </label>
     <div class="flex flex-col sm:flex-row gap-2">
@@ -514,13 +514,13 @@
     <div id="external-api-keys-list" class="space-y-2.5">
      <div class="text-center py-8 text-slate-400 text-xs">
       <i class="fas fa-circle-notch fa-spin text-2xl text-gb-cyan mb-2"></i>
-      <p>Loading API keys from .env and Cloudinary...</p>
+      <p>Loading API keys from .env and PostgreSQL...</p>
      </div>
     </div>
    </div>
    <!-- Footer -->
    <div class="px-5 py-3 border-t border-slate-800 bg-slate-900/90 flex items-center justify-between text-[11px] text-slate-400">
-    <span><i class="fas fa-cloud text-gb-cyan mr-1"></i>Synced with Cloudinary Storage (<code class="text-slate-300">.env</code> key is protected)</span>
+    <span><i class="fas fa-database text-gb-cyan mr-1"></i>Synced with PostgreSQL Database (<code class="text-slate-300">.env</code> key is protected)</span>
     <button type="button" onclick="closeManageApiModal()" class="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-semibold text-xs transition-all">
      Done
     </button>
@@ -762,10 +762,10 @@ POST /api/v1/contacts/sync</pre>
         <div class="space-y-1">
          <div class="text-xs font-extrabold text-emerald-300 flex items-center gap-1.5">
           <i class="fas fa-file-upload"></i>
-          <span>Upload n8n Workflow <code class="text-white">.json</code> File (Auto-Injects API Key &amp; URLs + Stored in Cloudinary)</span>
+          <span>Upload n8n Workflow <code class="text-white">.json</code> File (Auto-Injects API Key &amp; URLs + Stored in PostgreSQL)</span>
          </div>
          <p class="text-[11px] text-slate-400">
-          Upload any n8n <code class="text-emerald-300">.json</code> workflow file. Enter a custom name describing the workflow's purpose, and once saved it will be stored in the Database &amp; <strong>Cloudinary</strong> (and can be deleted anytime).
+          Upload any n8n <code class="text-emerald-300">.json</code> workflow file. Enter a custom name describing the workflow's purpose, and once saved it will be stored in <strong>PostgreSQL</strong> (and can be deleted anytime).
          </p>
         </div>
         <div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -787,7 +787,7 @@ POST /api/v1/contacts/sync</pre>
         <div class="flex items-center justify-between">
          <span class="text-xs font-extrabold text-gb-cyan flex items-center gap-1.5">
           <i class="fas fa-magic"></i>
-          <span id="iapi-new-wf-form-title">Configure Uploaded Workflow &amp; Save to Cloudinary</span>
+          <span id="iapi-new-wf-form-title">Configure Uploaded Workflow &amp; Save to PostgreSQL</span>
          </span>
          <button type="button" onclick="cancelNewUploadedWorkflowForm()" class="text-[11px] text-slate-400 hover:text-white">
           <i class="fas fa-times mr-1"></i>Cancel
@@ -941,7 +941,7 @@ POST /api/v1/contacts/sync</pre>
    </div>
    <!-- Modal Footer -->
    <div class="px-5 py-3 border-t border-slate-800 bg-slate-900/90 flex items-center justify-between text-[11px] text-slate-400">
-    <span><i class="fas fa-shield-alt text-emerald-400 mr-1"></i>Keys &amp; n8n Webhook settings are persisted in Database &amp; Cloudinary</span>
+    <span><i class="fas fa-shield-alt text-emerald-400 mr-1"></i>Keys &amp; n8n Webhook settings are persisted in PostgreSQL</span>
     <button type="button" onclick="closeInternalApiModal()" class="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-semibold text-xs transition-all">
      Close
     </button>

@@ -325,7 +325,7 @@ def get_live_post_details(record_id: str):
    {"id": record_id}
    ).mappings().first()
   if not row:
-   return {"status": "error", "message": "Post record not found in Supabase."}
+   return {"status": "error", "message": "Post record not found in PostgreSQL."}
   r_dict = dict(row)
   if not is_post_account_connected(r_dict):
    if cur_scope != ZERNIO_SCOPE_ADMIN_ALL:

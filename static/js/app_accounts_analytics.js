@@ -46,7 +46,7 @@
    body.innerHTML = `
  <div class="text-center py-10 text-slate-400 text-xs">
  <i class="fas fa-circle-notch fa-spin text-2xl text-gb-cyan mb-2"></i>
-                    <p>Loading connected social media accounts from Supabase...</p>
+                    <p>Loading connected social media accounts from PostgreSQL...</p>
  </div>
             `;
    try {

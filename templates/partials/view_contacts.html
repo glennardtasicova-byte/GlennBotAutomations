@@ -11,7 +11,7 @@
       <div class="flex items-center gap-2 flex-wrap">
        <h2 class="text-sm sm:text-base md:text-lg font-bold tracking-wider uppercase text-white">Contacts &amp; Lead CRM Database</h2>
        <span class="text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 font-semibold flex items-center gap-1">
-        <i class="fas fa-cloud-upload-alt text-[9px]"></i> Synced to DB + Cloudinary
+        <i class="fas fa-database text-[9px]"></i> Synced to PostgreSQL
        </span>
       </div>
       <p class="text-[11px] sm:text-xs text-slate-400">
@@ -113,7 +113,7 @@
       <span>Export CSV</span>
      </button>
      <!-- Sync CRM (Cloudinary + WhatsApp + Telegram + Auto-Combine Duplicates) Button -->
-     <button type="button" onclick="syncAllCrmContactsWithDeduplication()" class="px-3 py-2 rounded-xl bg-gb-cyan/15 hover:bg-gb-cyan/25 border border-gb-cyan/50 text-gb-cyan text-xs font-bold flex items-center gap-1.5 transition-all" title="Sync Contacts from Cloudinary, WhatsApp & Telegram and Auto-Combine Duplicate Phone/Email">
+     <button type="button" onclick="syncAllCrmContactsWithDeduplication()" class="px-3 py-2 rounded-xl bg-gb-cyan/15 hover:bg-gb-cyan/25 border border-gb-cyan/50 text-gb-cyan text-xs font-bold flex items-center gap-1.5 transition-all" title="Sync Contacts from PostgreSQL, WhatsApp & Telegram and Auto-Combine Duplicate Phone/Email">
       <i class="fas fa-sync-alt" id="crm-sync-icon"></i>
       <span>Sync &amp; Combine</span>
      </button>

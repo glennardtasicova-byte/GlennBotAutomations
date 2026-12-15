@@ -167,7 +167,7 @@
    }
    updateCommentsBadges();
    renderCommentsList();
-   showToast(`🗑️ Deleting comment thread from Cloudinary & ${platName}...`);
+   showToast(`🗑️ Deleting comment thread from PostgreSQL & ${platName}...`);
    try {
     const res = await fetch('/api/comments/dismiss', {
      method: 'POST',
@@ -176,7 +176,7 @@
     });
     const data = await res.json();
     if (data && data.status === 'success') {
-     showToast(`🗑️ Comment thread deleted from Cloudinary & ${platName}!`);
+     showToast(`🗑️ Comment thread deleted from PostgreSQL & ${platName}!`);
     } else {
      postComms.forEach(c => {
       deletedCommentIdsLocal.delete(String(c.comment_id));
@@ -229,7 +229,7 @@
    }
    updateCommentsBadges();
    renderCommentsList();
-   showToast(`🗑️ Deleting comment from Cloudinary & ${platName}...`);
+   showToast(`🗑️ Deleting comment from PostgreSQL & ${platName}...`);
    try {
     const res = await fetch('/api/comments/dismiss', {
      method: 'POST',
@@ -238,7 +238,7 @@
     });
     const data = await res.json();
     if (data && data.status === 'success') {
-     showToast(`🗑️ Comment deleted from Cloudinary & ${platName}!`);
+     showToast(`🗑️ Comment deleted from PostgreSQL & ${platName}!`);
     } else {
      deletedCommentIdsLocal.delete(String(commentId));
      if (String(commentId).includes('_')) deletedCommentIdsLocal.delete(String(commentId).split('_').pop());
@@ -301,7 +301,7 @@
    if (selectedRecordId === recordId) {
     syncOpenPostThreadLive(recordId);
    }
-   showToast(`🗑️ Deleting reply from Cloudinary & ${platName}...`);
+   showToast(`🗑️ Deleting reply from PostgreSQL & ${platName}...`);
    try {
     const res = await fetch('/api/comments/delete_reply', {
      method: 'POST',
@@ -314,7 +314,7 @@
     });
     const data = await res.json();
     if (data && data.status === 'success') {
-     showToast(`🗑️ Reply deleted from Cloudinary & ${platName}!`);
+     showToast(`🗑️ Reply deleted from PostgreSQL & ${platName}!`);
     } else {
      deletedCommentIdsLocal.delete(cleanReplyId);
      if (cleanReplyId.includes('_')) deletedCommentIdsLocal.delete(cleanReplyId.split('_').pop());
@@ -334,7 +334,7 @@
    if (commentsList.length === 0) {
     return showToast("✨ Your Comment Notifications are already clean!");
    }
-   if (!confirm(`Clear all ${commentsList.length} notification(s) from your tab?\n\n(They will be hidden from the Notification tab and saved to Cloudinary, and will only reappear when a new comment arrives—with the full comment history intact!)`)) return;
+   if (!confirm(`Clear all ${commentsList.length} notification(s) from your tab?\n\n(They will be hidden from the Notification tab and saved to PostgreSQL, and will only reappear when a new comment arrives—with the full comment history intact!)`)) return;
    const allCids = commentsList.map(c => c.comment_id);
    commentsList = [];
    selectedRecordId = null;

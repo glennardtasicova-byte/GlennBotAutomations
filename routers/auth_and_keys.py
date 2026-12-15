@@ -280,7 +280,7 @@ def add_external_api_key_to_pool(payload: ExternalApiKeyPayload, request: Reques
   EXTERNAL_KEYS_STATE["preferred_active_key"] = new_key
  saved_ok = sync_external_keys_to_cloudinary()
  if not saved_ok:
-  return {"status": "error", "message": "Failed to save External API Key to Cloudinary."}
+  return {"status": "error", "message": "Failed to save External API Key to PostgreSQL."}
  ZERNIO_ACCOUNTS_CACHE["last_fetched"] = 0.0
  CONNECTED_ACCOUNTS_CACHE["last_fetched"] = 0.0
  ZERNIO_POSTS_CACHE["last_fetched"] = 0.0
@@ -292,7 +292,7 @@ def add_external_api_key_to_pool(payload: ExternalApiKeyPayload, request: Reques
  assigned_status = added_info["status"] if added_info else ("In use" if all_previous_full else "Buffer")
  return {
  "status": "success",
- "message": f"External API Key saved to Cloudinary as '{assigned_status}'!",
+ "message": f"External API Key saved to PostgreSQL as '{assigned_status}'!",
  "masked_key": _mask_api_key(new_key),
  "assigned_status": assigned_status,
  "total_keys": len(updated_pool),
@@ -416,7 +416,7 @@ def delete_external_api_key_from_cloudinary(key_id: str, request: Request):
    history_res = get_external_api_keys_history(request=request, refresh=True)
    history_res["removed_accounts_count"] = removed_accounts_count
    return history_res
- return JSONResponse({"status": "error", "message": "API key not found in Cloudinary."}, status_code=404)
+ return JSONResponse({"status": "error", "message": "API key not found in PostgreSQL."}, status_code=404)
 @router.get("/api/social/accounts")
 def get_social_accounts():
  connected = refresh_connected_accounts_cache(force=True)

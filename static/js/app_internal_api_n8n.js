@@ -598,7 +598,7 @@
  <i class="fas fa-download"></i>
  <span>.json</span>
  </button>
- <button type="button" onclick="deleteSingleN8nWorkflowCard('${wfId}')" class="px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 border border-rose-500/50 text-rose-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer" title="Delete Workflow from Dashboard & Cloudinary">
+ <button type="button" onclick="deleteSingleN8nWorkflowCard('${wfId}')" class="px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 border border-rose-500/50 text-rose-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer" title="Delete Workflow from Dashboard & PostgreSQL">
  <i class="fas fa-trash-alt"></i>
  <span>Delete</span>
  </button>
@@ -747,7 +747,7 @@
      const saveData = await saveRes.json();
      if (saveData.status === 'success') {
       renderN8nWorkflowsList(saveData.n8n_workflows || []);
-      showToast(`✅ Auto-injected API Key & URLs into '${preservedName}' (Saved to Cloudinary)!`);
+      showToast(`✅ Auto-injected API Key & URLs into '${preservedName}' (Saved to PostgreSQL)!`);
      }
      inputEl.value = '';
      return;
@@ -850,7 +850,7 @@
    const analysis = pendingUploadedWorkflowJson ? pendingUploadedWorkflowJson.analysis : {};
    if (btn) {
     btn.disabled = true;
-    btn.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> Saving to Cloudinary...`;
+    btn.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> Saving to PostgreSQL...`;
    }
    try {
     const res = await fetch('/api/internal-api/n8n-workflows/save', {
@@ -870,7 +870,7 @@
     if (data.status === 'success') {
      cancelNewUploadedWorkflowForm();
      renderN8nWorkflowsList(data.n8n_workflows || []);
-     showToast(`✅ Saved '${nameVal}' to Database & Cloudinary!`);
+     showToast(`✅ Saved '${nameVal}' to PostgreSQL!`);
     } else {
      showToast('⚠️ ' + (data.message || 'Could not save workflow.'));
     }
@@ -1000,7 +1000,7 @@
     const data = await res.json();
     if (data.status === 'success') {
      renderN8nWorkflowsList(data.n8n_workflows || []);
-     showToast('🗑️ Workflow automation deleted from Dashboard & Cloudinary!');
+     showToast('🗑️ Workflow automation deleted from Dashboard & PostgreSQL!');
     }
    } catch (_) {
     showToast('⚠️ Could not delete workflow automation.');
