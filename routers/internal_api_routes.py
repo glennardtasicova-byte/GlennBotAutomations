@@ -866,25 +866,29 @@ def _ensure_internal_api_table():
 def _save_internal_api_to_cloudinary():
  try:
   with INTERNAL_API_LOCK:
-   payload = {
-   "keys": list(INTERNAL_API_STATE.get("keys") or []),
+   updated_ts = datetime.now(MANILA_TZ).isoformat()
+   meta_payload = {
    "n8n_webhook_url": INTERNAL_API_STATE.get("n8n_webhook_url") or "",
    "n8n_webhook_secret": INTERNAL_API_STATE.get("n8n_webhook_secret") or "",
    "n8n_events": dict(INTERNAL_API_STATE.get("n8n_events") or {}),
-   "n8n_workflows": list(INTERNAL_API_STATE.get("n8n_workflows") or []),
    "deleted_workflow_ids": list(INTERNAL_API_STATE.get("deleted_workflow_ids") or []),
-   "updated_at": datetime.now(MANILA_TZ).isoformat()
+   "updated_at": updated_ts
    }
-  raw_bytes = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
-  cloudinary.uploader.upload(
-  io.BytesIO(raw_bytes),
-  resource_type="raw",
-  public_id=INTERNAL_API_CLOUDINARY_PUBLIC_ID,
-  overwrite=True,
-  invalidate=True
-  )
+   payload = dict(meta_payload)
+   payload["keys"] = list(INTERNAL_API_STATE.get("keys") or [])
+   payload["n8n_workflows"] = list(INTERNAL_API_STATE.get("n8n_workflows") or [])
+  db_save_kv_state("internal_api_meta_v1", meta_payload)
+  if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+   raw_bytes = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+   cloudinary.uploader.upload(
+   io.BytesIO(raw_bytes),
+   resource_type="raw",
+   public_id=INTERNAL_API_CLOUDINARY_PUBLIC_ID,
+   overwrite=True,
+   invalidate=True
+   )
  except Exception as e:
-  print(f"[InternalAPI] Cloudinary backup warning: {e}")
+  print(f"[InternalAPI] State backup warning: {e}")
 _save_internal_api_state = _save_internal_api_to_cloudinary
 def _upsert_n8n_workflow_in_db(wf_obj: Dict[str, Any], sync_cloud: bool = True) -> Dict[str, Any]:
  _ensure_internal_api_table()
@@ -1077,31 +1081,51 @@ def _load_internal_api_state(force_cloud: bool = False) -> Dict[str, Any]:
     })
  except Exception as e:
   print(f"[InternalAPI] DB read warning: {e}")
+ db_meta = db_load_kv_state("internal_api_meta_v1")
+ db_deleted_wf_ids: List[str] = []
+ if isinstance(db_meta, dict):
+  if isinstance(db_meta.get("deleted_workflow_ids"), list):
+   db_deleted_wf_ids = [str(x).strip() for x in db_meta["deleted_workflow_ids"] if str(x).strip()]
+  if db_meta.get("n8n_webhook_url") is not None and not INTERNAL_API_STATE.get("n8n_webhook_url"):
+   INTERNAL_API_STATE["n8n_webhook_url"] = str(db_meta.get("n8n_webhook_url") or "").strip()
+  if db_meta.get("n8n_webhook_secret"):
+   INTERNAL_API_STATE["n8n_webhook_secret"] = str(db_meta.get("n8n_webhook_secret")).strip()
+  if isinstance(db_meta.get("n8n_events"), dict):
+   INTERNAL_API_STATE["n8n_events"].update(db_meta["n8n_events"])
  cloud_keys: List[Dict[str, Any]] = []
  cloud_workflows: List[Dict[str, Any]] = []
- cloud_deleted_wf_ids: List[str] = []
- try:
-  res_info = cloudinary.api.resource(INTERNAL_API_CLOUDINARY_PUBLIC_ID, resource_type="raw")
-  sec_url = res_info.get("secure_url")
-  if sec_url:
-   r = HTTP_SESSION.get(f"{sec_url}?_t={int(time.time())}", timeout=10)
-   if r.status_code == 200:
-    c_data = r.json()
-    if isinstance(c_data, dict):
-     if isinstance(c_data.get("keys"), list):
-      cloud_keys = c_data["keys"]
-     if isinstance(c_data.get("n8n_workflows"), list):
-      cloud_workflows = c_data["n8n_workflows"]
-     if isinstance(c_data.get("deleted_workflow_ids"), list):
-      cloud_deleted_wf_ids = [str(x).strip() for x in c_data["deleted_workflow_ids"] if str(x).strip()]
-     if c_data.get("n8n_webhook_url") is not None and not INTERNAL_API_STATE.get("n8n_webhook_url"):
-      INTERNAL_API_STATE["n8n_webhook_url"] = str(c_data.get("n8n_webhook_url") or "").strip()
-     if c_data.get("n8n_webhook_secret"):
-      INTERNAL_API_STATE["n8n_webhook_secret"] = str(c_data.get("n8n_webhook_secret")).strip()
-     if isinstance(c_data.get("n8n_events"), dict):
-      INTERNAL_API_STATE["n8n_events"].update(c_data["n8n_events"])
- except Exception:
-  pass
+ cloud_deleted_wf_ids: List[str] = list(db_deleted_wf_ids)
+ if (not isinstance(db_meta, dict) or force_cloud) and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  try:
+   res_info = cloudinary.api.resource(INTERNAL_API_CLOUDINARY_PUBLIC_ID, resource_type="raw")
+   sec_url = res_info.get("secure_url")
+   if sec_url:
+    r = HTTP_SESSION.get(f"{sec_url}?_t={int(time.time())}", timeout=10)
+    if r.status_code == 200:
+     c_data = r.json()
+     if isinstance(c_data, dict):
+      if isinstance(c_data.get("keys"), list):
+       cloud_keys = c_data["keys"]
+      if isinstance(c_data.get("n8n_workflows"), list):
+       cloud_workflows = c_data["n8n_workflows"]
+      if isinstance(c_data.get("deleted_workflow_ids"), list):
+       cloud_deleted_wf_ids.extend([str(x).strip() for x in c_data["deleted_workflow_ids"] if str(x).strip()])
+      if c_data.get("n8n_webhook_url") is not None and not INTERNAL_API_STATE.get("n8n_webhook_url"):
+       INTERNAL_API_STATE["n8n_webhook_url"] = str(c_data.get("n8n_webhook_url") or "").strip()
+      if c_data.get("n8n_webhook_secret"):
+       INTERNAL_API_STATE["n8n_webhook_secret"] = str(c_data.get("n8n_webhook_secret")).strip()
+      if isinstance(c_data.get("n8n_events"), dict):
+       INTERNAL_API_STATE["n8n_events"].update(c_data["n8n_events"])
+      if not isinstance(db_meta, dict):
+       db_save_kv_state("internal_api_meta_v1", {
+       "n8n_webhook_url": INTERNAL_API_STATE.get("n8n_webhook_url") or "",
+       "n8n_webhook_secret": INTERNAL_API_STATE.get("n8n_webhook_secret") or "",
+       "n8n_events": dict(INTERNAL_API_STATE.get("n8n_events") or {}),
+       "deleted_workflow_ids": list(set(cloud_deleted_wf_ids)),
+       "updated_at": datetime.now(MANILA_TZ).isoformat()
+       })
+  except Exception:
+   pass
  merged_map: Dict[str, Dict[str, Any]] = {}
  for k_item in cloud_keys + db_keys:
   if not isinstance(k_item, dict):

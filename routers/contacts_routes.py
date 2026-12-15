@@ -372,6 +372,8 @@ def _ensure_crm_contacts_table():
  except Exception as e:
   print(f"[ContactsCRM] Table init warning: {e}")
 def _save_crm_contacts_to_cloudinary():
+ if not (CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET):
+  return
  try:
   with CONTACTS_CRM_LOCK:
    contacts_snapshot = list(CONTACTS_CRM_STATE.get("contacts") or [])
@@ -657,17 +659,18 @@ def _load_crm_contacts_state(force_cloud: bool = False):
  except Exception as e:
   print(f"[ContactsCRM] DB read warning: {e}")
  cloud_contacts = []
- try:
-  res_info = cloudinary.api.resource(CONTACTS_CLOUDINARY_PUBLIC_ID, resource_type="raw")
-  sec_url = res_info.get("secure_url")
-  if sec_url:
-   r = HTTP_SESSION.get(f"{sec_url}?_t={int(time.time())}", timeout=10)
-   if r.status_code == 200:
-    c_data = r.json()
-    if isinstance(c_data.get("contacts"), list):
-     cloud_contacts = c_data["contacts"]
- except Exception:
-  pass
+ if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  try:
+   res_info = cloudinary.api.resource(CONTACTS_CLOUDINARY_PUBLIC_ID, resource_type="raw")
+   sec_url = res_info.get("secure_url")
+   if sec_url:
+    r = HTTP_SESSION.get(f"{sec_url}?_t={int(time.time())}", timeout=10)
+    if r.status_code == 200:
+     c_data = r.json()
+     if isinstance(c_data.get("contacts"), list):
+      cloud_contacts = c_data["contacts"]
+  except Exception:
+   pass
  merged_map = {}
  for item in cloud_contacts + db_contacts:
   cid = str(item.get("id") or "").strip()

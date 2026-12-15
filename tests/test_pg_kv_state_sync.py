@@ -304,6 +304,110 @@ class TestPostgreSQLKVStateSync(unittest.TestCase):
         ])
         self.assertEqual(db_mod.db_list_kv_state_keys(), expected_11)
 
+    def test_04_email_internal_contacts_persist_with_cloudinary_disabled(self):
+        import routers.email_accounts_routes as email_routes
+        import routers.internal_api_routes as internal_routes
+        import routers.contacts_routes as contacts_routes
+
+        snap_email = copy.deepcopy(email_routes.EMAIL_HUB_STATE)
+        snap_internal = copy.deepcopy(internal_routes.INTERNAL_API_STATE)
+        snap_contacts = copy.deepcopy(contacts_routes.CONTACTS_CRM_STATE)
+        orig_email_engine = email_routes.db_engine
+        orig_internal_engine = internal_routes.db_engine
+        orig_contacts_engine = contacts_routes.db_engine
+        try:
+            email_routes.db_engine = db_mod.db_engine
+            internal_routes.db_engine = db_mod.db_engine
+            contacts_routes.db_engine = db_mod.db_engine
+            email_routes.EMAIL_HUB_STATE["table_initialized"] = False
+            internal_routes.INTERNAL_API_STATE["table_initialized"] = False
+            contacts_routes.CONTACTS_CRM_STATE["table_initialized"] = False
+
+            # 1. Email Hub metadata persists to PostgreSQL & reloads with ZERO Cloudinary calls
+            with (
+                patch.object(email_routes, "CLOUDINARY_CLOUD_NAME", ""),
+                patch.object(email_routes, "CLOUDINARY_API_KEY", ""),
+                patch.object(email_routes, "CLOUDINARY_API_SECRET", ""),
+                patch.object(email_routes.cloudinary.uploader, "upload") as m_em_up,
+                patch.object(email_routes.cloudinary.api, "resource") as m_em_res,
+                patch.dict(os.environ, {"COMPOSIO_API_KEY": ""}, clear=False),
+            ):
+                email_routes.EMAIL_HUB_STATE["composio_api_key"] = "comp_live_test_123"
+                email_routes.EMAIL_HUB_STATE["composio_webhook_url"] = "https://bot.example/wh"
+                email_routes.EMAIL_HUB_STATE["composio_webhook_secret"] = "sec_wh_99"
+                email_routes.EMAIL_HUB_STATE["gmail_auth_config_id"] = "ac_gmail_1"
+                email_routes.EMAIL_HUB_STATE["microsoft_auth_config_id"] = "ac_ms_2"
+                email_routes.EMAIL_HUB_STATE["inbox_snapshots"] = {
+                    "acc1:inbox": {"ts": 12345.0, "messages": [{"id": "msg_1", "subject": "Hi"}], "next_page_token": "", "result_size_estimate": 1}
+                }
+                email_routes._save_email_hub_to_cloudinary()
+                m_em_up.assert_not_called()
+
+                email_routes.EMAIL_HUB_STATE["composio_api_key"] = ""
+                email_routes.EMAIL_HUB_STATE["composio_webhook_url"] = ""
+                email_routes.EMAIL_HUB_STATE["composio_webhook_secret"] = ""
+                email_routes.EMAIL_HUB_STATE["gmail_auth_config_id"] = ""
+                email_routes.EMAIL_HUB_STATE["microsoft_auth_config_id"] = ""
+                email_routes.EMAIL_HUB_STATE["inbox_snapshots"] = {}
+                email_routes.EMAIL_HUB_STATE["loaded_from_cloud"] = False
+                st = email_routes._load_email_hub_state(force_cloud=True)
+                m_em_res.assert_not_called()
+                self.assertEqual(st["composio_api_key"], "comp_live_test_123")
+                self.assertEqual(st["gmail_auth_config_id"], "ac_gmail_1")
+                self.assertEqual(st["microsoft_auth_config_id"], "ac_ms_2")
+                self.assertIn("acc1:inbox", st["inbox_snapshots"])
+
+            # 2. Internal API metadata persists to PostgreSQL & reloads with ZERO Cloudinary calls
+            with (
+                patch.object(internal_routes, "CLOUDINARY_CLOUD_NAME", ""),
+                patch.object(internal_routes, "CLOUDINARY_API_KEY", ""),
+                patch.object(internal_routes, "CLOUDINARY_API_SECRET", ""),
+                patch.object(internal_routes.cloudinary.uploader, "upload") as m_in_up,
+                patch.object(internal_routes.cloudinary.api, "resource") as m_in_res,
+            ):
+                internal_routes.INTERNAL_API_STATE["n8n_webhook_url"] = "https://n8n.example/hook"
+                internal_routes.INTERNAL_API_STATE["n8n_webhook_secret"] = "n8n_sec_7"
+                internal_routes.INTERNAL_API_STATE["n8n_events"] = {"comment.new": True}
+                internal_routes.INTERNAL_API_STATE["deleted_workflow_ids"] = ["wf_deleted_old"]
+                internal_routes._save_internal_api_to_cloudinary()
+                m_in_up.assert_not_called()
+
+                internal_routes.INTERNAL_API_STATE["n8n_webhook_url"] = ""
+                internal_routes.INTERNAL_API_STATE["n8n_webhook_secret"] = ""
+                internal_routes.INTERNAL_API_STATE["n8n_events"] = {}
+                internal_routes.INTERNAL_API_STATE["deleted_workflow_ids"] = []
+                internal_routes.INTERNAL_API_STATE["loaded_from_cloud"] = False
+                ist = internal_routes._load_internal_api_state(force_cloud=True)
+                m_in_res.assert_not_called()
+                self.assertEqual(ist["n8n_webhook_url"], "https://n8n.example/hook")
+                self.assertEqual(ist["n8n_webhook_secret"], "n8n_sec_7")
+                self.assertTrue(ist["n8n_events"].get("comment.new"))
+                self.assertIn("wf_deleted_old", ist["deleted_workflow_ids"])
+
+            # 3. Contacts CRM skips Cloudinary cleanly without calling upload/resource
+            with (
+                patch.object(contacts_routes, "CLOUDINARY_CLOUD_NAME", ""),
+                patch.object(contacts_routes, "CLOUDINARY_API_KEY", ""),
+                patch.object(contacts_routes, "CLOUDINARY_API_SECRET", ""),
+                patch.object(contacts_routes.cloudinary.uploader, "upload") as m_ct_up,
+                patch.object(contacts_routes.cloudinary.api, "resource") as m_ct_res,
+            ):
+                contacts_routes._save_crm_contacts_to_cloudinary()
+                contacts_routes.CONTACTS_CRM_STATE["loaded_from_cloud"] = False
+                contacts_routes._load_crm_contacts_state(force_cloud=True)
+                m_ct_up.assert_not_called()
+                m_ct_res.assert_not_called()
+        finally:
+            email_routes.db_engine = orig_email_engine
+            internal_routes.db_engine = orig_internal_engine
+            contacts_routes.db_engine = orig_contacts_engine
+            email_routes.EMAIL_HUB_STATE.clear()
+            email_routes.EMAIL_HUB_STATE.update(snap_email)
+            internal_routes.INTERNAL_API_STATE.clear()
+            internal_routes.INTERNAL_API_STATE.update(snap_internal)
+            contacts_routes.CONTACTS_CRM_STATE.clear()
+            contacts_routes.CONTACTS_CRM_STATE.update(snap_contacts)
+
 
 if __name__ == "__main__":
     unittest.main()

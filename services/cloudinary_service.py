@@ -1110,7 +1110,7 @@ def cleanup_cloudinary(media_items):
     gd_fid = str(m.get("gdrive_file_id") or extract_gdrive_file_id_from_url(raw_url) or "").strip()
     gd_fname = str(m.get("gdrive_file_name") or m.get("public_id") or "").strip()
     delete_media_from_gdrive(gd_fid, gd_fname)
-   elif m.get("public_id"):
+   elif m.get("public_id") and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
     cloudinary.uploader.destroy(m["public_id"], resource_type=m.get("type", "video"))
     print(f"[🧹 CLOUDINARY LEGACY CLEANUP] Deleted published media file: {m.get('public_id')}")
   except Exception:

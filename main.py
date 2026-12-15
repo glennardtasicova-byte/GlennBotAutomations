@@ -469,6 +469,8 @@ def _backfill_all_kv_states_to_db_once() -> None:
   _load_automations_canvas_state,
   _load_paypal_backend_config,
  )
+ from routers.email_accounts_routes import _load_email_hub_state
+ from routers.internal_api_routes import _load_internal_api_state
  loaders = [
   ("automations_canvas_workflows_v1", _load_automations_canvas_state),
   ("paypal_config_v1", _load_paypal_backend_config),
@@ -481,6 +483,8 @@ def _backfill_all_kv_states_to_db_once() -> None:
   ("registered_user_external_keys_v1", load_registered_user_ext_keys_store),
   ("comments_notifications_v1", load_comments_store_from_cloudinary),
   ("messages_inbox_v1", load_messages_store_from_cloudinary),
+  ("email_hub_meta_v1", _load_email_hub_state),
+  ("internal_api_meta_v1", _load_internal_api_state),
  ]
  backfilled = 0
  for state_key, loader_fn in loaders:

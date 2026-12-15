@@ -2056,21 +2056,22 @@ account_id: str = Form("")
    )
    if z_res and z_res.get("url"):
     return str(z_res["url"]).strip()
-   # 2. Fallback: Cloudinary upload (supports image, video, and raw files)
-   try:
-    res_type = "image" if detected_type == "image" else ("video" if detected_type in ("video", "audio") else "raw")
-    c_res = cloudinary.uploader.upload(
-    io.BytesIO(file_bytes),
-    resource_type=res_type,
-    public_id=re.sub(r"[^a-zA-Z0-9._-]", "_", orig_name),
-    use_filename=True,
-    unique_filename=True,
-    folder="glennbot_dm_attachments"
-    )
-    if c_res and c_res.get("secure_url"):
-     return str(c_res["secure_url"]).strip()
-   except Exception as c_err:
-    print(f"[⚠️ DM ATTACHMENT CLOUDINARY FALLBACK WARNING]: {c_err}")
+   # 2. Fallback: Cloudinary upload (only if Cloudinary credentials are configured)
+   if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+    try:
+     res_type = "image" if detected_type == "image" else ("video" if detected_type in ("video", "audio") else "raw")
+     c_res = cloudinary.uploader.upload(
+     io.BytesIO(file_bytes),
+     resource_type=res_type,
+     public_id=re.sub(r"[^a-zA-Z0-9._-]", "_", orig_name),
+     use_filename=True,
+     unique_filename=True,
+     folder="glennbot_dm_attachments"
+     )
+     if c_res and c_res.get("secure_url"):
+      return str(c_res["secure_url"]).strip()
+    except Exception as c_err:
+     print(f"[⚠️ DM ATTACHMENT CLOUDINARY FALLBACK WARNING]: {c_err}")
    # 3. Secondary Fallback: Google Drive Vault upload
    temp_fid = f"dm_att_{int(time.time() * 1000)}"
    up_info = _upload_vault_file_bytes_with_fallback(

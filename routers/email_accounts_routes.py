@@ -283,32 +283,64 @@ def _save_email_hub_to_cloudinary():
     "next_page_token": snap_val.get("next_page_token", ""),
     "result_size_estimate": snap_val.get("result_size_estimate", 0)
     }
-  payload = {
+  updated_ts = datetime.now(MANILA_TZ).isoformat()
+  meta_payload = {
   "composio_api_key": EMAIL_HUB_STATE.get("composio_api_key") or DEFAULT_COMPOSIO_API_KEY,
   "composio_webhook_url": EMAIL_HUB_STATE.get("composio_webhook_url") or DEFAULT_COMPOSIO_WEBHOOK_URL,
   "composio_webhook_secret": EMAIL_HUB_STATE.get("composio_webhook_secret") or DEFAULT_COMPOSIO_WEBHOOK_SECRET,
   "gmail_auth_config_id": EMAIL_HUB_STATE.get("gmail_auth_config_id") or "",
   "microsoft_auth_config_id": EMAIL_HUB_STATE.get("microsoft_auth_config_id") or "",
-  "accounts": EMAIL_HUB_STATE.get("accounts") or [],
   "inbox_snapshots": compact_snapshots,
-  "updated_at": datetime.now(MANILA_TZ).isoformat()
+  "updated_at": updated_ts
   }
-  raw_bytes = json.dumps(payload, indent=2).encode("utf-8")
-  cloudinary.uploader.upload(
-  io.BytesIO(raw_bytes),
-  resource_type="raw",
-  public_id=EMAIL_CLOUDINARY_PUBLIC_ID,
-  overwrite=True,
-  invalidate=True
-  )
+  db_save_kv_state("email_hub_meta_v1", meta_payload)
+  if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+   payload = dict(meta_payload)
+   payload["accounts"] = EMAIL_HUB_STATE.get("accounts") or []
+   raw_bytes = json.dumps(payload, indent=2).encode("utf-8")
+   cloudinary.uploader.upload(
+   io.BytesIO(raw_bytes),
+   resource_type="raw",
+   public_id=EMAIL_CLOUDINARY_PUBLIC_ID,
+   overwrite=True,
+   invalidate=True
+   )
  except Exception as e:
-  print(f"[EmailHub] Cloudinary backup warning: {e}")
+  print(f"[EmailHub] State backup warning: {e}")
+def _apply_email_hub_meta_dict(c_data: Dict[str, Any]) -> None:
+ if not isinstance(c_data, dict):
+  return
+ env_comp_key = os.getenv("COMPOSIO_API_KEY", "").strip()
+ if env_comp_key:
+  EMAIL_HUB_STATE["composio_api_key"] = env_comp_key
+ elif c_data.get("composio_api_key"):
+  EMAIL_HUB_STATE["composio_api_key"] = str(c_data["composio_api_key"]).strip()
+ if c_data.get("composio_webhook_url"):
+  EMAIL_HUB_STATE["composio_webhook_url"] = str(c_data["composio_webhook_url"]).strip()
+ if c_data.get("composio_webhook_secret"):
+  EMAIL_HUB_STATE["composio_webhook_secret"] = str(c_data["composio_webhook_secret"]).strip()
+ if c_data.get("gmail_auth_config_id"):
+  EMAIL_HUB_STATE["gmail_auth_config_id"] = str(c_data["gmail_auth_config_id"]).strip()
+ if c_data.get("microsoft_auth_config_id"):
+  EMAIL_HUB_STATE["microsoft_auth_config_id"] = str(c_data["microsoft_auth_config_id"]).strip()
+ if isinstance(c_data.get("inbox_snapshots"), dict):
+  with EMAIL_HUB_LOCK:
+   for sk, sv in c_data["inbox_snapshots"].items():
+    if isinstance(sv, dict) and sv.get("messages"):
+     if sk not in EMAIL_HUB_STATE["inbox_snapshots"]:
+      EMAIL_HUB_STATE["inbox_snapshots"][sk] = sv
+     snap_acc_id = str(sk).split(":")[0].strip()
+     if snap_acc_id and ":inbox" in str(sk):
+      seen_set_init = EMAIL_HUB_STATE["seen_message_ids_by_account"].setdefault(snap_acc_id, set())
+      for sm in (sv.get("messages") or []):
+       if isinstance(sm, dict) and sm.get("id"):
+        seen_set_init.add(str(sm["id"]).strip())
 def _load_email_hub_state(force_cloud: bool = False):
  _ensure_email_accounts_table()
  with EMAIL_HUB_LOCK:
   if EMAIL_HUB_STATE["loaded_from_cloud"] and not force_cloud:
    return EMAIL_HUB_STATE
- # 1. Load from DB using SQLAlchemy db_engine
+ # 1. Load accounts & metadata from PostgreSQL first
  db_accounts = []
  try:
   with db_engine.connect() as conn:
@@ -338,44 +370,35 @@ def _load_email_hub_state(force_cloud: bool = False):
     })
  except Exception as e:
   print(f"[EmailHub] DB read warning: {e}")
- # 2. Load from Cloudinary if DB is empty or force_cloud
+ db_meta = db_load_kv_state("email_hub_meta_v1")
+ if isinstance(db_meta, dict):
+  _apply_email_hub_meta_dict(db_meta)
+ # 2. Optional legacy Cloudinary fallback/backfill ONLY when credentials are configured
  cloud_accounts = []
- try:
-  res_info = cloudinary.api.resource(EMAIL_CLOUDINARY_PUBLIC_ID, resource_type="raw")
-  sec_url = res_info.get("secure_url")
-  if sec_url:
-   r = HTTP_SESSION.get(f"{sec_url}?_t={int(time.time())}", timeout=10)
-   if r.status_code == 200:
-    c_data = r.json()
-    env_comp_key = os.getenv("COMPOSIO_API_KEY", "").strip()
-    if env_comp_key:
-     EMAIL_HUB_STATE["composio_api_key"] = env_comp_key
-    elif c_data.get("composio_api_key"):
-     EMAIL_HUB_STATE["composio_api_key"] = str(c_data["composio_api_key"]).strip()
-    if c_data.get("composio_webhook_url"):
-     EMAIL_HUB_STATE["composio_webhook_url"] = str(c_data["composio_webhook_url"]).strip()
-    if c_data.get("composio_webhook_secret"):
-     EMAIL_HUB_STATE["composio_webhook_secret"] = str(c_data["composio_webhook_secret"]).strip()
-    if c_data.get("gmail_auth_config_id"):
-     EMAIL_HUB_STATE["gmail_auth_config_id"] = str(c_data["gmail_auth_config_id"]).strip()
-    if c_data.get("microsoft_auth_config_id"):
-     EMAIL_HUB_STATE["microsoft_auth_config_id"] = str(c_data["microsoft_auth_config_id"]).strip()
-    if isinstance(c_data.get("accounts"), list):
-     cloud_accounts = c_data["accounts"]
-    if isinstance(c_data.get("inbox_snapshots"), dict):
-     with EMAIL_HUB_LOCK:
-      for sk, sv in c_data["inbox_snapshots"].items():
-       if isinstance(sv, dict) and sv.get("messages"):
-        if sk not in EMAIL_HUB_STATE["inbox_snapshots"]:
-         EMAIL_HUB_STATE["inbox_snapshots"][sk] = sv
-        snap_acc_id = str(sk).split(":")[0].strip()
-        if snap_acc_id and ":inbox" in str(sk):
-         seen_set_init = EMAIL_HUB_STATE["seen_message_ids_by_account"].setdefault(snap_acc_id, set())
-         for sm in (sv.get("messages") or []):
-          if isinstance(sm, dict) and sm.get("id"):
-           seen_set_init.add(str(sm["id"]).strip())
- except Exception:
-  pass
+ if (not isinstance(db_meta, dict) or force_cloud) and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+  try:
+   res_info = cloudinary.api.resource(EMAIL_CLOUDINARY_PUBLIC_ID, resource_type="raw")
+   sec_url = res_info.get("secure_url")
+   if sec_url:
+    r = HTTP_SESSION.get(f"{sec_url}?_t={int(time.time())}", timeout=10)
+    if r.status_code == 200:
+     c_data = r.json()
+     if isinstance(c_data, dict):
+      _apply_email_hub_meta_dict(c_data)
+      if isinstance(c_data.get("accounts"), list):
+       cloud_accounts = c_data["accounts"]
+      if not isinstance(db_meta, dict):
+       db_save_kv_state("email_hub_meta_v1", {
+       "composio_api_key": EMAIL_HUB_STATE.get("composio_api_key") or DEFAULT_COMPOSIO_API_KEY,
+       "composio_webhook_url": EMAIL_HUB_STATE.get("composio_webhook_url") or DEFAULT_COMPOSIO_WEBHOOK_URL,
+       "composio_webhook_secret": EMAIL_HUB_STATE.get("composio_webhook_secret") or DEFAULT_COMPOSIO_WEBHOOK_SECRET,
+       "gmail_auth_config_id": EMAIL_HUB_STATE.get("gmail_auth_config_id") or "",
+       "microsoft_auth_config_id": EMAIL_HUB_STATE.get("microsoft_auth_config_id") or "",
+       "inbox_snapshots": c_data.get("inbox_snapshots") if isinstance(c_data.get("inbox_snapshots"), dict) else {},
+       "updated_at": datetime.now(MANILA_TZ).isoformat()
+       })
+  except Exception:
+   pass
  # Deduplicate by email_address (case-insensitive) and prefer real email addresses over @connected.account placeholders
  merged_by_email: Dict[str, Dict[str, Any]] = {}
  duplicate_ids_to_prune: List[str] = []

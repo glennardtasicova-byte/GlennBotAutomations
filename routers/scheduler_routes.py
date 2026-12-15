@@ -789,10 +789,12 @@ vault_media_file_ids: Optional[List[str]] = None
      gd_vid = upload_media_to_gdrive(media_bytes, media_filename, media_type="video", is_thumb=False)
      media_items.append(gd_vid)
      preview_url = gd_vid["url"]
-    else:
+    elif CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
      res = cloudinary.uploader.upload(io.BytesIO(media_bytes), resource_type="video", folder="glennbot")
      media_items.append({'url': res['secure_url'], 'public_id': res['public_id'], 'type': 'video', 'storage': 'cloudinary'})
      preview_url = res['secure_url']
+    else:
+     raise RuntimeError("Video upload failed: Zernio upload was unavailable and neither Google Drive nor Cloudinary is configured.")
    if (vault_thumb_file_id or "").strip():
     vt_item = _transfer_vault_file_to_zernio_media_item(
     file_id=vault_thumb_file_id.strip(),
@@ -824,7 +826,7 @@ vault_media_file_ids: Optional[List[str]] = None
      media_items.append(gd_thumb)
      preview_url = gd_thumb["url"]
      print(f"[✅ GOOGLE DRIVE THUMBNAIL UPLOADED] Platform: {platform.upper()} | URL: {gd_thumb['url']}")
-    else:
+    elif CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
      try:
       # Normalize thumbnail to JPEG so Facebook, Instagram, YouTube, and TikTok always accept the image format
       res_t = cloudinary.uploader.upload(io.BytesIO(thumb_bytes), resource_type="image", folder="glennbot", format="jpg")
@@ -833,6 +835,8 @@ vault_media_file_ids: Optional[List[str]] = None
      media_items.append({'url': res_t['secure_url'], 'public_id': res_t['public_id'], 'type': 'image', 'is_thumb': True, 'storage': 'cloudinary'})
      preview_url = res_t['secure_url']
      print(f"[✅ CLOUDINARY THUMBNAIL UPLOADED] Platform: {platform.upper()} | URL: {res_t['secure_url']}")
+    else:
+     raise RuntimeError("Thumbnail upload failed: Zernio upload was unavailable and neither Google Drive nor Cloudinary is configured.")
   elif post_type == 'image':
    if vault_media_file_ids:
     for vf_id in vault_media_file_ids:
@@ -872,11 +876,13 @@ vault_media_file_ids: Optional[List[str]] = None
        media_items.append(gd_img)
        if not preview_url:
         preview_url = gd_img["url"]
-      else:
+      elif CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
        res = cloudinary.uploader.upload(io.BytesIO(img_obj["bytes"]), resource_type="image", folder="glennbot")
        media_items.append({'url': res['secure_url'], 'public_id': res['public_id'], 'type': 'image', 'storage': 'cloudinary'})
        if not preview_url:
         preview_url = res['secure_url']
+      else:
+       raise RuntimeError("Image upload failed: Zernio upload was unavailable and neither Google Drive nor Cloudinary is configured.")
  except Exception as e:
   err_msg = f"Failed to upload media payload: {e}"
   print(f"[❌ BACKGROUND PAYLOAD UPLOAD ERROR] {record_id}: {err_msg}")
@@ -1576,12 +1582,15 @@ part_sha1_json: str = Form("")
     }
     media_items.append(gd_vid)
     preview_url = signed_url
-  else:
+  elif CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
    raw_buf = bytes(session.get("fallback_buffer") or b"")
    if raw_buf:
     res = cloudinary.uploader.upload(io.BytesIO(raw_buf), resource_type="video", folder="glennbot")
     media_items.append({"url": res["secure_url"], "public_id": res["public_id"], "type": "video", "storage": "cloudinary"})
     preview_url = res["secure_url"]
+  else:
+   if bytes(session.get("fallback_buffer") or b""):
+    raise RuntimeError("Chunked video upload failed: neither Zernio, Google Drive, nor Cloudinary is configured.")
   # Upload optional thumbnail if provided (prefer Zernio Media Cloud or Google Drive)
   vault_thumb_id = str(session.get("vault_thumb_file_id") or "").strip()
   if thumb_bytes and thumb_filename:
@@ -1600,13 +1609,15 @@ part_sha1_json: str = Form("")
     gd_thumb = upload_media_to_gdrive(thumb_bytes, thumb_filename, media_type="image", is_thumb=True)
     media_items.append(gd_thumb)
     preview_url = gd_thumb["url"]
-   else:
+   elif CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
     try:
      res_t = cloudinary.uploader.upload(io.BytesIO(thumb_bytes), resource_type="image", folder="glennbot", format="jpg")
     except Exception:
      res_t = cloudinary.uploader.upload(io.BytesIO(thumb_bytes), resource_type="image", folder="glennbot")
     media_items.append({"url": res_t["secure_url"], "public_id": res_t["public_id"], "type": "image", "is_thumb": True, "storage": "cloudinary"})
     preview_url = res_t["secure_url"]
+   else:
+    raise RuntimeError("Thumbnail upload failed: Zernio upload was unavailable and neither Google Drive nor Cloudinary is configured.")
   elif vault_thumb_id:
    v_thumb = _transfer_vault_file_to_zernio_media_item(
    file_id=vault_thumb_id,
