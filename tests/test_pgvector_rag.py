@@ -449,6 +449,63 @@ class TestPgvectorHybridRAG(unittest.TestCase):
                 self.assertIn("/models/gemini-3.5-flash:generateContent", called_url)
                 self.assertGreaterEqual(called_timeout, 45)
 
+    def test_09_empty_rag_skips_embedding_and_thought_parts_and_cooldown_work(self):
+        import services.ai_service as ai_svc
+
+        # 1. Empty RAG table must NOT call embed_fn (saves 100% of Gemini API quota)
+        embed_called = []
+        empty_hits = rag_svc.search_rag_chunks(
+            query_text="saan ka nakatira?",
+            source_name="NonExistentScript.xlsx",
+            embed_fn=lambda txt, tt: (embed_called.append((txt, tt)) or [1.0] * rag_svc.RAG_EMBEDDING_DIM),
+        )
+        self.assertEqual(empty_hits, [])
+        self.assertEqual(len(embed_called), 0)
+
+        # 2. list_rag_chunks_as_script_rows falls back cleanly to spreadsheets_store_v1 without NameError
+        fake_store = {
+            "workbooks": [
+                {
+                    "name": "ScriptFallbackTest.xlsx",
+                    "sheets": [
+                        {
+                            "name": "Sheet1",
+                            "cells": {
+                                "A1": "Keywords",
+                                "B1": "Answer",
+                                "A2": "location / where are you based",
+                                "B2": "Malvar, Batangas, Philippines",
+                            },
+                        }
+                    ],
+                }
+            ]
+        }
+        with patch.object(rag_svc.db_mod, "db_load_kv_state", return_value=fake_store):
+            bundle = rag_svc.list_rag_chunks_as_script_rows("ScriptFallbackTest.xlsx")
+            self.assertEqual(len(bundle["rows"]), 1)
+            self.assertEqual(bundle["cells"].get("B2"), "Malvar, Batangas, Philippines")
+
+        # 3. Gemini 3.5 Flash thought parts are stripped so JSON parsing never breaks
+        extracted = ai_svc._extract_gemini_non_thought_text([
+            {"thought": True, "text": "Let me think about the user's Tagalog question..."},
+            {"text": '{"reply": "Taga-Malvar, Batangas ako!"}'},
+        ])
+        self.assertEqual(extracted, '{"reply": "Taga-Malvar, Batangas ako!"}')
+
+        # 4. 60s cooldown moves a 429-hit key behind healthy backup keys
+        with patch.dict(
+            os.environ,
+            {
+                "GEMINI_API_KEY": "AQ.cool_key_A",
+                "GEMINI_BACKUP_API_KEYS": "AQ.fresh_key_B, AQ.fresh_key_C",
+            },
+            clear=False,
+        ):
+            ai_svc.mark_gemini_key_cooldown("AQ.cool_key_A", 60.0)
+            ordered = ai_svc.get_gemini_api_key_pool()
+            self.assertEqual(ordered[:3], ["AQ.fresh_key_B", "AQ.fresh_key_C", "AQ.cool_key_A"])
+
 
 if __name__ == "__main__":
     unittest.main()

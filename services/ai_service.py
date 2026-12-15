@@ -2,6 +2,7 @@ import os
 import re
 import json
 import time
+import threading
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
 import requests
@@ -152,11 +153,43 @@ def is_vertex_express_api_key(api_key: str) -> bool:
  return mode_env in ("vertex", "vertex_ai", "vertexai", "express")
 
 
+_GEMINI_KEY_COOLDOWN_LOCK = threading.Lock()
+_GEMINI_KEY_COOLDOWN_UNTIL: Dict[str, float] = {}
+
+
+def mark_gemini_key_cooldown(api_key: str, seconds: float = 60.0) -> None:
+ clean_k = str(api_key or "").strip()
+ if not clean_k:
+  return
+ with _GEMINI_KEY_COOLDOWN_LOCK:
+  _GEMINI_KEY_COOLDOWN_UNTIL[clean_k] = time.time() + max(5.0, float(seconds or 60.0))
+
+
+def _parse_gemini_retry_delay_seconds(resp_text: str, default_sec: float = 3.0) -> float:
+ txt = str(resp_text or "")
+ m = re.search(r"(?:retry\s+in|retryDelay[\"']?\s*[:=]\s*[\"']?)\s*(\d+(?:\.\d+)?)\s*s", txt, re.IGNORECASE)
+ if m:
+  try:
+   return max(1.5, min(float(m.group(1)), 6.5))
+  except Exception:
+   pass
+ return max(1.5, min(float(default_sec or 3.0), 6.5))
+
+
+def _extract_gemini_non_thought_text(parts: Any) -> str:
+ if not isinstance(parts, list):
+  return ""
+ non_thought = [p for p in parts if isinstance(p, dict) and not p.get("thought") and p.get("text")]
+ target_parts = non_thought if non_thought else [p for p in parts if isinstance(p, dict) and p.get("text")]
+ return "".join(str(p.get("text") or "") for p in target_parts).strip()
+
+
 def get_gemini_api_key_pool() -> List[str]:
  """
  Returns ordered, deduplicated Gemini API keys from .env:
  primary GEMINI_API_KEY / GOOGLE_API_KEY first, followed by any comma/newline-separated
  GEMINI_BACKUP_API_KEYS or GEMINI_API_KEYS for automatic HTTP 429 failover.
+ Keys not currently in 60s quota cooldown are tried first.
  """
  def _collect() -> List[str]:
   raw_items: List[str] = []
@@ -177,7 +210,18 @@ def get_gemini_api_key_pool() -> List[str]:
    keys = _collect()
   except Exception:
    pass
- return keys
+ if len(keys) <= 1:
+  return keys
+ now_ts = time.time()
+ ready_keys: List[str] = []
+ cooling_keys: List[str] = []
+ with _GEMINI_KEY_COOLDOWN_LOCK:
+  for k in keys:
+   if float(_GEMINI_KEY_COOLDOWN_UNTIL.get(k, 0.0)) > now_ts:
+    cooling_keys.append(k)
+   else:
+    ready_keys.append(k)
+ return ready_keys + cooling_keys
 
 
 def build_gemini_generate_content_request(
@@ -391,14 +435,16 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
  primary_model_err = ""
  gen_cfg = {
  "temperature": 0.45 if is_script_guided_reply else (0.55 if is_reply_mode else 0.65),
- "maxOutputTokens": 2048 if is_script_guided_reply else 4096,
+ "maxOutputTokens": 4096,
  "responseMimeType": "application/json"
  }
  for current_model in candidate_models:
-  for api_key in api_keys_pool:
+  for key_idx, api_key in enumerate(api_keys_pool):
    is_vertex_key = is_vertex_express_api_key(api_key)
    if is_vertex_key and current_model == "gemini-flash-latest":
     continue
+   key_tag = f"...{api_key[-4:]}" if len(api_key) >= 4 else "***"
+   has_more_keys = (key_idx + 1) < len(api_keys_pool)
    gemini_url, gemini_headers, payload = build_gemini_generate_content_request(
     model_name=current_model,
     api_key=api_key,
@@ -415,7 +461,7 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
        last_err = "No response returned from Gemini."
        break
       parts = candidates[0].get("content", {}).get("parts", [])
-      raw_text = "".join(part.get("text", "") for part in parts).strip()
+      raw_text = _extract_gemini_non_thought_text(parts)
       if raw_text.startswith("```"):
        lines = raw_text.splitlines()
        if lines and lines[0].startswith("```"):
@@ -500,29 +546,45 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
       "hashtags": parsed.get("hashtags") or ""
       }
       }
-     elif resp.status_code in (429, 503) and attempt == 1:
-      last_err = f"Gemini {current_model} returned HTTP {resp.status_code}: {resp.text[:200]}"
+     elif resp.status_code == 429:
+      last_err = f"Gemini {current_model} returned HTTP 429: {resp.text[:200]}"
       if not primary_model_err:
        primary_model_err = last_err
-      time.sleep(1.1)
+      mark_gemini_key_cooldown(api_key, 60.0)
+      print(f"[AIService] {current_model} ({key_tag}) HTTP 429 (attempt {attempt}): {resp.text[:160]}")
+      if has_more_keys:
+       break
+      if attempt == 1:
+       time.sleep(_parse_gemini_retry_delay_seconds(resp.text, default_sec=3.0))
+       continue
+      break
+     elif resp.status_code == 503 and attempt == 1:
+      last_err = f"Gemini {current_model} returned HTTP 503: {resp.text[:200]}"
+      if not primary_model_err:
+       primary_model_err = last_err
+      print(f"[AIService] {current_model} ({key_tag}) HTTP 503 (attempt 1): {resp.text[:160]}")
+      time.sleep(2.0)
       continue
-     elif resp.status_code in (429, 404, 503, 500):
+     elif resp.status_code in (404, 503, 500):
       last_err = f"Gemini {current_model} returned HTTP {resp.status_code}: {resp.text[:200]}"
       if not primary_model_err:
        primary_model_err = last_err
+      print(f"[AIService] {current_model} ({key_tag}) HTTP {resp.status_code}: {resp.text[:160]}")
       break
      else:
       err_detail = resp.text[:300]
       last_err = f"Gemini API ({current_model}) returned HTTP {resp.status_code}: {err_detail}"
       if not primary_model_err:
        primary_model_err = last_err
+      print(f"[AIService] {current_model} ({key_tag}) HTTP {resp.status_code}: {err_detail[:160]}")
       break
     except Exception as ex:
      last_err = f"Network error connecting to Gemini API ({current_model}): {str(ex)}"
      if not primary_model_err:
       primary_model_err = last_err
+     print(f"[AIService] {current_model} ({key_tag}) exception (attempt {attempt}): {ex}")
      if attempt == 1:
-      time.sleep(0.8)
+      time.sleep(1.0)
       continue
      break
  # Secondary Live LLM Fallback (OpenAI-compatible free endpoint) when Gemini API keys hit HTTP 429 quota limits
@@ -603,6 +665,7 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
  except Exception as poll_err:
   print(f"[AIService] Secondary LLM fallback warning: {poll_err}")
  if is_reply_mode:
+  print(f"[AIService] ⚠️ All Gemini models & backup LLM failed; using resilient fallback. Primary error: {primary_model_err or last_err}")
   # Last-resort context-aware human fallback if both Gemini API and secondary LLM are offline:
   m_guide = re.search(r'Base Script Answer to Rephrase\):\s*"([^"]+)"', user_topic)
   m_latest = re.search(r'Latest (?:Direct Message|Comment|Email) from ([^:(\n]+)(?:\s*\([^)]*\))?:\s*"([^"]+)"', user_topic)

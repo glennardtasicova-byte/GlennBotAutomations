@@ -482,6 +482,21 @@ def search_rag_chunks(
     safe_top_k = max(1, min(int(top_k or 5), 25))
     embedder = embed_fn or (lambda txt, tt: embed_text_via_gemini(txt, task_type=tt))
 
+    # Zero-quota guard: skip Gemini embedding API call completely if no chunks are indexed yet
+    try:
+        with db_mod.db_engine.connect() as conn:
+            if clean_source:
+                cnt_row = conn.execute(
+                    text("SELECT COUNT(*) AS cnt FROM glennbot_rag_chunks WHERE LOWER(source_name) = LOWER(:src)"),
+                    {"src": clean_source},
+                ).mappings().first()
+            else:
+                cnt_row = conn.execute(text("SELECT COUNT(*) AS cnt FROM glennbot_rag_chunks")).mappings().first()
+            if int((cnt_row or {}).get("cnt") or 0) <= 0:
+                return []
+    except Exception:
+        return []
+
     q_vec = embedder(clean_q, "RETRIEVAL_QUERY")
     if not q_vec:
         return []
@@ -656,7 +671,7 @@ def list_rag_chunks_as_script_rows(source_name: str = "Script.xlsx") -> Dict[str
                     continue
                 title = str(wb.get("name") or wb.get("title") or "").strip().lower()
                 if title == clean_source.lower() or (clean_source.lower().startswith("script.") and title.startswith("script.")):
-                    entries = extract_script_entries_from_workbook(wb)
+                    entries = extract_script_rows_from_workbook(wb)
                     for ent in entries:
                         rn = int(ent.get("rowNumber") or 0)
                         kw = str(ent.get("keywordsRaw") or "").strip()

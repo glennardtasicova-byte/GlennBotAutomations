@@ -2855,7 +2855,8 @@ async def api_ask_ai_generate_n8n_workflow(request: Request):
        last_err = f"No response returned from Gemini ({current_model})."
        break
       parts = candidates[0].get("content", {}).get("parts", [])
-      raw_text = "".join(part.get("text", "") for part in parts).strip()
+      non_thought_parts = [p for p in parts if isinstance(p, dict) and not p.get("thought") and p.get("text")]
+      raw_text = "".join(str(part.get("text") or "") for part in (non_thought_parts or parts)).strip()
       if raw_text.startswith("```"):
        lines = raw_text.splitlines()
        if lines and lines[0].startswith("```"):
