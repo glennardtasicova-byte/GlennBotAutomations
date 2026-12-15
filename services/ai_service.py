@@ -145,13 +145,11 @@ def _sanitize_outbound_social_or_email_text(raw_val: Any) -> str:
      return str(unquoted).strip()
  return s
 def is_vertex_express_api_key(api_key: str) -> bool:
- """Returns True for Vertex AI Express Mode API keys (prefix 'AQ.') or explicit GEMINI_API_MODE=vertex."""
+ """Returns True ONLY when GEMINI_API_MODE=vertex is explicitly set in .env.
+ Both AIza... and newer AQ... Google AI Studio Gemini API keys work natively on generativelanguage.googleapis.com.
+ """
  mode_env = (os.getenv("GEMINI_API_MODE") or "").strip().lower()
- if mode_env in ("vertex", "vertex_ai", "vertexai", "express"):
-  return True
- if mode_env in ("aistudio", "ai_studio", "developer"):
-  return False
- return str(api_key or "").strip().startswith("AQ.")
+ return mode_env in ("vertex", "vertex_ai", "vertexai", "express")
 
 
 def build_gemini_generate_content_request(

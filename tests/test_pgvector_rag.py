@@ -323,47 +323,51 @@ class TestPgvectorHybridRAG(unittest.TestCase):
     def test_07_vertex_ai_express_aq_key_and_ai_studio_key_routing(self):
         import services.ai_service as ai_svc
 
-        # 1. AQ. key -> Vertex AI Express Mode (aiplatform.googleapis.com + x-goog-api-key header + role: user)
-        self.assertTrue(ai_svc.is_vertex_express_api_key("AQ.test_vertex_express_key"))
-        v_url, v_hdrs, v_payload = ai_svc.build_gemini_generate_content_request(
+        # 1. Default behavior: BOTH AQ. and AIza... keys route to generativelanguage.googleapis.com (Google AI Studio)
+        self.assertFalse(ai_svc.is_vertex_express_api_key("AQ.test_studio_aq_key"))
+        aq_url, aq_hdrs, aq_payload = ai_svc.build_gemini_generate_content_request(
             model_name="gemini-2.5-flash",
-            api_key="AQ.test_vertex_express_key",
+            api_key="AQ.test_studio_aq_key",
             parts=[{"text": "hello"}],
             generation_config={"temperature": 0.4},
         )
         self.assertEqual(
-            v_url,
-            "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent",
+            aq_url,
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AQ.test_studio_aq_key",
         )
-        self.assertEqual(v_hdrs.get("x-goog-api-key"), "AQ.test_vertex_express_key")
-        self.assertEqual(v_payload["contents"][0]["role"], "user")
+        self.assertNotIn("x-goog-api-key", aq_hdrs)
+        self.assertEqual(aq_payload["contents"][0]["role"], "user")
 
-        # 2. AIza key -> Google AI Studio (generativelanguage.googleapis.com)
-        self.assertFalse(ai_svc.is_vertex_express_api_key("AIzaSyTestStudioKey"))
-        s_url, s_hdrs, _ = ai_svc.build_gemini_generate_content_request(
-            model_name="gemini-2.5-flash",
-            api_key="AIzaSyTestStudioKey",
-            parts=[{"text": "hello"}],
-            generation_config={"temperature": 0.4},
-        )
-        self.assertIn("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AIzaSyTestStudioKey", s_url)
-        self.assertNotIn("x-goog-api-key", s_hdrs)
+        # 2. Explicit GEMINI_API_MODE=vertex routes to Vertex AI Express Mode (aiplatform.googleapis.com)
+        with patch.dict(os.environ, {"GEMINI_API_MODE": "vertex"}):
+            self.assertTrue(ai_svc.is_vertex_express_api_key("AQ.test_vertex_express_key"))
+            v_url, v_hdrs, _ = ai_svc.build_gemini_generate_content_request(
+                model_name="gemini-2.5-flash",
+                api_key="AQ.test_vertex_express_key",
+                parts=[{"text": "hello"}],
+                generation_config={"temperature": 0.4},
+            )
+            self.assertEqual(
+                v_url,
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent",
+            )
+            self.assertEqual(v_hdrs.get("x-goog-api-key"), "AQ.test_vertex_express_key")
 
-        # 3. Embeddings with AQ. key hit Vertex AI :predict and parse predictions[0].embeddings.values
+        # 3. Default embeddings with AQ. key hit generativelanguage.googleapis.com :embedContent
         captured_calls = []
 
         class _FakeResp:
             status_code = 200
 
             def json(self):
-                return {"predictions": [{"embeddings": {"values": [1.0] + [0.0] * 31}}]}
+                return {"embedding": {"values": [1.0] + [0.0] * 31}}
 
         def _fake_post(url, **kwargs):
             captured_calls.append((url, kwargs))
             return _FakeResp()
 
         with (
-            patch.dict(os.environ, {"GEMINI_API_KEY": "AQ.test_vertex_embed_key"}),
+            patch.dict(os.environ, {"GEMINI_API_KEY": "AQ.test_studio_embed_key"}, clear=False),
             patch.object(rag_svc.HTTP_SESSION, "post", side_effect=_fake_post),
         ):
             vec = rag_svc.embed_text_via_gemini("how much is an automation?", task_type="RETRIEVAL_DOCUMENT")
@@ -371,9 +375,8 @@ class TestPgvectorHybridRAG(unittest.TestCase):
             self.assertEqual(len(vec), rag_svc.RAG_EMBEDDING_DIM)
             self.assertAlmostEqual(vec[0], 1.0, places=5)
             self.assertEqual(len(captured_calls), 1)
-            self.assertIn("aiplatform.googleapis.com/v1/publishers/google/models/", captured_calls[0][0])
-            self.assertTrue(captured_calls[0][0].endswith(":predict"))
-            self.assertEqual(captured_calls[0][1]["headers"]["x-goog-api-key"], "AQ.test_vertex_embed_key")
+            self.assertIn("generativelanguage.googleapis.com/v1beta/models/", captured_calls[0][0])
+            self.assertTrue(captured_calls[0][0].endswith(":embedContent"))
 
 
 if __name__ == "__main__":
