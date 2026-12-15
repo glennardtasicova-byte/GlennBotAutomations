@@ -181,70 +181,76 @@ def embed_text_via_gemini(
         if m and m not in models_to_try:
             models_to_try.append(m)
 
-    from services.ai_service import is_vertex_express_api_key
-    is_vertex_key = is_vertex_express_api_key(api_key)
+    from services.ai_service import get_gemini_api_key_pool, is_vertex_express_api_key
+    key_pool = get_gemini_api_key_pool()
+    if not key_pool:
+        return None
 
-    for model_name in models_to_try:
-        try:
-            if is_vertex_key:
-                url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model_name}:predict"
-                headers = {
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": api_key,
-                }
-                body = {
-                    "instances": [
-                        {
-                            "content": clean_text[:6000],
-                            "task_type": task_type,
-                        }
-                    ],
-                    "parameters": {
+    for active_key in key_pool:
+        is_vertex_key = is_vertex_express_api_key(active_key)
+        for model_name in models_to_try:
+            try:
+                if is_vertex_key:
+                    url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model_name}:predict"
+                    headers = {
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": active_key,
+                    }
+                    body = {
+                        "instances": [
+                            {
+                                "content": clean_text[:6000],
+                                "task_type": task_type,
+                            }
+                        ],
+                        "parameters": {
+                            "outputDimensionality": RAG_EMBEDDING_DIM,
+                        },
+                    }
+                    resp = HTTP_SESSION.post(
+                        url,
+                        headers=headers,
+                        json=body,
+                        timeout=timeout,
+                    )
+                else:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:embedContent"
+                    body = {
+                        "model": f"models/{model_name}",
+                        "content": {"parts": [{"text": clean_text[:6000]}]},
+                        "taskType": task_type,
                         "outputDimensionality": RAG_EMBEDDING_DIM,
-                    },
-                }
-                resp = HTTP_SESSION.post(
-                    url,
-                    headers=headers,
-                    json=body,
-                    timeout=timeout,
-                )
-            else:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:embedContent"
-                body = {
-                    "model": f"models/{model_name}",
-                    "content": {"parts": [{"text": clean_text[:6000]}]},
-                    "taskType": task_type,
-                    "outputDimensionality": RAG_EMBEDDING_DIM,
-                }
-                resp = HTTP_SESSION.post(
-                    url,
-                    params={"key": api_key},
-                    json=body,
-                    timeout=timeout,
-                )
-            if resp.status_code == 200:
-                data = resp.json() or {}
-                values = ((data.get("embedding") or {}).get("values")) or []
-                if not values and isinstance(data.get("predictions"), list) and data["predictions"]:
-                    pred0 = data["predictions"][0] or {}
-                    values = ((pred0.get("embeddings") or {}).get("values")) or []
-                if isinstance(values, list) and len(values) >= 16:
-                    norm_vec = l2_normalize_vector(values, target_dim=RAG_EMBEDDING_DIM)
-                    if cache_key:
-                        with _QUERY_EMBED_CACHE_LOCK:
-                            if len(_QUERY_EMBED_CACHE) >= _QUERY_EMBED_MAX_ITEMS:
-                                oldest_k = min(_QUERY_EMBED_CACHE.items(), key=lambda kv: kv[1][0])[0]
-                                _QUERY_EMBED_CACHE.pop(oldest_k, None)
-                            _QUERY_EMBED_CACHE[cache_key] = (time.time(), norm_vec)
-                    return norm_vec
-            elif resp.status_code in (400, 404):
-                # Try next model candidate if this model alias is unavailable
-                continue
-            else:
+                    }
+                    resp = HTTP_SESSION.post(
+                        url,
+                        params={"key": active_key},
+                        json=body,
+                        timeout=timeout,
+                    )
+                if resp.status_code == 200:
+                    data = resp.json() or {}
+                    values = ((data.get("embedding") or {}).get("values")) or []
+                    if not values and isinstance(data.get("predictions"), list) and data["predictions"]:
+                        pred0 = data["predictions"][0] or {}
+                        values = ((pred0.get("embeddings") or {}).get("values")) or []
+                    if isinstance(values, list) and len(values) >= 16:
+                        norm_vec = l2_normalize_vector(values, target_dim=RAG_EMBEDDING_DIM)
+                        if cache_key:
+                            with _QUERY_EMBED_CACHE_LOCK:
+                                if len(_QUERY_EMBED_CACHE) >= _QUERY_EMBED_MAX_ITEMS:
+                                    oldest_k = min(_QUERY_EMBED_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                                    _QUERY_EMBED_CACHE.pop(oldest_k, None)
+                                _QUERY_EMBED_CACHE[cache_key] = (time.time(), norm_vec)
+                        return norm_vec
+                elif resp.status_code in (400, 404):
+                    continue
+                elif resp.status_code in (401, 403, 429):
+                    # Try next backup key in pool on auth/quota error
+                    break
+                else:
+                    break
+            except Exception:
                 break
-        except Exception:
-            break
     return None
 
 

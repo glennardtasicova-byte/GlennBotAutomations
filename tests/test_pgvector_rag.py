@@ -378,6 +378,18 @@ class TestPgvectorHybridRAG(unittest.TestCase):
             self.assertIn("generativelanguage.googleapis.com/v1beta/models/", captured_calls[0][0])
             self.assertTrue(captured_calls[0][0].endswith(":embedContent"))
 
+        # 4. Multi-key failover pool preserves primary first and deduplicates backup keys
+        with patch.dict(
+            os.environ,
+            {
+                "GEMINI_API_KEY": "AQ.primary_key_w59Q",
+                "GEMINI_BACKUP_API_KEYS": "AQ.backup_key_1, AQ.primary_key_w59Q, AIzaBackupKey2",
+            },
+            clear=False,
+        ):
+            pool = ai_svc.get_gemini_api_key_pool()
+            self.assertEqual(pool[:3], ["AQ.primary_key_w59Q", "AQ.backup_key_1", "AIzaBackupKey2"])
+
 
 if __name__ == "__main__":
     unittest.main()

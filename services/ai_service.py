@@ -152,6 +152,34 @@ def is_vertex_express_api_key(api_key: str) -> bool:
  return mode_env in ("vertex", "vertex_ai", "vertexai", "express")
 
 
+def get_gemini_api_key_pool() -> List[str]:
+ """
+ Returns ordered, deduplicated Gemini API keys from .env:
+ primary GEMINI_API_KEY / GOOGLE_API_KEY first, followed by any comma/newline-separated
+ GEMINI_BACKUP_API_KEYS or GEMINI_API_KEYS for automatic HTTP 429 failover.
+ """
+ def _collect() -> List[str]:
+  raw_items: List[str] = []
+  for var_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_BACKUP_API_KEYS", "GEMINI_API_KEYS"):
+   val = (os.getenv(var_name) or "").strip()
+   if not val:
+    continue
+   for part in re.split(r"[\s,;]+", val):
+    k = part.strip().strip('"').strip("'")
+    if k and k not in raw_items:
+     raw_items.append(k)
+  return raw_items
+ keys = _collect()
+ if not keys:
+  try:
+   from dotenv import load_dotenv
+   load_dotenv(override=True)
+   keys = _collect()
+  except Exception:
+   pass
+ return keys
+
+
 def build_gemini_generate_content_request(
  model_name: str,
  api_key: str,
@@ -190,26 +218,19 @@ platforms_list: Optional[List[str]] = None,
 force_reply_mode: bool = False,
 use_search: bool = True
 ):
- api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip().strip('"').strip("'")
- if not api_key:
-  try:
-   from dotenv import load_dotenv
-   load_dotenv(override=True)
-   api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip().strip('"').strip("'")
-  except Exception:
-   pass
+ api_keys_pool = get_gemini_api_key_pool()
  user_topic = (user_topic or "").strip()
  if not user_topic:
   return JSONResponse(
   status_code=400,
   content={"status": "error", "message": "Please enter some details or a question/comment for Gemini AI."}
   )
- preferred_model = (os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+ preferred_model = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash").strip() or "gemini-3.5-flash"
  candidate_models: List[str] = []
- # Map legacy/alias names to active v1beta model identifiers first to avoid unnecessary 404 roundtrips
- normalized_pref = "gemini-2.5-flash" if preferred_model in ("gemini-3.5-flash", "gemini-3.5-flash-lite") else preferred_model
  for candidate_m in [
- normalized_pref,
+ preferred_model,
+ "gemini-3.5-flash",
+ "gemini-3.5-flash-lite",
  "gemini-2.5-flash",
  "gemini-2.5-flash-lite",
  "gemini-3-flash-preview",
@@ -367,7 +388,7 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
 }}
 """
  last_err = ""
- if api_key:
+ for api_key in api_keys_pool:
   is_vertex_key = is_vertex_express_api_key(api_key)
   gen_cfg = {
   "temperature": 0.45 if is_script_guided_reply else (0.55 if is_reply_mode else 0.65),
