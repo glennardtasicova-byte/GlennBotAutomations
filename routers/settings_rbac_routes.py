@@ -2670,7 +2670,12 @@ async def api_ask_ai_generate_n8n_workflow(request: Request):
     Automatically injects the user's active `X-API-Key` and live `/api/v1/*` URLs and analyzes triggers/conditions.
     """
  _load_internal_api_state(force_cloud=False)
- from services.ai_service import build_gemini_generate_content_request, get_gemini_api_key_pool, is_vertex_express_api_key
+ from services.ai_service import (
+  build_gemini_generate_content_request,
+  get_gemini_api_key_pool,
+  is_vertex_express_api_key,
+  mark_gemini_key_cooldown,
+ )
  api_keys_pool = get_gemini_api_key_pool()
  if not api_keys_pool:
   return JSONResponse(
@@ -2907,6 +2912,8 @@ async def api_ask_ai_generate_n8n_workflow(request: Request):
       "analysis": analysis
       }
      elif resp.status_code in (429, 404):
+      if resp.status_code == 429:
+       mark_gemini_key_cooldown(api_key, 60.0)
       last_err = f"Gemini {current_model} returned HTTP {resp.status_code}: {resp.text[:200]}"
       if not primary_model_err:
        primary_model_err = last_err

@@ -538,10 +538,60 @@ def _eval_single_n8n_js_token(token_expr: str, current_json: Dict[str, Any], nod
  m_json = re.match(r"^(?:\$json|\$input\.(?:first\(\)|item)\.json)\.?(.*)$", t)
  if m_json:
   return _deep_get_path(current_json, m_json.group(1).strip())
- # Safeguard against inline IIFE `(() => { ... })()` inside JSON.stringify object literals
- if t.startswith("(() =>") or "const rawReply" in t:
+ # Fast shortcut for simple reply unwrapper expressions, plus full Node.js evaluation for inline IIFEs `(() => { ... })()` (e.g. /api/v1/rag/search jsonBody)
+ if "const rawReply" in t:
   raw_rep = str(current_json.get("reply") or current_json.get("response") or current_json.get("text") or "").strip()
   return raw_rep
+ if re.match(r"^(?:\(\s*)?(?:\(\s*\)\s*=>|function\s*\()", t):
+  try:
+   runner_payload = {
+   "current_json": current_json,
+   "node_outputs": node_outputs,
+   "expr": t
+   }
+   iife_js = """
+const fs = require('fs');
+const payload = JSON.parse(fs.readFileSync(0, 'utf-8'));
+const $json = payload.current_json || {};
+const $input = {
+  first: () => ({ json: $json }),
+  all: () => ([{ json: $json }]),
+  item: { json: $json }
+};
+const $ = (name) => {
+  let out = payload.node_outputs && payload.node_outputs[name];
+  if (out === undefined && payload.node_outputs) {
+    const low = String(name || '').toLowerCase();
+    if (low.includes('webhook') || low.includes('trigger')) {
+      for (const [k, v] of Object.entries(payload.node_outputs)) {
+        if (k.toLowerCase().includes('webhook') || k.toLowerCase().includes('trigger')) {
+          out = v;
+          break;
+        }
+      }
+    }
+  }
+  if (out === undefined) out = $json;
+  return { first: () => ({ json: out }), item: { json: out } };
+};
+const fn = new Function('$json', '$input', '$', `return (${payload.expr});`);
+const val = fn($json, $input, $);
+console.log(JSON.stringify({ value: val === undefined ? '' : val }));
+"""
+   proc = subprocess.run(
+   ["node", "-e", iife_js],
+   input=json.dumps(runner_payload, ensure_ascii=False, default=str),
+   capture_output=True,
+   text=True,
+   timeout=4
+   )
+   if proc.returncode == 0 and proc.stdout.strip():
+    parsed_iife = json.loads(proc.stdout.strip().splitlines()[-1])
+    if isinstance(parsed_iife, dict) and "value" in parsed_iife:
+     return parsed_iife["value"]
+  except Exception:
+   pass
+  return ""
  # Support GlennBot Automations + TikTok (@glennbot.automation) / Instagram (@glennard.tasico.va) / WhatsApp (Glennard Tasico +1 555 320 3003) ternary account filter expressions
  if ("glennbot.automation" in t or "glennard.tasico.va" in t or "5553203003" in t or "9175497760" in t or "9952601753" in t) and "account_name" in t:
   raw_acc = str(_deep_get_path(current_json, "body.account_name") or _deep_get_path(current_json, "account_name") or "").strip()
@@ -1725,7 +1775,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    try:
     _precomputed_hits = (
      script_sheet.get("matches")
-     if isinstance(script_sheet, dict) and isinstance(script_sheet.get("matches"), list) and script_sheet.get("search_engine")
+     if isinstance(script_sheet, dict) and isinstance(script_sheet.get("matches"), list) and ("search_engine" in script_sheet or "pgvector_enabled" in script_sheet)
      else None
     )
     if _precomputed_hits is not None:
@@ -2488,12 +2538,32 @@ is_test_run: bool = False
      )
      if isinstance(ai_res, dict):
       out_json = ai_res
-      step_status = "success"
-      step_detail = f"POST {api_route_clean} -> HTTP 200 (In-Process FastPath)"
+      used_model = str(ai_res.get("model") or "gemini")
+      if ai_res.get("status") == "error":
+       step_status = "error"
+       step_detail = f"POST {api_route_clean} -> Error ({used_model}): {str(ai_res.get('message') or 'Gemini request failed')[:180]}"
+      elif ai_res.get("fallback_used") or used_model in ("glennbot-resilient-fallback", "gemini-flash-fallback-llm"):
+       step_status = "success"
+       fb_reason = str(ai_res.get("fallback_reason") or "").strip()[:180]
+       fb_suffix = f" — Gemini error: {fb_reason}" if fb_reason else ""
+       step_detail = f"POST {api_route_clean} -> Fallback ({used_model}){fb_suffix}"
+      else:
+       step_status = "success"
+       step_detail = f"POST {api_route_clean} -> HTTP 200 ({used_model}, In-Process FastPath)"
      else:
-      out_json = {"status": "error", "reply": ""}
+      err_status_code = int(getattr(ai_res, "status_code", 500) or 500)
+      err_msg = ""
+      try:
+       raw_body_bytes = getattr(ai_res, "body", b"")
+       if isinstance(raw_body_bytes, (bytes, bytearray)) and raw_body_bytes:
+        err_payload = json.loads(raw_body_bytes.decode("utf-8", errors="replace"))
+        if isinstance(err_payload, dict):
+         err_msg = str(err_payload.get("message") or err_payload.get("error") or "")[:180]
+      except Exception:
+       err_msg = ""
+      out_json = {"status": "error", "reply": "", "message": err_msg or "Gemini request failed"}
       step_status = "error"
-      step_detail = f"POST {api_route_clean} -> Error"
+      step_detail = f"POST {api_route_clean} -> HTTP {err_status_code}{(': ' + err_msg) if err_msg else ''}"
      node_outputs[curr_name] = out_json
     elif method_str == "POST" and api_route_clean == "/api/v1/automations/supabase-queue/enqueue":
      out_json = enqueue_and_acquire_supabase_comment_queue_turn(

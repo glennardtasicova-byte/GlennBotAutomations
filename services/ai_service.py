@@ -236,7 +236,7 @@ def build_gemini_generate_content_request(
  keys ('AIza...') to generativelanguage.googleapis.com.
  """
  clean_key = str(api_key or "").strip()
- clean_model = str(model_name or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash").strip() or "gemini-3.5-flash"
+ clean_model = str(model_name or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
  payload = {
   "contents": [{"role": "user", "parts": parts}],
   "generationConfig": generation_config,
@@ -449,7 +449,7 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
     parts=[{"text": f"{system_instruction}\n\n{prompt}"}],
     generation_config=gen_cfg,
    )
-   req_timeout = 18 if is_reply_mode else 30
+   req_timeout = 30
    for attempt in range(1, 3):
     try:
      resp = requests.post(gemini_url, headers=gemini_headers, json=payload, timeout=req_timeout)
@@ -527,6 +527,7 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
       "tracking_number": extracted_trk,
       "intent": intent_str,
       "search_used": bool(web_search_context),
+      "fallback_used": False,
       "data": {
       "reply": reply_text,
       "response": reply_text,
@@ -654,6 +655,8 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
      "tracking_number": str(p_parsed.get("tracking_number") or ""),
      "intent": str(p_parsed.get("intent") or "contextual_reply"),
      "search_used": bool(web_search_context),
+     "fallback_used": True,
+     "fallback_reason": str(primary_model_err or last_err or "Primary Gemini models unavailable"),
      "data": {
      "reply": p_reply_text,
      "response": p_reply_text,
@@ -729,6 +732,8 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
   "tracking_number": "",
   "intent": "general",
   "search_used": False,
+  "fallback_used": True,
+  "fallback_reason": str(primary_model_err or last_err or "All Gemini models & backup LLM failed"),
   "data": {
   "reply": fallback_reply,
   "response": fallback_reply,

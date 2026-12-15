@@ -1615,13 +1615,13 @@ def _build_dynamic_test_payload_for_workflow(event_type: str, wf_obj: Optional[D
  if event_type == "email.received":
   _load_email_hub_state(force_cloud=False)
   email_accs = EMAIL_HUB_STATE.get("accounts") or []
-  req_acc_email = cond_map.get("account_email", "glennardtasico@gmail.com").lower()
+  req_acc_email = cond_map.get("account_email", "glennard.tasico.va@gmail.com").lower()
   matched_acc = next(
   (a for a in email_accs if req_acc_email in str(a.get("email_address") or "").lower()),
-  email_accs[0] if email_accs else None
+  None if cond_map.get("account_email") else (email_accs[0] if email_accs else None)
   )
-  acc_id_val = str((matched_acc or {}).get("id") or "email_gmail_glennard")
-  acc_email_val = str((matched_acc or {}).get("email_address") or cond_map.get("account_email") or "glennardtasico@gmail.com")
+  acc_id_val = str((matched_acc or {}).get("id") or ("email_gmail_ca_svlaQjI-x1S7" if "glennard.tasico.va" in req_acc_email else "email_gmail_glennard"))
+  acc_email_val = str((matched_acc or {}).get("email_address") or cond_map.get("account_email") or "glennard.tasico.va@gmail.com")
   req_subject_kw = cond_map.get("subject") or cond_map.get("text") or "INQUIRY"
   req_body_kw = cond_map.get("body") or cond_map.get("message") or req_subject_kw
   return {
@@ -1641,8 +1641,9 @@ def _build_dynamic_test_payload_for_workflow(event_type: str, wf_obj: Optional[D
   }
  if event_type in ("message.received", "sms.sent", "sms.received"):
   raw_wf_str = json.dumps(wf_json, ensure_ascii=False).lower() if wf_json else ""
-  is_sms_wf = event_type in ("sms.sent", "sms.received") or any(
-  k in raw_wf_str for k in ("/sms/send", "/sms/thread-status", "sms.sent", "sms.received", "recipient_phone", "sender_phone", "textbee")
+  is_sms_wf = event_type in ("sms.sent", "sms.received") or (
+  "/messages/send" not in raw_wf_str
+  and any(k in raw_wf_str for k in ("/sms/send", "/sms/thread-status", "sms.sent", "sms.received", "textbee"))
   )
   req_msg_kw = cond_map.get("message") or cond_map.get("text") or "Hello! Testing SMS & Direct Message workflow."
   if is_sms_wf:
@@ -1676,7 +1677,7 @@ def _build_dynamic_test_payload_for_workflow(event_type: str, wf_obj: Optional[D
   return {
   "platform": cond_map.get("platform") or "facebook",
   "account_id": "test_social_account",
-  "account_name": "GlennBot Official Page",
+  "account_name": cond_map.get("account_name") or "GlennBot Automations",
   "conversation_id": "test_conv_01",
   "participant_id": "test_user_01",
   "participant_name": cond_map.get("participant_name") or "Juan Dela Cruz",

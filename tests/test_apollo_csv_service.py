@@ -43,8 +43,18 @@ class TestApolloCsvService(unittest.TestCase):
             "aistudio",
             "apollo-contacts-export_e68a65f0.csv",
         )
-        with open(sample_path, "rb") as f:
-            raw_bytes = f.read()
+        if os.path.exists(sample_path):
+            with open(sample_path, "rb") as f:
+                raw_bytes = f.read()
+            expected_rows = 25
+        else:
+            raw_bytes = (
+                "First Name,Last Name,Title,Company Name,Company Name for Emails,Email,Email Status,Primary Email Source,Primary Email Verification Source,Email Confidence,Primary Email Catch-all Status,Primary Email Last Verified At,Seniority,Departments,Contact Owner,Work Direct Phone,Home Phone,Mobile Phone,Corporate Phone,Other Phone,Stage\n"
+                "Sahil,Gaba,Software Engineer,Google,Google,gsahil@google.com,Verified,Apollo,Apollo,,Not Catch-all,,Entry,Engineering,Owner,'+1 415-420-6461,,,,,Cold\n"
+                "Jhoom,Choudhary,Tech Recruiter,Google,Google,jhoom@google.com,Verified,Apollo,Apollo,,Not Catch-all,,Entry,Human Resources,Owner,'+1 415-420-6461,,,,,Cold\n"
+                "Dinesh,Varyani,Technical Lead,Google,Google,dineshvaryani@google.com,Verified,Apollo,Apollo,,Not Catch-all,,Manager,Engineering,Owner,'+1 415-420-6461,,,,,Cold\n"
+            ).encode("utf-8")
+            expected_rows = 3
 
         result = parse_apollo_csv_bytes(
             csv_bytes=raw_bytes,
@@ -52,9 +62,9 @@ class TestApolloCsvService(unittest.TestCase):
             file_id="file_test1234",
             category_override="auto",
         )
-        self.assertEqual(result["rows_parsed"], 25)
+        self.assertEqual(result["rows_parsed"], expected_rows)
         contacts = result["contacts"]
-        self.assertEqual(len(contacts), 25)
+        self.assertEqual(len(contacts), expected_rows)
 
         # Row 1: Sahil Gaba -> Col E = Google, Col F = gsahil@google.com, Col T = +1 415-420-6461
         first = contacts[0]

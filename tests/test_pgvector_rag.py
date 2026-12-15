@@ -542,6 +542,293 @@ class TestPgvectorHybridRAG(unittest.TestCase):
             ordered = ai_svc.get_gemini_api_key_pool()
             self.assertEqual(ordered[:3], ["AQ.fresh_key_B", "AQ.fresh_key_C", "AQ.cool_key_A"])
 
+    def test_10_iife_json_body_eval_no_duplicate_rag_embed_and_automations_trace_visibility(self):
+        import routers.automations_routes as auto_routes
+        import services.ai_service as ai_svc
+
+        # 1. Inline IIFE expression (used by Read Script.xlsx Sheet1 POST /api/v1/rag/search) evaluates cleanly via Node.js
+        iife_expr = (
+            "(() => { const q = ($json.message && $json.message.text) || 'pricing'; "
+            "return JSON.stringify({ query: q, source_name: 'Script.xlsx', top_k: 5, include_rows: true }); })()"
+        )
+        eval_res = auto_routes._eval_single_n8n_js_token(
+            iife_expr,
+            {"message": {"text": "Magkano automation package?"}},
+            {},
+        )
+        parsed_eval = json.loads(eval_res)
+        self.assertEqual(parsed_eval["query"], "Magkano automation package?")
+        self.assertEqual(parsed_eval["source_name"], "Script.xlsx")
+        self.assertTrue(parsed_eval["include_rows"])
+
+        # 2. Full native execution of Read Script.xlsx Sheet1 (/api/v1/rag/search) -> Build DM Thread ID & Pipe Conversation
+        #    reuses precomputed pgvector matches without triggering a 2nd embed/search call!
+        dm_rag_wf = {
+            "name": "Auto reply to DM Test",
+            "nodes": [
+                {"id": "wh", "name": "Webhook Trigger", "type": "n8n-nodes-base.webhook", "parameters": {"path": "dm"}},
+                {
+                    "id": "conv",
+                    "name": "Read Conversations.xlsx Sheet2",
+                    "type": "n8n-nodes-base.httpRequest",
+                    "parameters": {
+                        "method": "GET",
+                        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/read?workbook_id=Conversations.xlsx&sheet_name=Sheet2&sync_gdrive=false",
+                    },
+                },
+                {
+                    "id": "scr",
+                    "name": "Read Script.xlsx Sheet1",
+                    "type": "n8n-nodes-base.httpRequest",
+                    "parameters": {
+                        "method": "POST",
+                        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/rag/search",
+                        "sendBody": True,
+                        "jsonBody": "={{ (() => { const q = ($json.message && $json.message.text) || ''; return JSON.stringify({ query: q, source_name: 'Script.xlsx', include_rows: true }); })() }}",
+                    },
+                },
+                {
+                    "id": "bld",
+                    "name": "Build DM Thread ID & Pipe Conversation",
+                    "type": "n8n-nodes-base.code",
+                    "parameters": {"jsCode": "// dmThreadId colAThreadId colBConversation Read Conversations.xlsx Sheet2 shouldAiReply"},
+                },
+                {
+                    "id": "gdm",
+                    "name": "Ask Gemini DM",
+                    "type": "n8n-nodes-base.httpRequest",
+                    "parameters": {
+                        "method": "POST",
+                        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/ai/ask",
+                        "jsonBody": "={{ JSON.stringify({ topic: $json.aiContextPrompt, post_type: 'dm_reply', language: 'taglish' }) }}",
+                    },
+                },
+            ],
+            "connections": {
+                "Webhook Trigger": {"main": [[{"node": "Read Conversations.xlsx Sheet2", "type": "main", "index": 0}]]},
+                "Read Conversations.xlsx Sheet2": {"main": [[{"node": "Read Script.xlsx Sheet1", "type": "main", "index": 0}]]},
+                "Read Script.xlsx Sheet1": {"main": [[{"node": "Build DM Thread ID & Pipe Conversation", "type": "main", "index": 0}]]},
+                "Build DM Thread ID & Pipe Conversation": {"main": [[{"node": "Ask Gemini DM", "type": "main", "index": 0}]]},
+            },
+        }
+        seen_rag_queries = []
+        seen_ai_prompts = []
+
+        def _fake_rag_payload(query_text, source_name="Script.xlsx", top_k=5, min_similarity=0.55, include_rows=True, **kw):
+            seen_rag_queries.append(query_text)
+            return {
+                "status": "success",
+                "count": 1,
+                "search_engine": "pgvector_hybrid_rag",
+                "pgvector_enabled": True,
+                "matches": [
+                    {
+                        "rowNumber": 2,
+                        "keywordsRaw": "pricing, magkano, automation",
+                        "answerGuide": "Custom packages start at $500.",
+                        "similarity": 0.91,
+                    }
+                ],
+                "rows": [
+                    {"row_number": 1, "A": "Keywords", "B": "Answer"},
+                    {"row_number": 2, "A": "pricing, magkano, automation", "B": "Custom packages start at $500."},
+                ],
+            }
+
+        class _FakeDmGeminiOk:
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return {"candidates": [{"content": {"parts": [{"text": '{"reply":"Nagsisimula po sa $500 ang custom packages!"}'}]}}]}
+
+        def _capture_ai_post(url, headers=None, json=None, timeout=None):
+            seen_ai_prompts.append(str(json))
+            return _FakeDmGeminiOk()
+
+        with (
+            patch.dict(os.environ, {"GEMINI_MODEL": "gemini-3.5-flash", "GEMINI_API_KEY": "AQ.dm_rag_key"}, clear=False),
+            patch.object(auto_routes, "_read_spreadsheet_cells_sync", return_value={"status": "success", "rows": []}),
+            patch.object(auto_routes, "_schedule_debounced_automations_canvas_save", return_value=None),
+            patch.object(rag_svc, "run_rag_search_payload", side_effect=_fake_rag_payload),
+            patch.object(rag_svc, "search_rag_chunks", side_effect=AssertionError("Must not call search_rag_chunks twice")),
+            patch.object(ai_svc.requests, "post", side_effect=_capture_ai_post),
+        ):
+            dm_exec = auto_routes._execute_n8n_workflow_json_natively(
+                dm_rag_wf,
+                "message.received",
+                {
+                    "platform": "facebook",
+                    "account_name": "GlennBot Automations",
+                    "conversation_id": "conv_rag_1",
+                    "participant_name": "Client",
+                    "message": {"id": "m1", "text": "Magkano automation package?", "is_own": False},
+                },
+                is_test_run=True,
+            )
+        self.assertEqual(seen_rag_queries, ["Magkano automation package?"])
+        bld_step = next(s for s in dm_exec["trace"] if s["node_name"] == "Build DM Thread ID & Pipe Conversation")
+        self.assertEqual(bld_step["status"], "success")
+        ask_dm_step = next(s for s in dm_exec["trace"] if s["node_name"] == "Ask Gemini DM")
+        self.assertIn("gemini-3.5-flash", ask_dm_step["detail"])
+        self.assertTrue(any("Custom packages start at $500." in p for p in seen_ai_prompts))
+
+        # 3. Automations Modal FastPath uses timeout >= 30s and surfaces real model vs Fallback error reason in trace
+        minimal_ai_wf = {
+            "name": "Minimal AI Trace Test",
+            "nodes": [
+                {"id": "wh", "name": "Webhook", "type": "n8n-nodes-base.webhook", "parameters": {"path": "test-ai"}},
+                {
+                    "id": "ai",
+                    "name": "Ask Gemini",
+                    "type": "n8n-nodes-base.httpRequest",
+                    "parameters": {
+                        "method": "POST",
+                        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/ai/ask",
+                        "jsonBody": '{"topic":"Hello!","post_type":"dm_reply","language":"taglish"}',
+                    },
+                },
+            ],
+            "connections": {"Webhook": {"main": [[{"node": "Ask Gemini", "type": "main", "index": 0}]]}},
+        }
+
+        class _OkResp:
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return {"candidates": [{"content": {"parts": [{"text": '{"reply":"Hi! Ready to help!"}'}]}}]}
+
+        seen_timeouts = []
+
+        def _post_ok(url, headers=None, json=None, timeout=None):
+            seen_timeouts.append(timeout)
+            return _OkResp()
+
+        with (
+            patch.dict(os.environ, {"GEMINI_MODEL": "gemini-3.5-flash", "GEMINI_API_KEY": "AQ.trace_ok_key"}, clear=False),
+            patch.object(auto_routes, "_schedule_debounced_automations_canvas_save", return_value=None),
+            patch.object(ai_svc.requests, "post", side_effect=_post_ok),
+        ):
+            res_ok = auto_routes._execute_n8n_workflow_json_natively(
+                minimal_ai_wf,
+                "message.received",
+                {"text": "Hello"},
+                is_test_run=True,
+            )
+        self.assertGreaterEqual(seen_timeouts[0], 30)
+        ai_step_ok = next(s for s in res_ok["trace"] if s["node_name"] == "Ask Gemini")
+        self.assertIn("gemini-3.5-flash", ai_step_ok["detail"])
+        self.assertNotIn("Fallback", ai_step_ok["detail"])
+
+        class _Err429Resp:
+            status_code = 429
+            text = '{"error":{"code":429,"message":"quota exceeded"}}'
+
+            def json(self):
+                return {"error": {"code": 429, "message": "quota exceeded"}}
+
+        with (
+            patch.dict(os.environ, {"GEMINI_MODEL": "gemini-3.5-flash", "GEMINI_API_KEY": "AQ.trace_fail_key"}, clear=False),
+            patch.object(auto_routes, "_schedule_debounced_automations_canvas_save", return_value=None),
+            patch.object(ai_svc.requests, "post", side_effect=lambda *a, **kw: _Err429Resp()),
+            patch.object(ai_svc.time, "sleep", return_value=None),
+        ):
+            res_fb = auto_routes._execute_n8n_workflow_json_natively(
+                minimal_ai_wf,
+                "message.received",
+                {"text": "Hello"},
+                is_test_run=True,
+            )
+        ai_step_fb = next(s for s in res_fb["trace"] if s["node_name"] == "Ask Gemini")
+        self.assertIn("Fallback (glennbot-resilient-fallback)", ai_step_fb["detail"])
+        self.assertIn("Gemini error:", ai_step_fb["detail"])
+
+    def test_11_rag_embed_uses_backup_pool_without_primary_env_and_cools_down_429(self):
+        import services.ai_service as ai_svc
+
+        called_keys = []
+
+        class _EmbedResp:
+            def __init__(self, status_code, body=None, text=""):
+                self.status_code = status_code
+                self._body = body or {}
+                self.text = text
+
+            def json(self):
+                return self._body
+
+        def _fake_embed_post(url, params=None, headers=None, json=None, timeout=None):
+            k = (params or {}).get("key") or (headers or {}).get("x-goog-api-key") or ""
+            called_keys.append(k)
+            if k == "AQ.rag_backup_one":
+                return _EmbedResp(429, text='{"error":{"code":429,"message":"quota"}}')
+            return _EmbedResp(200, body={"embedding": {"values": [0.8, 0.6] + [0.0] * 30}})
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "GEMINI_API_KEY": "",
+                    "GEMINI_BACKUP_API_KEYS": "AQ.rag_backup_one, AQ.rag_backup_two",
+                },
+                clear=False,
+            ),
+            patch.object(rag_svc.HTTP_SESSION, "post", side_effect=_fake_embed_post),
+        ):
+            vec = rag_svc.embed_text_via_gemini("unique backup pool test query", task_type="RETRIEVAL_QUERY")
+            self.assertIsNotNone(vec)
+            self.assertEqual(called_keys[0], "AQ.rag_backup_one")
+            self.assertIn("AQ.rag_backup_two", called_keys)
+            pool_after = ai_svc.get_gemini_api_key_pool()
+            self.assertEqual(pool_after[0], "AQ.rag_backup_two")
+
+    def test_12_auto_reply_dm_email_audit_invariants_and_dynamic_test_payloads(self):
+        import routers.internal_api_routes as internal_routes
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        dm_path = os.path.join(repo_root, "Portfolio_SYS02_Auto_Reply_DM_Workflow.json")
+        email_path = os.path.join(repo_root, "Portfolio_SYS02_Auto_Reply_Email_Workflow.json")
+
+        with open(dm_path, "r", encoding="utf-8") as f_dm:
+            dm_wf = json.load(f_dm)
+        dm_code = next(n for n in dm_wf["nodes"] if "Build DM Thread ID" in n["name"])
+        self.assertIn("score >= 18", dm_code["parameters"]["jsCode"])
+        self.assertNotIn("score >= 8", dm_code["parameters"]["jsCode"])
+
+        with open(email_path, "r", encoding="utf-8") as f_em:
+            email_raw = f_em.read()
+        email_wf = json.loads(email_raw)
+        email_nodes = {n["name"]: n for n in email_wf["nodes"]}
+
+        self.assertNotIn("YOUR_KEY_HERE", email_raw)
+        self.assertIn("gb_live_YOUR_GLENNBOT_API_KEY", email_raw)
+        ai_node = email_nodes["Ask Gemini 3.5 Flash AI Agent"]
+        self.assertTrue(ai_node.get("retryOnFail"))
+        self.assertEqual(ai_node.get("onError"), "continueRegularOutput")
+        build_email_js = email_nodes["Build Email Thread ID & Pipe Conversation"]["parameters"]["jsCode"]
+        self.assertIn("wordSimilarity", build_email_js)
+        self.assertIn("matchedScriptGuide", build_email_js)
+        format_email_js = email_nodes["Format Email Reply & Update Sheet3 Pipe History"]["parameters"]["jsCode"]
+        self.assertIn("apologies for the brief delay", format_email_js)
+        self.assertIn("matchedScriptGuide", format_email_js)
+        self.assertIn(
+            "/api/v1/automations/supabase-queue/enqueue",
+            email_nodes["Supabase FIFO Email Queue (Enqueue & Acquire Turn)"]["parameters"]["jsCode"],
+        )
+        self.assertIn(
+            "/api/v1/automations/supabase-queue/complete",
+            email_nodes["Complete & Release Turn in Supabase Queue"]["parameters"]["jsCode"],
+        )
+
+        # Dynamic test payloads match GlennBot Automations (DM) and glennard.tasico.va@gmail.com (Email)
+        dm_payload = internal_routes._build_dynamic_test_payload_for_workflow("message.received", {"workflow_json": dm_wf})
+        self.assertEqual(dm_payload["account_name"], "GlennBot Automations")
+
+        with patch.dict(internal_routes.EMAIL_HUB_STATE, {"accounts": []}, clear=False):
+            email_payload = internal_routes._build_dynamic_test_payload_for_workflow("email.received", {"workflow_json": email_wf})
+        self.assertEqual(email_payload["account_email"], "glennard.tasico.va@gmail.com")
+
 
 if __name__ == "__main__":
     unittest.main()

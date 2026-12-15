@@ -396,7 +396,7 @@ NGROK_PUBLIC_URL = PUBLIC_APP_URL
 WEBHOOK_VERIFY_TOKEN = os.getenv("WEBHOOK_VERIFY_TOKEN", "glennbot_webhook_secret").strip()
 # --- GEMINI AI, COMPOSIO, N8N, AUTH & MODULE CONSTANTS ---
 GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
-GEMINI_MODEL = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash").strip() or "gemini-3.5-flash"
+GEMINI_MODEL = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 COMPOSIO_BASE_URL = "https://backend.composio.dev/api/v3"
 DEFAULT_COMPOSIO_API_KEY = os.getenv("COMPOSIO_API_KEY", "").strip()
 _raw_composio_wh_env = _normalize_origin_url(os.getenv("COMPOSIO_WEBHOOK_URL", "").strip())

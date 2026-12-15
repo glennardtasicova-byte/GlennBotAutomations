@@ -28,7 +28,15 @@ _RAG_SYNC_TIMER: Optional[threading.Timer] = None
 
 
 def _get_gemini_api_key() -> str:
-    return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip().strip('"').strip("'")
+    env_k = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip().strip('"').strip("'")
+    if env_k:
+        return env_k
+    try:
+        from services.ai_service import get_gemini_api_key_pool
+        pool = get_gemini_api_key_pool()
+        return pool[0] if pool else ""
+    except Exception:
+        return ""
 
 
 def l2_normalize_vector(vec: Sequence[float], target_dim: int = RAG_EMBEDDING_DIM) -> List[float]:
@@ -162,8 +170,14 @@ def embed_text_via_gemini(
     clean_text = re.sub(r"\s+", " ", str(text_input or "")).strip()
     if not clean_text:
         return None
-    api_key = _get_gemini_api_key()
-    if not api_key:
+
+    from services.ai_service import (
+        get_gemini_api_key_pool,
+        is_vertex_express_api_key,
+        mark_gemini_key_cooldown,
+    )
+    key_pool = get_gemini_api_key_pool()
+    if not key_pool:
         return None
 
     cache_key = ""
@@ -180,11 +194,6 @@ def embed_text_via_gemini(
     for m in (pref_model, *_FALLBACK_EMBEDDING_MODELS):
         if m and m not in models_to_try:
             models_to_try.append(m)
-
-    from services.ai_service import get_gemini_api_key_pool, is_vertex_express_api_key
-    key_pool = get_gemini_api_key_pool()
-    if not key_pool:
-        return None
 
     for active_key in key_pool:
         is_vertex_key = is_vertex_express_api_key(active_key)
@@ -244,8 +253,12 @@ def embed_text_via_gemini(
                         return norm_vec
                 elif resp.status_code in (400, 404):
                     continue
-                elif resp.status_code in (401, 403, 429):
-                    # Try next backup key in pool on auth/quota error
+                elif resp.status_code == 429:
+                    mark_gemini_key_cooldown(active_key, 60.0)
+                    print(f"[RAG Embed] {model_name} (...{active_key[-4:] if len(active_key) >= 4 else '***'}) HTTP 429 -> rotating key")
+                    break
+                elif resp.status_code in (401, 403):
+                    print(f"[RAG Embed] {model_name} (...{active_key[-4:] if len(active_key) >= 4 else '***'}) HTTP {resp.status_code} -> trying next key")
                     break
                 else:
                     break
