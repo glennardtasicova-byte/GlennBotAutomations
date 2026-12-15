@@ -576,3 +576,108 @@ def get_rag_vector_status() -> Dict[str, Any]:
         "sources": by_source,
         "kv_state_keys_count": len(db_mod.db_list_kv_state_keys()),
     }
+
+
+def list_rag_chunks_as_script_rows(source_name: str = "Script.xlsx") -> Dict[str, Any]:
+    """
+    Reads indexed Script.xlsx knowledge-base rows directly from PostgreSQL (`glennbot_rag_chunks`)
+    without touching Google Drive or Files Vault, formatted identically to `/api/v1/spreadsheets/read`
+    (`rows` + `cells`) so both n8n and Automations Modal nodes work seamlessly.
+    Falls back to PostgreSQL `glennbot_kv_state` (`spreadsheets_store_v1`) if chunks table is empty.
+    """
+    clean_source = str(source_name or "Script.xlsx").strip() or "Script.xlsx"
+    rows_out: List[Dict[str, Any]] = []
+    cells_out: Dict[str, str] = {"A1": "Keywords / Questions", "B1": "Reference Script / Core Answer"}
+    try:
+        db_mod.ensure_rag_chunks_table()
+        with db_mod.db_engine.connect() as conn:
+            db_rows = conn.execute(
+                text("""
+                    SELECT row_number, keywords_text, answer_text
+                    FROM glennbot_rag_chunks
+                    WHERE LOWER(source_name) = LOWER(:src)
+                    ORDER BY row_number ASC
+                """),
+                {"src": clean_source},
+            ).mappings().all()
+        for r in db_rows:
+            rn = int(r.get("row_number") or 0)
+            kw = str(r.get("keywords_text") or "").strip()
+            ans = str(r.get("answer_text") or "").strip()
+            if rn > 0 and (kw or ans):
+                rows_out.append({"row_number": rn, "values": {"A": kw, "B": ans}})
+                cells_out[f"A{rn}"] = kw
+                cells_out[f"B{rn}"] = ans
+    except Exception:
+        pass
+
+    if not rows_out:
+        try:
+            store = db_mod.db_load_kv_state("spreadsheets_store_v1")
+            wbs = (store.get("workbooks") or []) if isinstance(store, dict) else []
+            for wb in wbs:
+                if not isinstance(wb, dict):
+                    continue
+                title = str(wb.get("name") or wb.get("title") or "").strip().lower()
+                if title == clean_source.lower() or (clean_source.lower().startswith("script.") and title.startswith("script.")):
+                    entries = extract_script_entries_from_workbook(wb)
+                    for ent in entries:
+                        rn = int(ent.get("rowNumber") or 0)
+                        kw = str(ent.get("keywordsRaw") or "").strip()
+                        ans = str(ent.get("answerGuide") or "").strip()
+                        if rn > 0 and (kw or ans):
+                            rows_out.append({"row_number": rn, "values": {"A": kw, "B": ans}})
+                            cells_out[f"A{rn}"] = kw
+                            cells_out[f"B{rn}"] = ans
+                    break
+        except Exception:
+            pass
+
+    return {"rows": rows_out, "cells": cells_out}
+
+
+def run_rag_search_payload(
+    query_text: str,
+    source_name: str = "Script.xlsx",
+    top_k: int = 5,
+    min_similarity: float = 0.55,
+    include_rows: bool = True,
+    embed_fn: Optional[Callable[[str, str], Optional[List[float]]]] = None,
+) -> Dict[str, Any]:
+    """
+    Unified PostgreSQL pgvector RAG search payload used by `/api/v1/rag/search`
+    and the Automations Modal in-process fast-path.
+    """
+    clean_q = re.sub(r"\s+", " ", str(query_text or "")).strip()
+    clean_source = str(source_name or "Script.xlsx").strip() or "Script.xlsx"
+    safe_top_k = max(1, min(int(top_k or 5), 25))
+    safe_min_sim = max(0.0, min(float(min_similarity if min_similarity is not None else 0.55), 1.0))
+
+    hits = (
+        search_rag_chunks(
+            query_text=clean_q,
+            source_name=clean_source,
+            top_k=safe_top_k,
+            min_similarity=safe_min_sim,
+            embed_fn=embed_fn,
+        )
+        if clean_q
+        else []
+    )
+    st = get_rag_vector_status()
+    payload: Dict[str, Any] = {
+        "status": "success",
+        "query": clean_q,
+        "source_name": clean_source,
+        "workbook_title": clean_source,
+        "pgvector_enabled": st.get("pgvector_enabled"),
+        "search_engine": st.get("search_engine"),
+        "count": len(hits),
+        "matches": hits,
+    }
+    if include_rows:
+        row_bundle = list_rag_chunks_as_script_rows(clean_source)
+        payload["rows"] = row_bundle["rows"]
+        payload["cells"] = row_bundle["cells"]
+    return payload
+

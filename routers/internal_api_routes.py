@@ -393,12 +393,15 @@ base_api_url: str = ""
  # Identify nodes that are downstream of a `GET /comments/thread-status` or `n8n-nodes-base.wait` node
  connections = patched.get("connections") if isinstance(patched.get("connections"), dict) else {}
  wait_or_thread_node_names: set = set()
+ webhook_trigger_node_name: str = "Webhook Trigger"
  for n_item in nodes:
   if not isinstance(n_item, dict):
    continue
   nt_low = str(n_item.get("type") or "").lower()
   nn_str = str(n_item.get("name") or "")
   np_url = str((n_item.get("parameters") or {}).get("url") or "").lower()
+  if "webhook" in nt_low and nn_str:
+   webhook_trigger_node_name = nn_str
   if "wait" in nt_low or "thread-status" in np_url or "thread_status" in np_url:
    if nn_str:
     wait_or_thread_node_names.add(nn_str)
@@ -550,10 +553,37 @@ base_api_url: str = ""
     params["url"] = f"{clean_base}/calendar/schedule"
    elif any(k in j_body or k in n_name for k in ("post", "schedule")):
     params["url"] = f"{clean_base}/posts/publish"
-  # 2. If this HTTP Request node points to our GlennBot API, auto-inject method, X-API-Key header, and sub-thread comment_id
+  # 2. If this HTTP Request node points to our GlennBot API, upgrade Script.xlsx/Conversations.xlsx to pure PostgreSQL + pgvector, and auto-inject headers
   final_url = str(params.get("url") or "")
   if _is_glennbot_api_url(final_url):
-   if any(ep in final_url for ep in ("/spreadsheets/read", "/comments/thread-status", "/sms/thread-status", "/api/v1/status", "/api/v1/accounts", "/api/v1/files", "/api/v1/analytics", "/api/v1/presets", "/api/v1/calendar/events")):
+   final_url_low = final_url.lower()
+   # Upgrade Conversations.xlsx reads from sync_gdrive=true -> sync_gdrive=false (pure PostgreSQL speed, zero Drive wait per reply)
+   if "/spreadsheets/read" in final_url_low and "conversations.xlsx" in final_url_low and "sync_gdrive=true" in final_url_low:
+    final_url = re.sub(r"sync_gdrive=true", "sync_gdrive=false", final_url, flags=re.IGNORECASE)
+    params["url"] = final_url
+    final_url_low = final_url.lower()
+   # Upgrade Script.xlsx reads -> POST /api/v1/rag/search (pure PostgreSQL pgvector HNSW + PostgreSQL rows, zero Drive/Files Modal hit)
+   if "/spreadsheets/read" in final_url_low and "script.xlsx" in final_url_low:
+    final_url = f"{clean_base}/rag/search"
+    params["url"] = final_url
+    params["method"] = "POST"
+    params["sendBody"] = True
+    params["specifyBody"] = "json"
+    safe_wh = webhook_trigger_node_name.replace("'", "\\'")
+    params["jsonBody"] = (
+     "={{ (() => { "
+     f"const wh = $('{safe_wh}').first().json || {{}}; "
+     "const rb = (wh.body && typeof wh.body === 'object') ? wh.body : wh; "
+     "const d = (rb.data && typeof rb.data === 'object') ? { ...rb, ...rb.data } : rb; "
+     "const m = (d.message && typeof d.message === 'object') ? d.message : {}; "
+     "const q = [d.subject, d.text, d.comment_text, d.message_text, typeof d.message === 'string' ? d.message : '', m.message, m.text, typeof d.comment === 'string' ? d.comment : '', typeof d.body === 'string' ? d.body : '', d.snippet].filter((v) => typeof v === 'string' && v.trim()).join(' ').trim(); "
+     "return JSON.stringify({ query: q, source_name: 'Script.xlsx', top_k: 5, min_similarity: 0.55, include_rows: true }); "
+     "})() }}"
+    )
+    final_url_low = final_url.lower()
+   if "/rag/search" in final_url_low:
+    params["method"] = "POST"
+   elif any(ep in final_url for ep in ("/spreadsheets/read", "/comments/thread-status", "/sms/thread-status", "/api/v1/status", "/api/v1/accounts", "/api/v1/files", "/api/v1/analytics", "/api/v1/presets", "/api/v1/calendar/events")):
     params["method"] = "GET"
    elif not params.get("method"):
     params["method"] = "POST"
@@ -578,15 +608,25 @@ base_api_url: str = ""
     h_list = []
     header_params["parameters"] = h_list
    found_key_header = False
+   found_ct_header = False
    for h_item in h_list:
-    if isinstance(h_item, dict) and str(h_item.get("name") or "").lower() in ("x-api-key", "x-glennbot-api-key"):
-     h_item["name"] = "X-API-Key"
-     h_item["value"] = active_key
-     found_key_header = True
+    if isinstance(h_item, dict):
+     h_low = str(h_item.get("name") or "").lower()
+     if h_low in ("x-api-key", "x-glennbot-api-key"):
+      h_item["name"] = "X-API-Key"
+      h_item["value"] = active_key
+      found_key_header = True
+     elif h_low == "content-type":
+      found_ct_header = True
    if not found_key_header:
     h_list.append({
     "name": "X-API-Key",
     "value": active_key
+    })
+   if "/rag/search" in final_url_low and not found_ct_header:
+    h_list.append({
+    "name": "Content-Type",
+    "value": "application/json"
     })
  return patched
 def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:

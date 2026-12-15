@@ -269,21 +269,28 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
    if isinstance(wf_j, dict):
     try:
      raw_wf_str = json.dumps(wf_j, ensure_ascii=False)
-     if "onrender.com" in raw_wf_str.lower():
+     raw_wf_low = raw_wf_str.lower()
+     needs_heal = (
+      "onrender.com" in raw_wf_low
+      or ("script.xlsx" in raw_wf_low and "/spreadsheets/read" in raw_wf_low)
+      or ("conversations.xlsx" in raw_wf_low and "sync_gdrive=true" in raw_wf_low)
+     )
+     if needs_heal:
       patched_wf = _auto_inject_credentials_into_workflow_json(wf_j, f"{default_public_base}/api/v1")
       patched_str = json.dumps(patched_wf, ensure_ascii=False)
-      patched_str = re.sub(
-       r"https?://[a-zA-Z0-9._-]*glennard-tasico[a-zA-Z0-9._-]*\.onrender\.com",
-       "https://glennard-tasico.2.29.196.54.sslip.io",
-       patched_str,
-       flags=re.IGNORECASE,
-      )
-      patched_str = re.sub(
-       r"https?://[a-zA-Z0-9._-]*onrender\.com",
-       default_public_base,
-       patched_str,
-       flags=re.IGNORECASE,
-      )
+      if "onrender.com" in patched_str.lower():
+       patched_str = re.sub(
+        r"https?://[a-zA-Z0-9._-]*glennard-tasico[a-zA-Z0-9._-]*\.onrender\.com",
+        "https://glennard-tasico.2.29.196.54.sslip.io",
+        patched_str,
+        flags=re.IGNORECASE,
+       )
+       patched_str = re.sub(
+        r"https?://[a-zA-Z0-9._-]*onrender\.com",
+        default_public_base,
+        patched_str,
+        flags=re.IGNORECASE,
+       )
       w_item["workflow_json"] = json.loads(patched_str)
       seeded_or_healed = True
     except Exception:
@@ -1519,8 +1526,9 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    conv_sheet = node_outputs.get("Read Conversations.xlsx Sheet1") or {}
   script_sheet = (
   node_outputs.get("Read Script.xlsx Sheet1")
+  or node_outputs.get("Search Script.xlsx via pgvector RAG")
   or node_outputs.get("Read Script.xlsx (Files Modal Knowledge Base)")
-  or next((v for k, v in node_outputs.items() if "script.xlsx" in k.lower() and "read" in k.lower()), None)
+  or next((v for k, v in node_outputs.items() if ("script.xlsx" in k.lower() and ("read" in k.lower() or "rag" in k.lower() or "pgvector" in k.lower())) or "pgvector" in k.lower()), None)
   or current_json
   or {}
   )
@@ -1713,16 +1721,24 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
      if kw_tokens:
       sc += round((t_hits / len(kw_tokens)) * 18)
     scored_list.append({**ent, "score": sc})
-   # Hybrid RAG boost: blend pgvector semantic cosine similarity into Script.xlsx scoring
+   # Hybrid RAG boost: reuse pgvector semantic hits from /api/v1/rag/search node (zero duplicate embedding call!), falling back to live search if absent
    try:
-    from services.rag_vector_service import search_rag_chunks as _rag_search
-    _sem_hits = _rag_search(query_text, source_name="Script.xlsx", top_k=5, min_similarity=0.58)
+    _precomputed_hits = (
+     script_sheet.get("matches")
+     if isinstance(script_sheet, dict) and isinstance(script_sheet.get("matches"), list) and script_sheet.get("search_engine")
+     else None
+    )
+    if _precomputed_hits is not None:
+     _sem_hits = _precomputed_hits
+    else:
+     from services.rag_vector_service import search_rag_chunks as _rag_search
+     _sem_hits = _rag_search(query_text, source_name="Script.xlsx", top_k=5, min_similarity=0.58)
     if _sem_hits:
      _sem_by_row = {int(h["rowNumber"]): float(h.get("similarity") or 0.0) for h in _sem_hits if h.get("rowNumber")}
      for _item in scored_list:
       _rn = int(_item.get("rowNumber") or 0)
       _sim = _sem_by_row.get(_rn, 0.0)
-      if _sim >= 0.58:
+      if _sim >= 0.55:
        _boost = max(6, round((_sim - 0.50) * 70))
        _item["score"] = int(_item.get("score") or 0) + _boost
        _item["semantic_similarity"] = round(_sim, 4)
@@ -2516,6 +2532,59 @@ is_test_run: bool = False
      out_json = read_res
      step_status = "success" if read_res.get("status") == "success" else "error"
      step_detail = f"{method_str} {api_path_matched} -> HTTP {200 if step_status == 'success' else 404} (In-Process FastPath)"
+     node_outputs[curr_name] = out_json
+    elif api_route_clean in ("/api/v1/rag/search", "/api/rag/search"):
+     from services.rag_vector_service import run_rag_search_payload
+     rag_q = str(
+     body_dict.get("query") or body_dict.get("q") or body_dict.get("text")
+     or api_query_params.get("query") or api_query_params.get("q") or api_query_params.get("text") or ""
+     ).strip()
+     if not rag_q:
+      # Fallback: extract incoming comment / DM / email text from webhook trigger output in node_outputs
+      for _nk, _nv in list(node_outputs.items()) + [("_curr", curr_input)]:
+       if not isinstance(_nv, dict):
+        continue
+       _rb = _nv.get("body") if isinstance(_nv.get("body"), dict) else _nv
+       _d = _rb.get("data") if isinstance(_rb.get("data"), dict) else _rb
+       _m_obj = _d.get("message") if isinstance(_d.get("message"), dict) else {}
+       _parts = []
+       for _cand in (
+        _d.get("subject"),
+        _d.get("text"),
+        _d.get("comment_text"),
+        _d.get("message_text"),
+        _d.get("message") if isinstance(_d.get("message"), str) else "",
+        _m_obj.get("message"),
+        _m_obj.get("text"),
+        _d.get("comment") if isinstance(_d.get("comment"), str) else "",
+        _d.get("body") if isinstance(_d.get("body"), str) else "",
+        _d.get("snippet"),
+       ):
+        if isinstance(_cand, str) and _cand.strip():
+         _parts.append(_cand.strip())
+       if _parts:
+        rag_q = " ".join(_parts)[:1000]
+        break
+     rag_src = str(body_dict.get("source_name") or api_query_params.get("source_name") or "Script.xlsx").strip()
+     try:
+      rag_k = max(1, min(int(body_dict.get("top_k", api_query_params.get("top_k", 5))), 25))
+     except Exception:
+      rag_k = 5
+     try:
+      rag_sim = max(0.0, min(float(body_dict.get("min_similarity", api_query_params.get("min_similarity", 0.55))), 1.0))
+     except Exception:
+      rag_sim = 0.55
+     rag_inc = str(body_dict.get("include_rows", api_query_params.get("include_rows", True))).strip().lower() not in ("false", "0", "no")
+     rag_res = run_rag_search_payload(
+     query_text=rag_q,
+     source_name=rag_src,
+     top_k=rag_k,
+     min_similarity=rag_sim,
+     include_rows=rag_inc,
+     )
+     out_json = rag_res
+     step_status = "success" if rag_res.get("status") == "success" else "error"
+     step_detail = f"{method_str} {api_route_clean} ({rag_res.get('count', 0)} pgvector matches) -> HTTP 200 (In-Process pgvector FastPath)"
      node_outputs[curr_name] = out_json
     elif method_str == "POST" and api_route_clean == "/api/v1/spreadsheets/append-row":
      app_res = _append_spreadsheet_row_sync(body_dict)

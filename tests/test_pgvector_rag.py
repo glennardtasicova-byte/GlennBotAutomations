@@ -172,6 +172,154 @@ class TestPgvectorHybridRAG(unittest.TestCase):
             self.assertEqual(body["status"], "success")
             self.assertIn("pgvector_enabled", body)
 
+    def test_04_rag_search_payload_returns_matches_and_postgres_rows_for_post_and_get(self):
+        sample_wb = {
+            "name": "Script.xlsx",
+            "sheets": [{
+                "name": "Sheet1",
+                "cells": {
+                    "A1": "Keywords / Possible Questions",
+                    "B1": "Reference Script / Core Answer",
+                    "A2": "pricing, rates, cost",
+                    "B2": "Packages start at $500 depending on scope.",
+                    "A3": "n8n workflow, ai agent",
+                    "B3": "We build custom n8n automations and AI agents.",
+                },
+            }],
+        }
+        rag_svc.sync_script_workbook_to_rag(sample_wb, embed_fn=_deterministic_embed)
+
+        # Direct helper returns matches + rows + cells purely from SQL/PostgreSQL chunks table
+        payload = rag_svc.run_rag_search_payload(
+            query_text="What is the quote or budget fee?",
+            source_name="Script.xlsx",
+            top_k=5,
+            min_similarity=0.55,
+            include_rows=True,
+            embed_fn=_deterministic_embed,
+        )
+        self.assertEqual(payload["status"], "success")
+        self.assertEqual(payload["workbook_title"], "Script.xlsx")
+        self.assertEqual(payload["count"], 1)
+        self.assertEqual(payload["matches"][0]["rowNumber"], 2)
+        self.assertEqual(len(payload["rows"]), 2)
+        self.assertEqual(payload["cells"]["A2"], "pricing, rates, cost")
+        self.assertEqual(payload["cells"]["B3"], "We build custom n8n automations and AI agents.")
+
+        # Verify POST /api/v1/rag/search route returns full payload
+        with (
+            patch("routers.internal_api_routes._verify_internal_api_key", return_value={"id": "k1", "name": "n8n"}),
+            patch("services.rag_vector_service.embed_text_via_gemini", side_effect=_deterministic_embed),
+        ):
+            res_post = asyncio.run(
+                ai_routes.api_rag_search(
+                    _make_request(
+                        "/api/v1/rag/search",
+                        "POST",
+                        {"query": "custom n8n chatbot", "source_name": "Script.xlsx", "include_rows": True},
+                    )
+                )
+            )
+            self.assertEqual(res_post["status"], "success")
+            self.assertEqual(res_post["count"], 1)
+            self.assertEqual(res_post["matches"][0]["rowNumber"], 3)
+            self.assertEqual(len(res_post["rows"]), 2)
+
+            # Verify GET /api/v1/rag/search?query=... also works cleanly
+            req_get = _make_request("/api/v1/rag/search", "GET")
+            req_get.scope["query_string"] = b"query=pricing&source_name=Script.xlsx&include_rows=true"
+            res_get = asyncio.run(ai_routes.api_rag_search(req_get))
+            self.assertEqual(res_get["status"], "success")
+            self.assertEqual(res_get["count"], 1)
+            self.assertEqual(res_get["matches"][0]["rowNumber"], 2)
+            self.assertEqual(len(res_get["rows"]), 2)
+
+    def test_05_auto_inject_upgrades_post_dm_email_workflows_to_pgvector_and_no_gdrive_sync(self):
+        import routers.internal_api_routes as internal_routes
+
+        legacy_wf = {
+            "name": "Auto reply to post (GlennBot Automations)",
+            "nodes": [
+                {
+                    "id": "wh-1",
+                    "name": "Webhook Trigger",
+                    "type": "n8n-nodes-base.webhook",
+                    "parameters": {"httpMethod": "POST", "path": "comment-ai"},
+                },
+                {
+                    "id": "conv-1",
+                    "name": "Read Conversations.xlsx Sheet1",
+                    "type": "n8n-nodes-base.httpRequest",
+                    "parameters": {
+                        "method": "GET",
+                        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/read?workbook_id=Conversations.xlsx&sheet_name=Sheet1&sync_gdrive=true",
+                        "sendHeaders": True,
+                        "headerParameters": {"parameters": [{"name": "X-API-Key", "value": "YOUR_KEY"}]},
+                    },
+                },
+                {
+                    "id": "scr-1",
+                    "name": "Read Script.xlsx Sheet1",
+                    "type": "n8n-nodes-base.httpRequest",
+                    "parameters": {
+                        "method": "GET",
+                        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/read?workbook_id=Script.xlsx&sheet_name=Sheet1&sync_gdrive=true",
+                        "sendHeaders": True,
+                        "headerParameters": {"parameters": [{"name": "X-API-Key", "value": "YOUR_KEY"}]},
+                    },
+                },
+            ],
+            "connections": {},
+        }
+
+        with patch.object(internal_routes, "_get_active_internal_api_key_token", return_value="gb_live_test_token_123"):
+            patched = internal_routes._auto_inject_credentials_into_workflow_json(
+                legacy_wf,
+                base_api_url="https://glennbot.2.29.196.54.sslip.io/api/v1",
+            )
+
+        conv_node = next(n for n in patched["nodes"] if n["id"] == "conv-1")
+        scr_node = next(n for n in patched["nodes"] if n["id"] == "scr-1")
+
+        # Conversations.xlsx upgraded to sync_gdrive=false
+        self.assertIn("sync_gdrive=false", conv_node["parameters"]["url"])
+        self.assertNotIn("sync_gdrive=true", conv_node["parameters"]["url"])
+
+        # Script.xlsx upgraded to POST /api/v1/rag/search while preserving node name for downstream references
+        self.assertEqual(scr_node["name"], "Read Script.xlsx Sheet1")
+        self.assertEqual(scr_node["parameters"]["method"], "POST")
+        self.assertTrue(scr_node["parameters"]["url"].endswith("/api/v1/rag/search"))
+        self.assertTrue(scr_node["parameters"]["sendBody"])
+        self.assertIn("source_name: 'Script.xlsx'", scr_node["parameters"]["jsonBody"])
+        self.assertIn("include_rows: true", scr_node["parameters"]["jsonBody"])
+        hdrs = {h["name"]: h["value"] for h in scr_node["parameters"]["headerParameters"]["parameters"]}
+        self.assertEqual(hdrs.get("X-API-Key"), "gb_live_test_token_123")
+        self.assertEqual(hdrs.get("Content-Type"), "application/json")
+
+    def test_06_standalone_dm_and_email_workflow_jsons_use_pgvector_rag_and_no_gdrive_sync(self):
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for fname in (
+            "Portfolio_SYS02_Auto_Reply_DM_Workflow.json",
+            "Portfolio_SYS02_Auto_Reply_Email_Workflow.json",
+        ):
+            fpath = os.path.join(repo_root, fname)
+            with open(fpath, "r", encoding="utf-8") as fh:
+                raw_text = fh.read()
+            self.assertNotIn("sync_gdrive=true", raw_text, f"{fname} must not force sync_gdrive=true")
+            wf = json.loads(raw_text)
+            nodes_by_name = {n["name"]: n for n in wf["nodes"]}
+
+            script_node = nodes_by_name["Read Script.xlsx Sheet1"]
+            self.assertEqual(script_node["parameters"]["method"], "POST")
+            self.assertIn("/api/v1/rag/search", script_node["parameters"]["url"])
+            self.assertIn("include_rows: true", script_node["parameters"]["jsonBody"])
+            self.assertNotIn("gb_live_YOUR_GLENNBOT_API_KEY" + "real", raw_text)
+
+            # Verify downstream JS code node consumes scriptResp.matches for pgvector semantic fusion
+            code_nodes = [n for n in wf["nodes"] if "Build" in n["name"] and n["type"].endswith(".code")]
+            self.assertEqual(len(code_nodes), 1)
+            self.assertIn("scriptResp.matches", code_nodes[0]["parameters"]["jsCode"])
+
 
 if __name__ == "__main__":
     unittest.main()

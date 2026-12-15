@@ -114,45 +114,45 @@ async def api_rag_sync(request: Request):
  return await run_in_threadpool(_run_sync_script)
 
 
-@router.post("/api/v1/rag/search")
-@router.post("/api/rag/search")
+@router.api_route("/api/v1/rag/search", methods=["POST", "GET"])
+@router.api_route("/api/rag/search", methods=["POST", "GET"])
 async def api_rag_search(request: Request):
  deny = _require_rag_admin_or_api_key(request)
  if deny is not None:
   return deny
+ body: Dict[str, Any] = {}
+ if request.method.upper() != "GET":
+  try:
+   parsed = await request.json()
+   if isinstance(parsed, dict):
+    body = parsed
+  except Exception:
+   body = {}
+ qp = request.query_params
+ query_text = str(
+  body.get("query") or body.get("q") or body.get("text")
+  or qp.get("query") or qp.get("q") or qp.get("text") or ""
+ ).strip()
+ source_name = str(body.get("source_name") or qp.get("source_name") or "Script.xlsx").strip()
  try:
-  body = await request.json()
- except Exception:
-  body = {}
- if not isinstance(body, dict):
-  body = {}
- query_text = str(body.get("query") or body.get("q") or body.get("text") or "").strip()
- source_name = str(body.get("source_name") or "Script.xlsx").strip()
- try:
-  top_k = max(1, min(int(body.get("top_k", 5)), 25))
+  top_k = max(1, min(int(body.get("top_k", qp.get("top_k", 5))), 25))
  except Exception:
   top_k = 5
  try:
-  min_sim = max(0.0, min(float(body.get("min_similarity", 0.55)), 1.0))
+  min_sim = max(0.0, min(float(body.get("min_similarity", qp.get("min_similarity", 0.55))), 1.0))
  except Exception:
   min_sim = 0.55
- from services.rag_vector_service import search_rag_chunks, get_rag_vector_status
- hits = await run_in_threadpool(
-  lambda: search_rag_chunks(
+ raw_inc = body.get("include_rows", qp.get("include_rows", True))
+ include_rows = str(raw_inc).strip().lower() not in ("false", "0", "no")
+ from services.rag_vector_service import run_rag_search_payload
+ return await run_in_threadpool(
+  lambda: run_rag_search_payload(
    query_text=query_text,
    source_name=source_name,
    top_k=top_k,
    min_similarity=min_sim,
+   include_rows=include_rows,
   )
  )
- st = await run_in_threadpool(get_rag_vector_status)
- return {
-  "status": "success",
-  "query": query_text,
-  "source_name": source_name,
-  "pgvector_enabled": st.get("pgvector_enabled"),
-  "search_engine": st.get("search_engine"),
-  "count": len(hits),
-  "matches": hits,
- }
+
 
