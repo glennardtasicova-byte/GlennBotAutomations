@@ -2672,12 +2672,11 @@ async def api_ask_ai_generate_n8n_workflow(request: Request):
  _load_internal_api_state(force_cloud=False)
  from services.ai_service import (
   build_gemini_generate_content_request,
-  get_gemini_api_key_pool,
+  get_gemini_api_key,
   is_vertex_express_api_key,
-  mark_gemini_key_cooldown,
  )
- api_keys_pool = get_gemini_api_key_pool()
- if not api_keys_pool:
+ api_key = get_gemini_api_key()
+ if not api_key:
   return JSONResponse(
   status_code=400,
   content={
@@ -2836,108 +2835,105 @@ async def api_ask_ai_generate_n8n_workflow(request: Request):
  last_err = ""
  primary_model_err = ""
  for current_model in candidate_models:
-  for api_key in api_keys_pool:
-   is_vertex_key = is_vertex_express_api_key(api_key)
-   if is_vertex_key and current_model == "gemini-flash-latest":
-    continue
-   gemini_url, gemini_headers, payload = build_gemini_generate_content_request(
-    model_name=current_model,
-    api_key=api_key,
-    parts=request_parts,
-    generation_config={
-    "temperature": 0.2,
-    "maxOutputTokens": 8192,
-    "responseMimeType": "application/json"
-    },
-   )
-   for attempt in range(1, 3):
-    try:
-     resp = await run_in_threadpool(lambda: requests.post(gemini_url, headers=gemini_headers, json=payload, timeout=35))
-     if resp.status_code == 200:
-      res_data = resp.json()
-      candidates = res_data.get("candidates", [])
-      if not candidates:
-       last_err = f"No response returned from Gemini ({current_model})."
-       break
-      parts = candidates[0].get("content", {}).get("parts", [])
-      non_thought_parts = [p for p in parts if isinstance(p, dict) and not p.get("thought") and p.get("text")]
-      raw_text = "".join(str(part.get("text") or "") for part in (non_thought_parts or parts)).strip()
-      if raw_text.startswith("```"):
-       lines = raw_text.splitlines()
-       if lines and lines[0].startswith("```"):
-        lines = lines[1:]
-       if lines and lines[-1].startswith("```"):
-        lines = lines[:-1]
-       raw_text = "\n".join(lines).strip()
-      parsed = None
-      try:
-       parsed = json.loads(raw_text)
-      except Exception:
-       m = re.search(r"\{.*\}", raw_text, re.DOTALL)
-       if m:
-        try:
-         parsed = json.loads(m.group(0))
-        except Exception:
-         pass
-      if not isinstance(parsed, dict):
-       last_err = f"Gemini ({current_model}) returned an invalid JSON format."
-       break
-      # Extract workflow_json whether nested under "workflow_json" or returned directly as an n8n workflow object
-      wf_json_obj = parsed.get("workflow_json") if isinstance(parsed.get("workflow_json"), dict) else None
-      if not wf_json_obj and isinstance(parsed.get("nodes"), list):
-       wf_json_obj = parsed
-      if not isinstance(wf_json_obj, dict) or not isinstance(wf_json_obj.get("nodes"), list):
-       last_err = f"Generated JSON from {current_model} did not contain valid n8n 'nodes'."
-       break
-      wf_name = str(parsed.get("workflow_name") or wf_json_obj.get("name") or "AI Generated n8n Workflow").strip()
-      wf_json_obj["name"] = wf_name
-      explanation = str(parsed.get("explanation") or f"Generated n8n workflow '{wf_name}' with {len(wf_json_obj.get('nodes') or [])} nodes.").strip()
-      # Auto-inject live X-API-Key & live /api/v1/* URLs and run GlennBot's workflow analyzer
-      patched_json = _auto_inject_credentials_into_workflow_json(wf_json_obj, live_base_api)
-      analysis = _analyze_n8n_workflow_json(patched_json)
-      # Remember the most recently generated AI workflow so live webhooks work immediately even before manual card save
-      with INTERNAL_API_LOCK:
-       INTERNAL_API_STATE["last_ai_generated_workflow"] = {
-       "name": wf_name,
-       "webhook_path": analysis.get("webhook_path") or "",
-       "events": analysis.get("events") or {},
-       "workflow_json": patched_json
-       }
-      return {
-      "status": "success",
-      "model": current_model,
-      "workflow_name": wf_name,
-      "explanation": explanation,
-      "workflow_json": patched_json,
-      "analysis": analysis
+  is_vertex_key = is_vertex_express_api_key(api_key)
+  if is_vertex_key and current_model == "gemini-flash-latest":
+   continue
+  gemini_url, gemini_headers, payload = build_gemini_generate_content_request(
+   model_name=current_model,
+   api_key=api_key,
+   parts=request_parts,
+   generation_config={
+   "temperature": 0.2,
+   "maxOutputTokens": 8192,
+   "responseMimeType": "application/json"
+   },
+  )
+  for attempt in range(1, 3):
+   try:
+    resp = await run_in_threadpool(lambda: requests.post(gemini_url, headers=gemini_headers, json=payload, timeout=35))
+    if resp.status_code == 200:
+     res_data = resp.json()
+     candidates = res_data.get("candidates", [])
+     if not candidates:
+      last_err = f"No response returned from Gemini ({current_model})."
+      break
+     parts = candidates[0].get("content", {}).get("parts", [])
+     non_thought_parts = [p for p in parts if isinstance(p, dict) and not p.get("thought") and p.get("text")]
+     raw_text = "".join(str(part.get("text") or "") for part in (non_thought_parts or parts)).strip()
+     if raw_text.startswith("```"):
+      lines = raw_text.splitlines()
+      if lines and lines[0].startswith("```"):
+       lines = lines[1:]
+      if lines and lines[-1].startswith("```"):
+       lines = lines[:-1]
+      raw_text = "\n".join(lines).strip()
+     parsed = None
+     try:
+      parsed = json.loads(raw_text)
+     except Exception:
+      m = re.search(r"\{.*\}", raw_text, re.DOTALL)
+      if m:
+       try:
+        parsed = json.loads(m.group(0))
+       except Exception:
+        pass
+     if not isinstance(parsed, dict):
+      last_err = f"Gemini ({current_model}) returned an invalid JSON format."
+      break
+     # Extract workflow_json whether nested under "workflow_json" or returned directly as an n8n workflow object
+     wf_json_obj = parsed.get("workflow_json") if isinstance(parsed.get("workflow_json"), dict) else None
+     if not wf_json_obj and isinstance(parsed.get("nodes"), list):
+      wf_json_obj = parsed
+     if not isinstance(wf_json_obj, dict) or not isinstance(wf_json_obj.get("nodes"), list):
+      last_err = f"Generated JSON from {current_model} did not contain valid n8n 'nodes'."
+      break
+     wf_name = str(parsed.get("workflow_name") or wf_json_obj.get("name") or "AI Generated n8n Workflow").strip()
+     wf_json_obj["name"] = wf_name
+     explanation = str(parsed.get("explanation") or f"Generated n8n workflow '{wf_name}' with {len(wf_json_obj.get('nodes') or [])} nodes.").strip()
+     # Auto-inject live X-API-Key & live /api/v1/* URLs and run GlennBot's workflow analyzer
+     patched_json = _auto_inject_credentials_into_workflow_json(wf_json_obj, live_base_api)
+     analysis = _analyze_n8n_workflow_json(patched_json)
+     # Remember the most recently generated AI workflow so live webhooks work immediately even before manual card save
+     with INTERNAL_API_LOCK:
+      INTERNAL_API_STATE["last_ai_generated_workflow"] = {
+      "name": wf_name,
+      "webhook_path": analysis.get("webhook_path") or "",
+      "events": analysis.get("events") or {},
+      "workflow_json": patched_json
       }
-     elif resp.status_code in (429, 404):
-      if resp.status_code == 429:
-       mark_gemini_key_cooldown(api_key, 60.0)
-      last_err = f"Gemini {current_model} returned HTTP {resp.status_code}: {resp.text[:200]}"
-      if not primary_model_err:
-       primary_model_err = last_err
-      break
-     elif resp.status_code in (503, 500) and attempt < 2:
-      await run_in_threadpool(lambda: time.sleep(1.0))
-      continue
-     else:
-      err_detail = (resp.text or "")[:300]
-      last_err = f"Gemini API ({current_model}) returned HTTP {resp.status_code}: {err_detail}"
-      if not primary_model_err:
-       primary_model_err = last_err
-      break
-    except requests.exceptions.Timeout as tex:
-     last_err = f"Timeout connecting to Gemini ({current_model}): {str(tex)}"
+     return {
+     "status": "success",
+     "model": current_model,
+     "workflow_name": wf_name,
+     "explanation": explanation,
+     "workflow_json": patched_json,
+     "analysis": analysis
+     }
+    elif resp.status_code in (429, 404):
+     last_err = f"Gemini {current_model} returned HTTP {resp.status_code}: {resp.text[:200]}"
      if not primary_model_err:
       primary_model_err = last_err
      break
-    except Exception as ex:
-     last_err = f"Network error connecting to Gemini ({current_model}): {str(ex)}"
+    elif resp.status_code in (503, 500) and attempt < 2:
+     await run_in_threadpool(lambda: time.sleep(1.0))
+     continue
+    else:
+     err_detail = (resp.text or "")[:300]
+     last_err = f"Gemini API ({current_model}) returned HTTP {resp.status_code}: {err_detail}"
      if not primary_model_err:
       primary_model_err = last_err
-     if attempt < 2:
-      await run_in_threadpool(lambda: time.sleep(1.0))
+     break
+   except requests.exceptions.Timeout as tex:
+    last_err = f"Timeout connecting to Gemini ({current_model}): {str(tex)}"
+    if not primary_model_err:
+     primary_model_err = last_err
+    break
+   except Exception as ex:
+    last_err = f"Network error connecting to Gemini ({current_model}): {str(ex)}"
+    if not primary_model_err:
+     primary_model_err = last_err
+    if attempt < 2:
+     await run_in_threadpool(lambda: time.sleep(1.0))
  final_err = primary_model_err if (primary_model_err and primary_model_err != last_err) else (last_err or "Failed to generate n8n workflow with Gemini.")
  return JSONResponse(status_code=500, content={"status": "error", "message": final_err})
 @router.post("/api/internal-api/n8n-workflows/save")

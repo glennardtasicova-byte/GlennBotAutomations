@@ -153,18 +153,6 @@ def is_vertex_express_api_key(api_key: str) -> bool:
  return mode_env in ("vertex", "vertex_ai", "vertexai", "express")
 
 
-_GEMINI_KEY_COOLDOWN_LOCK = threading.Lock()
-_GEMINI_KEY_COOLDOWN_UNTIL: Dict[str, float] = {}
-
-
-def mark_gemini_key_cooldown(api_key: str, seconds: float = 60.0) -> None:
- clean_k = str(api_key or "").strip()
- if not clean_k:
-  return
- with _GEMINI_KEY_COOLDOWN_LOCK:
-  _GEMINI_KEY_COOLDOWN_UNTIL[clean_k] = time.time() + max(5.0, float(seconds or 60.0))
-
-
 def _parse_gemini_retry_delay_seconds(resp_text: str, default_sec: float = 3.0) -> float:
  txt = str(resp_text or "")
  m = re.search(r"(?:retry\s+in|retryDelay[\"']?\s*[:=]\s*[\"']?)\s*(\d+(?:\.\d+)?)\s*s", txt, re.IGNORECASE)
@@ -184,44 +172,22 @@ def _extract_gemini_non_thought_text(parts: Any) -> str:
  return "".join(str(p.get("text") or "") for p in target_parts).strip()
 
 
-def get_gemini_api_key_pool() -> List[str]:
- """
- Returns ordered, deduplicated Gemini API keys from .env:
- primary GEMINI_API_KEY / GOOGLE_API_KEY first, followed by any comma/newline-separated
- GEMINI_BACKUP_API_KEYS or GEMINI_API_KEYS for automatic HTTP 429 failover.
- Keys not currently in 60s quota cooldown are tried first.
- """
- def _collect() -> List[str]:
-  raw_items: List[str] = []
-  for var_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_BACKUP_API_KEYS", "GEMINI_API_KEYS"):
-   val = (os.getenv(var_name) or "").strip()
-   if not val:
-    continue
-   for part in re.split(r"[\s,;]+", val):
-    k = part.strip().strip('"').strip("'")
-    if k and k not in raw_items:
-     raw_items.append(k)
-  return raw_items
- keys = _collect()
- if not keys:
-  try:
-   from dotenv import load_dotenv
-   load_dotenv(override=True)
-   keys = _collect()
-  except Exception:
-   pass
- if len(keys) <= 1:
-  return keys
- now_ts = time.time()
- ready_keys: List[str] = []
- cooling_keys: List[str] = []
- with _GEMINI_KEY_COOLDOWN_LOCK:
-  for k in keys:
-   if float(_GEMINI_KEY_COOLDOWN_UNTIL.get(k, 0.0)) > now_ts:
-    cooling_keys.append(k)
-   else:
-    ready_keys.append(k)
- return ready_keys + cooling_keys
+def get_gemini_api_key() -> str:
+ """Returns the single server-side Gemini API key configured in `.env` (`GEMINI_API_KEY`)."""
+ for var_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+  val = (os.getenv(var_name) or "").strip().strip('"').strip("'")
+  if val:
+   return val
+ try:
+  from dotenv import load_dotenv
+  load_dotenv(override=True)
+  for var_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+   val = (os.getenv(var_name) or "").strip().strip('"').strip("'")
+   if val:
+    return val
+ except Exception:
+  pass
+ return ""
 
 
 def build_gemini_generate_content_request(
@@ -262,7 +228,7 @@ platforms_list: Optional[List[str]] = None,
 force_reply_mode: bool = False,
 use_search: bool = True
 ):
- api_keys_pool = get_gemini_api_key_pool()
+ api_key = get_gemini_api_key()
  user_topic = (user_topic or "").strip()
  if not user_topic:
   return JSONResponse(
@@ -437,20 +403,21 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
  "responseMimeType": "application/json"
  }
  for current_model in candidate_models:
-  for key_idx, api_key in enumerate(api_keys_pool):
-   is_vertex_key = is_vertex_express_api_key(api_key)
-   if is_vertex_key and current_model == "gemini-flash-latest":
-    continue
-   key_tag = f"...{api_key[-4:]}" if len(api_key) >= 4 else "***"
-   has_more_keys = (key_idx + 1) < len(api_keys_pool)
-   gemini_url, gemini_headers, payload = build_gemini_generate_content_request(
-    model_name=current_model,
-    api_key=api_key,
-    parts=[{"text": f"{system_instruction}\n\n{prompt}"}],
-    generation_config=gen_cfg,
-   )
-   req_timeout = 30
-   for attempt in range(1, 3):
+  if not api_key:
+   last_err = "GEMINI_API_KEY is not configured in .env."
+   break
+  is_vertex_key = is_vertex_express_api_key(api_key)
+  if is_vertex_key and current_model == "gemini-flash-latest":
+   continue
+  key_tag = f"...{api_key[-4:]}" if len(api_key) >= 4 else "***"
+  gemini_url, gemini_headers, payload = build_gemini_generate_content_request(
+   model_name=current_model,
+   api_key=api_key,
+   parts=[{"text": f"{system_instruction}\n\n{prompt}"}],
+   generation_config=gen_cfg,
+  )
+  req_timeout = 30
+  for attempt in range(1, 3):
     try:
      resp = requests.post(gemini_url, headers=gemini_headers, json=payload, timeout=req_timeout)
      if resp.status_code == 200:
@@ -550,10 +517,7 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
       last_err = f"Gemini {current_model} returned HTTP 429: {resp.text[:200]}"
       if not primary_model_err:
        primary_model_err = last_err
-      mark_gemini_key_cooldown(api_key, 60.0)
       print(f"[AIService] {current_model} ({key_tag}) HTTP 429 (attempt {attempt}): {resp.text[:160]}")
-      if has_more_keys:
-       break
       if attempt == 1:
        time.sleep(_parse_gemini_retry_delay_seconds(resp.text, default_sec=3.0))
        continue

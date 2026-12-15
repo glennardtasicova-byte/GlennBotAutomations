@@ -28,15 +28,8 @@ _RAG_SYNC_TIMER: Optional[threading.Timer] = None
 
 
 def _get_gemini_api_key() -> str:
-    env_k = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip().strip('"').strip("'")
-    if env_k:
-        return env_k
-    try:
-        from services.ai_service import get_gemini_api_key_pool
-        pool = get_gemini_api_key_pool()
-        return pool[0] if pool else ""
-    except Exception:
-        return ""
+    from services.ai_service import get_gemini_api_key
+    return get_gemini_api_key()
 
 
 def l2_normalize_vector(vec: Sequence[float], target_dim: int = RAG_EMBEDDING_DIM) -> List[float]:
@@ -171,13 +164,9 @@ def embed_text_via_gemini(
     if not clean_text:
         return None
 
-    from services.ai_service import (
-        get_gemini_api_key_pool,
-        is_vertex_express_api_key,
-        mark_gemini_key_cooldown,
-    )
-    key_pool = get_gemini_api_key_pool()
-    if not key_pool:
+    from services.ai_service import is_vertex_express_api_key
+    active_key = _get_gemini_api_key()
+    if not active_key:
         return None
 
     cache_key = ""
@@ -195,75 +184,70 @@ def embed_text_via_gemini(
         if m and m not in models_to_try:
             models_to_try.append(m)
 
-    for active_key in key_pool:
-        is_vertex_key = is_vertex_express_api_key(active_key)
-        for model_name in models_to_try:
-            try:
-                if is_vertex_key:
-                    url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model_name}:predict"
-                    headers = {
-                        "Content-Type": "application/json",
-                        "x-goog-api-key": active_key,
-                    }
-                    body = {
-                        "instances": [
-                            {
-                                "content": clean_text[:6000],
-                                "task_type": task_type,
-                            }
-                        ],
-                        "parameters": {
-                            "outputDimensionality": RAG_EMBEDDING_DIM,
-                        },
-                    }
-                    resp = HTTP_SESSION.post(
-                        url,
-                        headers=headers,
-                        json=body,
-                        timeout=timeout,
-                    )
-                else:
-                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:embedContent"
-                    body = {
-                        "model": f"models/{model_name}",
-                        "content": {"parts": [{"text": clean_text[:6000]}]},
-                        "taskType": task_type,
+    is_vertex_key = is_vertex_express_api_key(active_key)
+    for model_name in models_to_try:
+        try:
+            if is_vertex_key:
+                url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model_name}:predict"
+                headers = {
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": active_key,
+                }
+                body = {
+                    "instances": [
+                        {
+                            "content": clean_text[:6000],
+                            "task_type": task_type,
+                        }
+                    ],
+                    "parameters": {
                         "outputDimensionality": RAG_EMBEDDING_DIM,
-                    }
-                    resp = HTTP_SESSION.post(
-                        url,
-                        params={"key": active_key},
-                        json=body,
-                        timeout=timeout,
-                    )
-                if resp.status_code == 200:
-                    data = resp.json() or {}
-                    values = ((data.get("embedding") or {}).get("values")) or []
-                    if not values and isinstance(data.get("predictions"), list) and data["predictions"]:
-                        pred0 = data["predictions"][0] or {}
-                        values = ((pred0.get("embeddings") or {}).get("values")) or []
-                    if isinstance(values, list) and len(values) >= 16:
-                        norm_vec = l2_normalize_vector(values, target_dim=RAG_EMBEDDING_DIM)
-                        if cache_key:
-                            with _QUERY_EMBED_CACHE_LOCK:
-                                if len(_QUERY_EMBED_CACHE) >= _QUERY_EMBED_MAX_ITEMS:
-                                    oldest_k = min(_QUERY_EMBED_CACHE.items(), key=lambda kv: kv[1][0])[0]
-                                    _QUERY_EMBED_CACHE.pop(oldest_k, None)
-                                _QUERY_EMBED_CACHE[cache_key] = (time.time(), norm_vec)
-                        return norm_vec
-                elif resp.status_code in (400, 404):
-                    continue
-                elif resp.status_code == 429:
-                    mark_gemini_key_cooldown(active_key, 60.0)
-                    print(f"[RAG Embed] {model_name} (...{active_key[-4:] if len(active_key) >= 4 else '***'}) HTTP 429 -> rotating key")
-                    break
-                elif resp.status_code in (401, 403):
-                    print(f"[RAG Embed] {model_name} (...{active_key[-4:] if len(active_key) >= 4 else '***'}) HTTP {resp.status_code} -> trying next key")
-                    break
-                else:
-                    break
-            except Exception:
+                    },
+                }
+                resp = HTTP_SESSION.post(
+                    url,
+                    headers=headers,
+                    json=body,
+                    timeout=timeout,
+                )
+            else:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:embedContent"
+                body = {
+                    "model": f"models/{model_name}",
+                    "content": {"parts": [{"text": clean_text[:6000]}]},
+                    "taskType": task_type,
+                    "outputDimensionality": RAG_EMBEDDING_DIM,
+                }
+                resp = HTTP_SESSION.post(
+                    url,
+                    params={"key": active_key},
+                    json=body,
+                    timeout=timeout,
+                )
+            if resp.status_code == 200:
+                data = resp.json() or {}
+                values = ((data.get("embedding") or {}).get("values")) or []
+                if not values and isinstance(data.get("predictions"), list) and data["predictions"]:
+                    pred0 = data["predictions"][0] or {}
+                    values = ((pred0.get("embeddings") or {}).get("values")) or []
+                if isinstance(values, list) and len(values) >= 16:
+                    norm_vec = l2_normalize_vector(values, target_dim=RAG_EMBEDDING_DIM)
+                    if cache_key:
+                        with _QUERY_EMBED_CACHE_LOCK:
+                            if len(_QUERY_EMBED_CACHE) >= _QUERY_EMBED_MAX_ITEMS:
+                                oldest_k = min(_QUERY_EMBED_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                                _QUERY_EMBED_CACHE.pop(oldest_k, None)
+                            _QUERY_EMBED_CACHE[cache_key] = (time.time(), norm_vec)
+                    return norm_vec
+            elif resp.status_code in (400, 404):
+                continue
+            elif resp.status_code in (429, 401, 403):
+                print(f"[RAG Embed] {model_name} (...{active_key[-4:] if len(active_key) >= 4 else '***'}) HTTP {resp.status_code}")
                 break
+            else:
+                break
+        except Exception:
+            break
     return None
 
 

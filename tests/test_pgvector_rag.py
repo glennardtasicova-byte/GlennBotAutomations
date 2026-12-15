@@ -378,19 +378,18 @@ class TestPgvectorHybridRAG(unittest.TestCase):
             self.assertIn("generativelanguage.googleapis.com/v1beta/models/", captured_calls[0][0])
             self.assertTrue(captured_calls[0][0].endswith(":embedContent"))
 
-        # 4. Multi-key failover pool preserves primary first and deduplicates backup keys
+        # 4. Single .env GEMINI_API_KEY is returned cleanly (no backup key pool)
         with patch.dict(
             os.environ,
             {
-                "GEMINI_API_KEY": "AQ.primary_key_w59Q",
-                "GEMINI_BACKUP_API_KEYS": "AQ.backup_key_1, AQ.primary_key_w59Q, AIzaBackupKey2",
+                "GEMINI_API_KEY": ' "AQ.primary_key_w59Q" ',
+                "GEMINI_BACKUP_API_KEYS": "AQ.ignored_backup_key",
             },
             clear=False,
         ):
-            pool = ai_svc.get_gemini_api_key_pool()
-            self.assertEqual(pool[:3], ["AQ.primary_key_w59Q", "AQ.backup_key_1", "AIzaBackupKey2"])
+            self.assertEqual(ai_svc.get_gemini_api_key(), "AQ.primary_key_w59Q")
 
-    def test_08_env_gemini_model_honored_first_with_60s_timeout_and_key_failover(self):
+    def test_08_env_gemini_model_honored_first_with_30s_timeout_and_model_failover(self):
         import services.ai_service as ai_svc
 
         calls = []
@@ -406,8 +405,8 @@ class TestPgvectorHybridRAG(unittest.TestCase):
 
         def _mock_post(url, headers=None, json=None, timeout=None):
             calls.append((url, timeout))
-            # Key #1 returns 429 on gemini-3.5-flash; Key #2 succeeds on gemini-3.5-flash
-            if "AQ.key_one" in url:
+            # Retry on same key/model succeeds on 2nd attempt
+            if len(calls) == 1:
                 return _MockResp(429, text='{"error":{"code":429,"message":"quota"}}')
             return _MockResp(
                 200,
@@ -429,8 +428,7 @@ class TestPgvectorHybridRAG(unittest.TestCase):
                 os.environ,
                 {
                     "GEMINI_MODEL": "gemini-3.5-flash",
-                    "GEMINI_API_KEY": "AQ.key_one",
-                    "GEMINI_BACKUP_API_KEYS": "AQ.key_two",
+                    "GEMINI_API_KEY": "AQ.single_key_one",
                 },
                 clear=False,
             ),
@@ -443,11 +441,11 @@ class TestPgvectorHybridRAG(unittest.TestCase):
             )
             self.assertEqual(res.get("status"), "success")
             self.assertEqual(res.get("model"), "gemini-3.5-flash")
-            # All calls must target gemini-3.5-flash (rotated to key_two BEFORE downgrading!)
-            self.assertGreaterEqual(len(calls), 2)
+            self.assertEqual(len(calls), 2)
             for called_url, called_timeout in calls:
                 self.assertIn("/models/gemini-3.5-flash:generateContent", called_url)
-                self.assertGreaterEqual(called_timeout, 18)
+                self.assertIn("AQ.single_key_one", called_url)
+                self.assertGreaterEqual(called_timeout, 30)
 
         # Verify timeout on gemini-3.5-flash immediately fails over to gemini-3.5-flash-lite (only 1 attempt, not 2!)
         timeout_calls = []
@@ -528,19 +526,6 @@ class TestPgvectorHybridRAG(unittest.TestCase):
             {"text": '{"reply": "Taga-Malvar, Batangas ako!"}'},
         ])
         self.assertEqual(extracted, '{"reply": "Taga-Malvar, Batangas ako!"}')
-
-        # 4. 60s cooldown moves a 429-hit key behind healthy backup keys
-        with patch.dict(
-            os.environ,
-            {
-                "GEMINI_API_KEY": "AQ.cool_key_A",
-                "GEMINI_BACKUP_API_KEYS": "AQ.fresh_key_B, AQ.fresh_key_C",
-            },
-            clear=False,
-        ):
-            ai_svc.mark_gemini_key_cooldown("AQ.cool_key_A", 60.0)
-            ordered = ai_svc.get_gemini_api_key_pool()
-            self.assertEqual(ordered[:3], ["AQ.fresh_key_B", "AQ.fresh_key_C", "AQ.cool_key_A"])
 
     def test_10_iife_json_body_eval_no_duplicate_rag_embed_and_automations_trace_visibility(self):
         import routers.automations_routes as auto_routes
@@ -744,10 +729,9 @@ class TestPgvectorHybridRAG(unittest.TestCase):
         self.assertIn("Fallback (glennbot-resilient-fallback)", ai_step_fb["detail"])
         self.assertIn("Gemini error:", ai_step_fb["detail"])
 
-    def test_11_rag_embed_uses_backup_pool_without_primary_env_and_cools_down_429(self):
-        import services.ai_service as ai_svc
-
+    def test_11_rag_embed_uses_single_env_gemini_api_key_cleanly(self):
         called_keys = []
+        called_urls = []
 
         class _EmbedResp:
             def __init__(self, status_code, body=None, text=""):
@@ -761,27 +745,23 @@ class TestPgvectorHybridRAG(unittest.TestCase):
         def _fake_embed_post(url, params=None, headers=None, json=None, timeout=None):
             k = (params or {}).get("key") or (headers or {}).get("x-goog-api-key") or ""
             called_keys.append(k)
-            if k == "AQ.rag_backup_one":
-                return _EmbedResp(429, text='{"error":{"code":429,"message":"quota"}}')
+            called_urls.append(url)
+            if "gemini-embedding-001" in url:
+                return _EmbedResp(404, text='{"error":{"code":404,"message":"not found"}}')
             return _EmbedResp(200, body={"embedding": {"values": [0.8, 0.6] + [0.0] * 30}})
 
         with (
             patch.dict(
                 os.environ,
-                {
-                    "GEMINI_API_KEY": "",
-                    "GEMINI_BACKUP_API_KEYS": "AQ.rag_backup_one, AQ.rag_backup_two",
-                },
+                {"GEMINI_API_KEY": "AQ.single_rag_key"},
                 clear=False,
             ),
             patch.object(rag_svc.HTTP_SESSION, "post", side_effect=_fake_embed_post),
         ):
-            vec = rag_svc.embed_text_via_gemini("unique backup pool test query", task_type="RETRIEVAL_QUERY")
+            vec = rag_svc.embed_text_via_gemini("unique single key embed query", task_type="RETRIEVAL_QUERY")
             self.assertIsNotNone(vec)
-            self.assertEqual(called_keys[0], "AQ.rag_backup_one")
-            self.assertIn("AQ.rag_backup_two", called_keys)
-            pool_after = ai_svc.get_gemini_api_key_pool()
-            self.assertEqual(pool_after[0], "AQ.rag_backup_two")
+            self.assertEqual(called_keys, ["AQ.single_rag_key", "AQ.single_rag_key"])
+            self.assertIn("text-embedding-005", called_urls[1])
 
     def test_12_auto_reply_dm_email_audit_invariants_and_dynamic_test_payloads(self):
         import routers.internal_api_routes as internal_routes
