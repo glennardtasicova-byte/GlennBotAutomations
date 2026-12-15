@@ -443,11 +443,47 @@ class TestPgvectorHybridRAG(unittest.TestCase):
             )
             self.assertEqual(res.get("status"), "success")
             self.assertEqual(res.get("model"), "gemini-3.5-flash")
-            # All calls must target gemini-3.5-flash (rotated to key_two BEFORE downgrading to 2.5-flash!)
+            # All calls must target gemini-3.5-flash (rotated to key_two BEFORE downgrading!)
             self.assertGreaterEqual(len(calls), 2)
             for called_url, called_timeout in calls:
                 self.assertIn("/models/gemini-3.5-flash:generateContent", called_url)
-                self.assertGreaterEqual(called_timeout, 45)
+                self.assertGreaterEqual(called_timeout, 18)
+
+        # Verify timeout on gemini-3.5-flash immediately fails over to gemini-3.5-flash-lite (only 1 attempt, not 2!)
+        timeout_calls = []
+
+        def _mock_timeout_then_lite(url, headers=None, json=None, timeout=None):
+            timeout_calls.append(url)
+            if "/models/gemini-3.5-flash:" in url:
+                raise ai_svc.requests.exceptions.ReadTimeout("simulated 3.5-flash hang")
+            return _MockResp(
+                200,
+                body_dict={
+                    "candidates": [
+                        {"content": {"parts": [{"text": '{"reply": "Oo naman, taga-Malvar, Batangas ako!"}'}]}}
+                    ]
+                },
+            )
+
+        with (
+            patch.dict(
+                os.environ,
+                {"GEMINI_MODEL": "gemini-3.5-flash", "GEMINI_API_KEY": "AQ.single_key"},
+                clear=False,
+            ),
+            patch.object(ai_svc.requests, "post", side_effect=_mock_timeout_then_lite),
+        ):
+            res2 = ai_svc._execute_glennbot_ask_ai_core(
+                user_topic='Latest Direct Message from Glennard: "so saan ka nga nakatira?"',
+                post_type_str="dm_reply",
+                force_reply_mode=True,
+                use_search=False,
+            )
+            self.assertEqual(res2.get("status"), "success")
+            self.assertEqual(res2.get("model"), "gemini-3.5-flash-lite")
+            self.assertEqual(len(timeout_calls), 2)
+            self.assertIn("/models/gemini-3.5-flash:", timeout_calls[0])
+            self.assertIn("/models/gemini-3.5-flash-lite:", timeout_calls[1])
 
     def test_09_empty_rag_skips_embedding_and_thought_parts_and_cooldown_work(self):
         import services.ai_service as ai_svc

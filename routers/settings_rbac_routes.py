@@ -2694,14 +2694,14 @@ async def api_ask_ai_generate_n8n_workflow(request: Request):
   )
  live_base_api = f"{get_dynamic_base_url(request=request, prefer_public=True)}/api/v1"
  active_internal_key = _get_active_internal_api_key_token()
- preferred_model = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash").strip() or "gemini-3.5-flash"
+ preferred_model = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
  candidate_models = [preferred_model]
  for fallback in [
  "gemini-3.5-flash-lite",
- "gemini-3.1-flash-lite",
  "gemini-3-flash-preview",
+ "gemini-3.5-flash",
+ "gemini-3.1-flash-lite",
  "gemini-2.5-flash",
- "gemini-2.0-flash",
  "gemini-flash-latest",
  ]:
   if fallback not in candidate_models:
@@ -2847,7 +2847,7 @@ async def api_ask_ai_generate_n8n_workflow(request: Request):
    )
    for attempt in range(1, 3):
     try:
-     resp = await run_in_threadpool(lambda: requests.post(gemini_url, headers=gemini_headers, json=payload, timeout=65))
+     resp = await run_in_threadpool(lambda: requests.post(gemini_url, headers=gemini_headers, json=payload, timeout=35))
      if resp.status_code == 200:
       res_data = resp.json()
       candidates = res_data.get("candidates", [])
@@ -2920,6 +2920,11 @@ async def api_ask_ai_generate_n8n_workflow(request: Request):
       if not primary_model_err:
        primary_model_err = last_err
       break
+    except requests.exceptions.Timeout as tex:
+     last_err = f"Timeout connecting to Gemini ({current_model}): {str(tex)}"
+     if not primary_model_err:
+      primary_model_err = last_err
+     break
     except Exception as ex:
      last_err = f"Network error connecting to Gemini ({current_model}): {str(ex)}"
      if not primary_model_err:

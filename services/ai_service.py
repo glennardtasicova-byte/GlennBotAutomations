@@ -269,17 +269,15 @@ use_search: bool = True
   status_code=400,
   content={"status": "error", "message": "Please enter some details or a question/comment for Gemini AI."}
   )
- preferred_model = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash").strip() or "gemini-3.5-flash"
+ preferred_model = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
  candidate_models: List[str] = []
  for candidate_m in [
  preferred_model,
- "gemini-3.5-flash",
  "gemini-3.5-flash-lite",
- "gemini-2.5-flash",
- "gemini-2.5-flash-lite",
  "gemini-3-flash-preview",
- "gemini-2.0-flash",
- "gemini-2.0-flash-lite",
+ "gemini-3.5-flash",
+ "gemini-3.1-flash-lite",
+ "gemini-2.5-flash",
  "gemini-flash-latest",
  ]:
   if candidate_m and candidate_m not in candidate_models:
@@ -451,9 +449,10 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
     parts=[{"text": f"{system_instruction}\n\n{prompt}"}],
     generation_config=gen_cfg,
    )
+   req_timeout = 18 if is_reply_mode else 30
    for attempt in range(1, 3):
     try:
-     resp = requests.post(gemini_url, headers=gemini_headers, json=payload, timeout=60)
+     resp = requests.post(gemini_url, headers=gemini_headers, json=payload, timeout=req_timeout)
      if resp.status_code == 200:
       res_data = resp.json()
       candidates = res_data.get("candidates", [])
@@ -578,6 +577,12 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
        primary_model_err = last_err
       print(f"[AIService] {current_model} ({key_tag}) HTTP {resp.status_code}: {err_detail[:160]}")
       break
+    except requests.exceptions.Timeout as tex:
+     last_err = f"Timeout connecting to Gemini API ({current_model} after {req_timeout}s): {str(tex)}"
+     if not primary_model_err:
+      primary_model_err = last_err
+     print(f"[AIService] {current_model} ({key_tag}) timeout after {req_timeout}s -> failing over immediately to next fast model")
+     break
     except Exception as ex:
      last_err = f"Network error connecting to Gemini API ({current_model}): {str(ex)}"
      if not primary_model_err:
