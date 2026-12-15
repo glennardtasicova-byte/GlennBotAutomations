@@ -20,6 +20,10 @@ if [[ -z "${HETZNER_DATABASE_URL:-}" ]]; then
   exit 1
 fi
 
+NORM_SUPABASE_URL="${SUPABASE_DATABASE_URL/postgresql+psycopg:\/\//postgresql:\/\/}"
+NORM_SUPABASE_URL="${NORM_SUPABASE_URL/postgresql+psycopg2:\/\//postgresql:\/\/}"
+NORM_SUPABASE_URL="${NORM_SUPABASE_URL/postgres:\/\//postgresql:\/\/}"
+
 BACKUP_DIR="${BACKUP_DIR:-./pg_migration_backups}"
 mkdir -p "$BACKUP_DIR"
 STAMP="$(date +%Y%m%d_%H%M%S)"
@@ -37,7 +41,7 @@ docker run --rm \
     --schema=public \
     --table='public.glennbot_*' \
     --table='public.apscheduler_jobs' \
-    "$SUPABASE_DATABASE_URL" > "$DUMP_FILE"
+    "$NORM_SUPABASE_URL" > "$DUMP_FILE"
 
 if [[ ! -s "$DUMP_FILE" ]]; then
   echo "ERROR: Dump file is empty. Check SUPABASE_DATABASE_URL and network connectivity."

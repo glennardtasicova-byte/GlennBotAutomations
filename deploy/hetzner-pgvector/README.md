@@ -2,6 +2,18 @@
 
 This folder spins up GlennBot's self-hosted **PostgreSQL 16 + `pgvector`** database on your Hetzner server and migrates 100% of your tables and `glennbot_kv_state` configs from Supabase.
 
+## Fast Path (1 Command — Fully Automated!)
+SSH into your Hetzner server (`ssh root@2.29.196.54`), go into your GlennBot project folder, and run:
+
+```bash
+bash deploy/hetzner-pgvector/setup_and_migrate_all.sh
+```
+
+This single script automatically generates a strong password (`chmod 600`), starts `pgvector/pgvector:pg16` on `127.0.0.1:5432`, reads your current Supabase `DATABASE_URL` from `.env`, migrates & verifies all tables, backs up `.env`, switches `DATABASE_URL` to Hetzner PostgreSQL, and restarts GlennBot if managed by `systemd`/`pm2`.
+
+---
+
+## Manual Step-by-Step Alternative
 ## 1. Create Database Credentials (Local to Hetzner Only)
 Inside `deploy/hetzner-pgvector/`, create `.env.postgres` (never commit this file):
 
