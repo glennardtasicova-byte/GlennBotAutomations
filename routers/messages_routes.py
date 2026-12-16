@@ -1564,7 +1564,7 @@ page_limits: str = ""
     BG_SYNC_EXECUTOR.submit(sync_all_messages_to_cloudinary, False)
    except Exception:
     threading.Thread(target=sync_all_messages_to_cloudinary, kwargs={"force_refresh": False}, daemon=True).start()
-  connected_items = list(refresh_connected_accounts_cache(force=False))
+  connected_items = list(refresh_connected_accounts_cache(force=force))
   if deduplicate_and_merge_conversations_store(connected_items):
    save_messages_store_async()
   connected_by_acc_id = {str(a.get("account_id") or ""): a for a in connected_items}
@@ -1596,23 +1596,7 @@ page_limits: str = ""
    if c_acc_id == "6adda70399e7b30829e8859c" and (c_plat == "whatsapp" or c_cid.startswith("wa_live_")):
     c_acc_id = "6af6210fb722435238788b8f"
     c_obj["account_id"] = "6af6210fb722435238788b8f"
-   if get_current_zernio_scope() in ("", ZERNIO_SCOPE_ADMIN_ALL) and c_acc_id and c_acc_id not in connected_by_acc_id and (
-   c_acc_id == TEXTBEE_ACCOUNT_ID
-   or c_plat in ("sms", "whatsapp")
-   or c_obj.get("is_portfolio_live_dm")
-   or c_cid.startswith(("fb_live_", "ig_live_", "wa_live_", "portfolio_"))
-   ):
-    synth_acc = {
-    "account_id": c_acc_id,
-    "zernio_account_id": str(c_obj.get("zernio_account_id") or c_acc_id),
-    "platform": c_plat or "sms",
-    "account_name": str(c_obj.get("account_name") or ("Glennard Tasico" if c_plat == "whatsapp" else "SMS Gateway (SIM 2)")),
-    "username": str(c_obj.get("account_username") or c_obj.get("username") or ("+1 555 320 3003" if c_plat == "whatsapp" else "")),
-    "avatar_url": ""
-    }
-    connected_by_acc_id[c_acc_id] = synth_acc
-    connected_items.append(synth_acc)
-    grouped_by_page.setdefault(c_acc_id, [])
+   # Strictly show only accounts currently present in Connected Accounts (never resurrect disconnected WhatsApp/social accounts)
    if c_acc_id not in connected_by_acc_id:
     continue
    if platform != "all" and c_plat != platform.strip().lower():
