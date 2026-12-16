@@ -256,3 +256,224 @@ async def health_check(request: Request):
  "local_url": LOCAL_DEVICE_URL,
  "webhook_endpoint": f"{live_base}/api/webhooks/zernio"
  }
+
+
+def _format_psql_ascii_table(headers: List[str], rows: List[List[Any]]) -> str:
+ """Formats rows like PostgreSQL's psql CLI output (clean read-only snapshot)."""
+ str_headers = [str(h) for h in headers]
+ str_rows = [["" if v is None else str(v) for v in r] for r in rows]
+ widths = [len(h) for h in str_headers]
+ for r in str_rows:
+  for idx, val in enumerate(r):
+   if idx < len(widths) and len(val) > widths[idx]:
+    widths[idx] = len(val)
+ header_line = " " + " | ".join(h.ljust(widths[i]) for i, h in enumerate(str_headers))
+ sep_line = "-" + "-+-".join("-" * widths[i] for i in range(len(str_headers))) + "-"
+ body_lines = [
+  " " + " | ".join(
+   (r[i].rjust(widths[i]) if r[i].lstrip("-").isdigit() else r[i].ljust(widths[i]))
+   for i in range(len(str_headers))
+  )
+  for r in str_rows
+ ]
+ count_label = f"({len(str_rows)} {'row' if len(str_rows) == 1 else 'rows'})"
+ return "\n".join([header_line, sep_line, *body_lines, count_label])
+
+
+def _collect_postgresql_readonly_snapshot() -> Dict[str, Any]:
+ """
+ Collects a strictly read-only, secret-free snapshot of the active GlennBot database
+ (Hetzner PostgreSQL in production, SQLite fallback in local dev).
+ Never selects access_token, API keys, passwords, raw payload_json contents, or DB credentials.
+ """
+ from sqlalchemy import text as _sa_text
+ import core.database as _db_mod
+
+ engine = _db_mod.db_engine
+ dialect_name = str(getattr(engine.dialect, "name", "unknown") or "unknown").lower()
+ is_pg = dialect_name.startswith("postgres")
+
+ tables_rows: List[Dict[str, Any]] = []
+ connected_rows: List[Dict[str, Any]] = []
+ rag_rows: List[Dict[str, Any]] = []
+ kv_rows: List[Dict[str, Any]] = []
+ db_version = ""
+ db_name = ""
+ pgvector_enabled = bool(getattr(_db_mod, "_PGVECTOR_ENABLED", False))
+
+ with engine.connect() as conn:
+  if is_pg:
+   try:
+    ver_row = conn.execute(_sa_text("SELECT version(), current_database()")).first()
+    if ver_row:
+     db_version = str(ver_row[0] or "").split(",")[0].strip()
+     db_name = str(ver_row[1] or "").strip()
+   except Exception:
+    pass
+   try:
+    ext_row = conn.execute(_sa_text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")).first()
+    if ext_row:
+     pgvector_enabled = True
+   except Exception:
+    pass
+   try:
+    res = conn.execute(
+     _sa_text(
+      "SELECT relname AS table_name, n_live_tup AS approx_rows "
+      "FROM pg_stat_user_tables ORDER BY relname"
+     )
+    ).mappings().all()
+    for r in res:
+     tables_rows.append({
+      "table_name": str(r.get("table_name") or ""),
+      "approx_rows": int(r.get("approx_rows") or 0),
+     })
+   except Exception:
+    pass
+  else:
+   db_version = f"SQLite ({dialect_name})"
+   db_name = "local_sqlite"
+   try:
+    tbl_names = [
+     str(r[0])
+     for r in conn.execute(
+      _sa_text(
+       "SELECT name FROM sqlite_master WHERE type='table' "
+       "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+      )
+     ).fetchall()
+    ]
+    for tname in tbl_names:
+     # Validate strict identifier pattern before counting rows
+     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tname):
+      continue
+     try:
+      cnt = conn.execute(_sa_text(f'SELECT COUNT(*) FROM "{tname}"')).scalar() or 0
+     except Exception:
+      cnt = 0
+     tables_rows.append({"table_name": tname, "approx_rows": int(cnt)})
+   except Exception:
+    pass
+
+  # Connected Accounts (strictly non-secret columns: platform, account_name, account_id)
+  try:
+   res_acc = conn.execute(
+    _sa_text(
+     "SELECT platform, account_name, account_id "
+     "FROM glennbot_connected_accounts ORDER BY platform, account_name"
+    )
+   ).mappings().all()
+   for r in res_acc:
+    connected_rows.append({
+     "platform": str(r.get("platform") or ""),
+     "account_name": str(r.get("account_name") or ""),
+     "account_id": str(r.get("account_id") or ""),
+    })
+  except Exception:
+   pass
+
+  # RAG Chunks count per source_name
+  try:
+   res_rag = conn.execute(
+    _sa_text(
+     "SELECT source_name, COUNT(*) AS rag_rows "
+     "FROM glennbot_rag_chunks GROUP BY source_name ORDER BY source_name"
+    )
+   ).mappings().all()
+   for r in res_rag:
+    rag_rows.append({
+     "source_name": str(r.get("source_name") or ""),
+     "rag_rows": int(r.get("rag_rows") or 0),
+    })
+  except Exception:
+   pass
+
+  # KV State Store (key, payload byte length, updated_at — never raw payload_json contents)
+  try:
+   res_kv = conn.execute(
+    _sa_text(
+     "SELECT state_key, LENGTH(payload_json) AS bytes, updated_at "
+     "FROM glennbot_kv_state ORDER BY state_key"
+    )
+   ).mappings().all()
+   for r in res_kv:
+    upd = r.get("updated_at")
+    upd_str = upd.isoformat() if hasattr(upd, "isoformat") else str(upd or "")
+    kv_rows.append({
+     "state_key": str(r.get("state_key") or ""),
+     "bytes": int(r.get("bytes") or 0),
+     "updated_at": upd_str,
+    })
+  except Exception:
+   pass
+
+ terminal_sections = [
+  _format_psql_ascii_table(
+   ["table_name", "approx_rows"],
+   [[r["table_name"], r["approx_rows"]] for r in tables_rows],
+  ),
+  _format_psql_ascii_table(
+   ["platform", "account_name", "account_id"],
+   [[r["platform"], r["account_name"], r["account_id"]] for r in connected_rows],
+  ),
+  _format_psql_ascii_table(
+   ["source_name", "rag_rows"],
+   [[r["source_name"], r["rag_rows"]] for r in rag_rows],
+  ),
+  _format_psql_ascii_table(
+   ["state_key", "bytes", "updated_at"],
+   [[r["state_key"], r["bytes"], r["updated_at"]] for r in kv_rows],
+  ),
+ ]
+
+ total_rag_chunks = sum(int(r.get("rag_rows") or 0) for r in rag_rows)
+ total_kv_bytes = sum(int(r.get("bytes") or 0) for r in kv_rows)
+ synced_at = datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p PHT")
+
+ return {
+  "status": "success",
+  "engine": "PostgreSQL" if is_pg else "SQLite (Local Dev)",
+  "dialect": dialect_name,
+  "db_version": db_version,
+  "database_name": db_name,
+  "pgvector_enabled": pgvector_enabled,
+  "synced_at": synced_at,
+  "summary": {
+   "table_count": len(tables_rows),
+   "connected_accounts_count": len(connected_rows),
+   "rag_chunks_count": total_rag_chunks,
+   "kv_keys_count": len(kv_rows),
+   "kv_total_bytes": total_kv_bytes,
+  },
+  "tables": tables_rows,
+  "connected_accounts": connected_rows,
+  "rag_chunks": rag_rows,
+  "kv_state": kv_rows,
+  "terminal_output": "\n\n".join(terminal_sections),
+ }
+
+
+@router.get("/api/admin/postgresql/inspect")
+async def api_get_postgresql_snapshot(request: Request):
+ from fastapi.responses import JSONResponse
+ from routers.settings_rbac_routes import _get_authenticated_dashboard_session
+
+ sess = _get_authenticated_dashboard_session(request)
+ if not sess:
+  return JSONResponse(
+   status_code=401,
+   content={"status": "error", "message": "Authentication required. PostgreSQL Inspector is strictly reserved for the Administrator."},
+  )
+ if not sess.get("is_admin"):
+  return JSONResponse(
+   status_code=403,
+   content={"status": "error", "message": "Restricted Access: PostgreSQL Inspector is strictly reserved for the Administrator (glennardtasico@gmail.com)."},
+  )
+ try:
+  return _collect_postgresql_readonly_snapshot()
+ except Exception as exc:
+  return JSONResponse(
+   status_code=500,
+   content={"status": "error", "message": f"Failed to inspect PostgreSQL database: {exc}"},
+  )
+

@@ -3593,6 +3593,8 @@
    const manageModalInternalBtn = document.getElementById('manage-api-internal-n8n-btn');
    const logsTabBtn = document.getElementById('tab-btn-logs');
    const logsView = document.getElementById('view-logs');
+   const pgTabBtn = document.getElementById('tab-btn-postgresql');
+   const pgView = document.getElementById('view-postgresql');
    const gdriveAdminActions = document.getElementById('gdrive-admin-oauth-actions');
    const roleBadge = document.getElementById('header-auth-role-badge');
    if (isAdmin) {
@@ -3608,6 +3610,10 @@
      manageModalInternalBtn.classList.remove('hidden');
      manageModalInternalBtn.style.display = '';
     }
+    if (pgTabBtn) {
+     pgTabBtn.classList.remove('hidden');
+     pgTabBtn.style.display = '';
+    }
     if (logsTabBtn) {
      logsTabBtn.classList.remove('hidden');
      logsTabBtn.style.display = '';
@@ -3621,7 +3627,7 @@
      roleBadge.innerHTML = `<i class="fas fa-user-shield text-emerald-400"></i><span>ADMIN • ${escapeHTML(userObj.email || 'glennardtasico@gmail.com')}</span>`;
     }
    } else {
-    // Non-admin (DASHBOARD_USER or Registered Account): Hide Internal API (n8n), Logs, and Admin Google Drive OAuth controls
+    // Non-admin (DASHBOARD_USER or Registered Account): Hide Internal API (n8n), PostgreSQL, Logs, and Admin Google Drive OAuth controls
     if (headerInternalBtn) {
      headerInternalBtn.classList.add('!hidden');
      headerInternalBtn.style.display = 'none';
@@ -3633,6 +3639,13 @@
     if (manageModalInternalBtn) {
      manageModalInternalBtn.classList.add('hidden');
      manageModalInternalBtn.style.display = 'none';
+    }
+    if (pgTabBtn) {
+     pgTabBtn.classList.add('hidden');
+     pgTabBtn.style.display = 'none';
+    }
+    if (pgView) {
+     pgView.classList.add('hidden');
     }
     if (logsTabBtn) {
      logsTabBtn.classList.add('hidden');
@@ -3649,7 +3662,7 @@
     if (internalModal && !internalModal.classList.contains('hidden')) {
      internalModal.classList.add('hidden');
     }
-    if (typeof activeTab !== 'undefined' && activeTab === 'logs' && typeof switchTab === 'function') {
+    if (typeof activeTab !== 'undefined' && (activeTab === 'logs' || activeTab === 'postgresql') && typeof switchTab === 'function') {
      switchTab('scheduler');
     }
     if (roleBadge) {

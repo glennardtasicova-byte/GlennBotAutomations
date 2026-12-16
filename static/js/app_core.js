@@ -1498,15 +1498,17 @@
   }
   // --- TAB NAVIGATION ---
   function switchTab(tabName, skipAutoFetch = false) {
-   if (tabName === 'logs' && !(window.gbCurrentAuthUser && window.gbCurrentAuthUser.is_admin)) {
+   if ((tabName === 'logs' || tabName === 'postgresql') && !(window.gbCurrentAuthUser && window.gbCurrentAuthUser.is_admin)) {
     if (typeof showToast === 'function') {
-     showToast('🔒 Administrator access required to view system Logs.');
+     showToast(tabName === 'postgresql'
+      ? '🔒 Administrator access required to inspect PostgreSQL.'
+      : '🔒 Administrator access required to view system Logs.');
     }
     tabName = 'scheduler';
    }
    activeTab = tabName;
    hidePostTooltip();
-   const tabs = ['scheduler', 'calendar', 'queue', 'messages', 'comments', 'analytics', 'email', 'contacts', 'files', 'spreadsheet', 'automations', 'logs'];
+   const tabs = ['scheduler', 'calendar', 'queue', 'messages', 'comments', 'analytics', 'email', 'contacts', 'files', 'spreadsheet', 'automations', 'postgresql', 'logs'];
    tabs.forEach(t => {
     const viewEl = document.getElementById(`view-${t}`);
     const btnEl = document.getElementById(`tab-btn-${t}`);
@@ -1540,6 +1542,8 @@
     initSpreadsheetView();
    } else if (tabName === 'automations') {
     initAutomationsCanvasView();
+   } else if (tabName === 'postgresql') {
+    initPostgreSqlInspectorView();
    } else if (tabName === 'logs') {
     initPythonLogsView();
    }
@@ -2401,6 +2405,13 @@
     title: 'Multi-Account Email Hub — Expanded View',
     subtitle: 'Live IMAP/Gmail Inbox, Sent Folder & Instant Reply Workspace',
     icon: 'fa-envelope',
+    width: 1260,
+    height: 860
+   },
+   'postgresql': {
+    title: 'PostgreSQL Inspector — Expanded View',
+    subtitle: 'Admin-Only Read-Only Snapshot of Tables, Connected Accounts, pgvector RAG & KV State',
+    icon: 'fa-database',
     width: 1260,
     height: 860
    },
@@ -3376,6 +3387,169 @@
    a.click();
    document.body.removeChild(a);
    URL.revokeObjectURL(url);
+  }
+
+  // =========================================================================
+  // ADMIN-ONLY POSTGRESQL READ-ONLY INSPECTOR VIEW
+  // =========================================================================
+  let pgInspectorLastData = null;
+  let pgInspectorViewMode = 'tables';
+
+  function formatBytesShort(bytesVal) {
+   const n = Number(bytesVal || 0);
+   if (!Number.isFinite(n) || n <= 0) return '0 B';
+   if (n < 1024) return `${n} B`;
+   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function setPostgreSqlViewMode(mode) {
+   pgInspectorViewMode = mode === 'terminal' ? 'terminal' : 'tables';
+   const structPanel = document.getElementById('pg-structured-panel');
+   const termPanel = document.getElementById('pg-terminal-panel');
+   const tablesBtn = document.getElementById('pg-mode-tables-btn');
+   const termBtn = document.getElementById('pg-mode-terminal-btn');
+   const isTerm = pgInspectorViewMode === 'terminal';
+   if (structPanel) structPanel.classList.toggle('hidden', isTerm);
+   if (termPanel) termPanel.classList.toggle('hidden', !isTerm);
+   if (tablesBtn) {
+    tablesBtn.className = isTerm
+     ? 'px-3 py-1.5 rounded-lg border border-transparent text-slate-400 hover:text-white text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer'
+     : 'px-3 py-1.5 rounded-lg bg-sky-500/25 border border-sky-400/50 text-sky-200 text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer';
+   }
+   if (termBtn) {
+    termBtn.className = isTerm
+     ? 'px-3 py-1.5 rounded-lg bg-sky-500/25 border border-sky-400/50 text-sky-200 text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer'
+     : 'px-3 py-1.5 rounded-lg border border-transparent text-slate-400 hover:text-white text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer';
+   }
+  }
+
+  function initPostgreSqlInspectorView() {
+   setPostgreSqlViewMode(pgInspectorViewMode);
+   fetchPostgreSqlSnapshot(false);
+  }
+
+  function renderPostgreSqlSnapshot(data) {
+   pgInspectorLastData = data;
+   const errBanner = document.getElementById('pg-error-banner');
+   if (errBanner) {
+    errBanner.classList.add('hidden');
+    errBanner.textContent = '';
+   }
+   const summary = data.summary || {};
+   const kpiTables = document.getElementById('pg-kpi-tables');
+   const kpiAccounts = document.getElementById('pg-kpi-accounts');
+   const kpiRag = document.getElementById('pg-kpi-rag');
+   const kpiKv = document.getElementById('pg-kpi-kv');
+   const navBadge = document.getElementById('postgresql-tables-badge');
+   if (kpiTables) kpiTables.textContent = String(summary.table_count ?? 0);
+   if (kpiAccounts) kpiAccounts.textContent = String(summary.connected_accounts_count ?? 0);
+   if (kpiRag) kpiRag.textContent = String(summary.rag_chunks_count ?? 0);
+   if (kpiKv) kpiKv.textContent = `${summary.kv_keys_count ?? 0} (${formatBytesShort(summary.kv_total_bytes)})`;
+   if (navBadge) navBadge.textContent = String(summary.table_count ?? 'DB');
+
+   const engBadge = document.getElementById('pg-engine-badge');
+   if (engBadge) {
+    engBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-sky-400"></span><span>${escapeHTML(data.engine || 'PostgreSQL')}</span>`;
+   }
+   const vecBadge = document.getElementById('pg-vector-badge');
+   if (vecBadge) {
+    vecBadge.textContent = data.pgvector_enabled ? 'pgvector: ENABLED' : 'pgvector: fallback';
+    vecBadge.className = data.pgvector_enabled
+     ? 'px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 font-mono'
+     : 'px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-800/90 text-slate-300 border border-slate-700 font-mono';
+   }
+   const verMeta = document.getElementById('pg-version-meta');
+   const syncMeta = document.getElementById('pg-last-sync-meta');
+   if (verMeta) verMeta.textContent = `${data.db_version || data.engine || 'PostgreSQL'}${data.database_name ? ' • ' + data.database_name : ''}`;
+   if (syncMeta) syncMeta.textContent = `Last synced: ${data.synced_at || '--'}`;
+
+   const tables = Array.isArray(data.tables) ? data.tables : [];
+   const accounts = Array.isArray(data.connected_accounts) ? data.connected_accounts : [];
+   const ragChunks = Array.isArray(data.rag_chunks) ? data.rag_chunks : [];
+   const kvRows = Array.isArray(data.kv_state) ? data.kv_state : [];
+
+   const tablesMeta = document.getElementById('pg-tables-count-meta');
+   const accountsMeta = document.getElementById('pg-accounts-count-meta');
+   const ragMeta = document.getElementById('pg-rag-count-meta');
+   const kvMeta = document.getElementById('pg-kv-count-meta');
+   if (tablesMeta) tablesMeta.textContent = `${tables.length} ${tables.length === 1 ? 'table' : 'tables'}`;
+   if (accountsMeta) accountsMeta.textContent = `${accounts.length} ${accounts.length === 1 ? 'account' : 'accounts'}`;
+   if (ragMeta) ragMeta.textContent = `${ragChunks.length} ${ragChunks.length === 1 ? 'source' : 'sources'}`;
+   if (kvMeta) kvMeta.textContent = `${kvRows.length} ${kvRows.length === 1 ? 'key' : 'keys'}`;
+
+   const tablesTbody = document.getElementById('pg-tables-tbody');
+   if (tablesTbody) {
+    tablesTbody.innerHTML = tables.length
+     ? tables.map(r => `<tr class="hover:bg-slate-800/40"><td class="px-3.5 py-2 text-sky-200">${escapeHTML(r.table_name)}</td><td class="px-3.5 py-2 text-right font-bold text-white">${escapeHTML(String(r.approx_rows ?? 0))}</td></tr>`).join('')
+     : '<tr><td colspan="2" class="px-4 py-6 text-center text-slate-500">No tables found.</td></tr>';
+   }
+
+   const accTbody = document.getElementById('pg-accounts-tbody');
+   if (accTbody) {
+    accTbody.innerHTML = accounts.length
+     ? accounts.map(r => `<tr class="hover:bg-slate-800/40"><td class="px-3 py-2 uppercase text-[11px] font-bold text-emerald-300">${escapeHTML(r.platform)}</td><td class="px-3 py-2 text-white">${escapeHTML(r.account_name)}</td><td class="px-3 py-2 text-slate-400 text-[11px]">${escapeHTML(r.account_id)}</td></tr>`).join('')
+     : '<tr><td colspan="3" class="px-4 py-6 text-center text-slate-500">No connected accounts in database.</td></tr>';
+   }
+
+   const ragTbody = document.getElementById('pg-rag-tbody');
+   if (ragTbody) {
+    ragTbody.innerHTML = ragChunks.length
+     ? ragChunks.map(r => `<tr class="hover:bg-slate-800/40"><td class="px-3.5 py-2 text-purple-200">${escapeHTML(r.source_name)}</td><td class="px-3.5 py-2 text-right font-bold text-emerald-300">${escapeHTML(String(r.rag_rows ?? 0))}</td></tr>`).join('')
+     : '<tr><td colspan="2" class="px-4 py-6 text-center text-slate-500">No RAG chunks indexed yet.</td></tr>';
+   }
+
+   const kvTbody = document.getElementById('pg-kv-tbody');
+   if (kvTbody) {
+    kvTbody.innerHTML = kvRows.length
+     ? kvRows.map(r => `<tr class="hover:bg-slate-800/40"><td class="px-3 py-2 text-amber-200">${escapeHTML(r.state_key)}</td><td class="px-3 py-2 text-right text-white font-bold">${escapeHTML(String(r.bytes ?? 0))} <span class="text-slate-500 font-normal">(${escapeHTML(formatBytesShort(r.bytes))})</span></td><td class="px-3 py-2 text-slate-400 text-[11px] whitespace-nowrap">${escapeHTML(r.updated_at || '--')}</td></tr>`).join('')
+     : '<tr><td colspan="3" class="px-4 py-6 text-center text-slate-500">No KV state rows found.</td></tr>';
+   }
+
+   const termPre = document.getElementById('pg-terminal-output');
+   if (termPre) {
+    termPre.textContent = data.terminal_output || '(No output)';
+   }
+  }
+
+  async function fetchPostgreSqlSnapshot(showFeedback = false) {
+   const icon = document.getElementById('pg-refresh-icon');
+   if (icon) icon.classList.add('fa-spin');
+   try {
+    const resp = await fetch('/api/admin/postgresql/inspect');
+    const data = await resp.json();
+    if (!resp.ok || data.status !== 'success') {
+     const errMsg = data?.message || `HTTP ${resp.status} — Failed to inspect PostgreSQL.`;
+     const errBanner = document.getElementById('pg-error-banner');
+     if (errBanner) {
+      errBanner.textContent = errMsg;
+      errBanner.classList.remove('hidden');
+     }
+     if (showFeedback && typeof showToast === 'function') showToast(`⚠️ ${errMsg}`);
+     return;
+    }
+    renderPostgreSqlSnapshot(data);
+    if (showFeedback && typeof showToast === 'function') {
+     showToast(`🗄️ PostgreSQL snapshot refreshed (${data.summary?.table_count ?? 0} tables).`);
+    }
+   } catch (err) {
+    const errBanner = document.getElementById('pg-error-banner');
+    if (errBanner) {
+     errBanner.textContent = `Network error while querying PostgreSQL inspector: ${err?.message || err}`;
+     errBanner.classList.remove('hidden');
+    }
+   } finally {
+    if (icon) icon.classList.remove('fa-spin');
+   }
+  }
+
+  async function copyPostgreSqlTerminalOutput() {
+   const text = pgInspectorLastData?.terminal_output || document.getElementById('pg-terminal-output')?.textContent || '';
+   if (!text.trim()) return;
+   try {
+    await navigator.clipboard.writeText(text);
+    if (typeof showToast === 'function') showToast('📋 Copied PostgreSQL psql snapshot to clipboard!');
+   } catch (_) {}
   }
 
   if (document.readyState === 'loading') {
