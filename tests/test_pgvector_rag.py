@@ -865,6 +865,92 @@ class TestPgvectorHybridRAG(unittest.TestCase):
         self.assertIn("good morning ngani!", prompt)
         self.assertLess(len(prompt), 3500)
 
+    def test_14_multilingual_cross_lingual_pgvector_boost_and_anti_hallucination_grounding(self):
+        import routers.automations_routes as auto_routes
+        import routers.internal_api_routes as internal_routes
+        import services.ai_service as ai_svc
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(repo_root, "Portfolio_SYS02_Auto_Reply_DM_Workflow.json"), "r", encoding="utf-8") as fh:
+            dm_wf = json.load(fh)
+        dm_build_node = next(n for n in dm_wf["nodes"] if "Build DM Thread ID" in n["name"])
+
+        # Pure non-English queries (0 English keyword overlap with Row 25 English keywords)
+        # Previously: sim=0.62 produced round((0.62-0.50)*70) = 8 < 18 -> SILENTLY DROPPED (causing "Davao" hallucination!)
+        # Now: sim=0.62 produces round(0.62*60) = 37 >= 18 -> matches Row 25 in ANY language!
+        script_rows = [
+            {
+                "row_number": 25,
+                "values": {
+                    "A": "where are you located / where are you based / what is your timezone",
+                    "B": "I am based in Malvar, Batangas, Philippines (GMT+8), and I work remotely with clients worldwide.",
+                },
+            }
+        ]
+        pg_matches = [
+            {
+                "rowNumber": 25,
+                "keywordsRaw": "where are you located / where are you based / what is your timezone",
+                "answerGuide": "I am based in Malvar, Batangas, Philippines (GMT+8), and I work remotely with clients worldwide.",
+                "similarity": 0.62,
+            }
+        ]
+
+        for query_msg in ("taga saan ka nga ulit??", "どこに住んでいますか？", "¿de dónde eres?"):
+            wh = {
+                "body": {
+                    "conversation_id": "fb_multilang_thread",
+                    "participant_id": "user_ml",
+                    "participant_name": "Client",
+                    "account_id": "6af0b109818eb5c88d1e87a6",
+                    "account_name": "GlennBot Automations",
+                    "platform": "facebook",
+                    "message": query_msg,
+                    "is_own": False,
+                }
+            }
+            node_outputs = {
+                "Webhook Trigger": wh,
+                "Supabase FIFO DM Queue (Enqueue & Acquire Turn)": {"queueId": "q_ml", "queuePosition": 1},
+                "Read Conversations.xlsx Sheet2": {"rows": []},
+                "Read Script.xlsx Sheet1": {
+                    "rows": script_rows,
+                    "matches": pg_matches,
+                    "pgvector_enabled": True,
+                    "search_engine": "pgvector_hnsw",
+                },
+            }
+            out = auto_routes._execute_n8n_code_node(dm_build_node, node_outputs["Read Script.xlsx Sheet1"], node_outputs)
+            self.assertTrue(out["hasScriptMatch"], f"Cross-lingual pgvector match must survive for query: {query_msg}")
+            self.assertEqual(out["matchedScriptRow"], 25)
+            self.assertIn("Malvar, Batangas", out["aiContextPrompt"])
+            self.assertIn("STRICT GROUNDING (ZERO HALLUCINATION)", out["aiContextPrompt"])
+
+        # Verify all 3 SYS-02 JSON workflows have min_similarity: 0.50 and strict grounding rule
+        for fname in (
+            "Portfolio_SYS02_Auto_Reply_Post_Workflow.json",
+            "Portfolio_SYS02_Auto_Reply_DM_Workflow.json",
+            "Portfolio_SYS02_Auto_Reply_Email_Workflow.json",
+        ):
+            with open(os.path.join(repo_root, fname), "r", encoding="utf-8") as fh:
+                wf = json.load(fh)
+            rag_node = next(n for n in wf["nodes"] if n["name"] == "Read Script.xlsx Sheet1")
+            self.assertIn("min_similarity: 0.50", rag_node["parameters"]["jsonBody"], f"{fname} must use min_similarity: 0.50")
+            build_node = next(n for n in wf["nodes"] if "Build " in n["name"] and n["type"].endswith(".code"))
+            self.assertIn("STRICT GROUNDING (ZERO HALLUCINATION)", build_node["parameters"]["jsCode"], f"{fname} must enforce strict grounding")
+
+        # Verify auto-inject also sets min_similarity: 0.50
+        with open(os.path.join(repo_root, "routers", "internal_api_routes.py"), "r", encoding="utf-8") as fh:
+            internal_src = fh.read()
+        self.assertIn("min_similarity: 0.50", internal_src)
+        self.assertIsNotNone(internal_routes)
+
+        # Verify ai_service.py system instructions include strict anti-hallucination rule
+        with open(os.path.join(repo_root, "services", "ai_service.py"), "r", encoding="utf-8") as fh:
+            ai_src = fh.read()
+        self.assertIn("STRICT GROUNDING (ZERO HALLUCINATION)", ai_src)
+        self.assertIsNotNone(ai_svc)
+
 
 if __name__ == "__main__":
     unittest.main()

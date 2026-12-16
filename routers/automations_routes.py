@@ -1736,7 +1736,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    q_clean = re.sub(r"\s+", " ", q_clean).strip()
    q_tokens = _tokenize_py(query_text)
    ctx_tokens = _tokenize_py(thread_text)
-   if not q_tokens:
+   if not str(query_text or "").strip():
     return valid_entries[:8], []
    scored_list: List[Dict[str, Any]] = []
    for ent in valid_entries:
@@ -1782,14 +1782,14 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
      _sem_hits = _precomputed_hits
     else:
      from services.rag_vector_service import search_rag_chunks as _rag_search
-     _sem_hits = _rag_search(query_text, source_name="Script.xlsx", top_k=5, min_similarity=0.58)
+     _sem_hits = _rag_search(query_text, source_name="Script.xlsx", top_k=5, min_similarity=0.50)
     if _sem_hits:
      _sem_by_row = {int(h["rowNumber"]): float(h.get("similarity") or 0.0) for h in _sem_hits if h.get("rowNumber")}
      for _item in scored_list:
       _rn = int(_item.get("rowNumber") or 0)
       _sim = _sem_by_row.get(_rn, 0.0)
-      if _sim >= 0.55:
-       _boost = max(6, round((_sim - 0.50) * 70))
+      if _sim >= 0.50:
+       _boost = round(_sim * 60)
        _item["score"] = int(_item.get("score") or 0) + _boost
        _item["semantic_similarity"] = round(_sim, 4)
    except Exception:
@@ -1922,7 +1922,8 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    f"2. SOUND LIKE A REAL HUMAN FIRST (NEVER SOUND LIKE A CANNED FAQ BOT): If {clean_sender_name}'s email is short, vague, confused, meta, or off-topic, answer their actual message directly and naturally first.\n"
    f"3. WHEN A MATCH IS PROVIDED BELOW FROM Script.xlsx: Use its Column B as your factual base to write a natural, conversational email reply in the sender's language (NEVER copy-paste Column B verbatim).\n"
    f"4. WHEN NO MATCH IS PROVIDED: Warmly address what {clean_sender_name} wrote first, clarify their intent, and lightly ask if it relates to an Automation or Web App Project.\n"
-   f"5. MANDATORY EMAIL FORMAT:\n"
+   f"5. STRICT GROUNDING (ZERO HALLUCINATION): NEVER invent or guess personal facts about Glennard (location/city, phone numbers, prices, emails, or links) that are not explicitly written in the TOP RAG MATCH(ES) or conversation history below. If a factual detail is missing, honestly say so or ask to clarify.\n"
+   f"6. MANDATORY EMAIL FORMAT:\n"
    f"Dear {clean_sender_name},\n\n"
    f"[Your custom helpful response in the sender's language]\n\n"
    f"Regards,\n"
@@ -2077,7 +2078,8 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    f"1. Read the Recent DM History below (separated by '|') so you remember what you and {participant_name} just said.\n"
    f"2. SOUND LIKE A REAL HUMAN FIRST (NEVER SOUND LIKE A CANNED FAQ ROBOT): Reply directly and naturally to greetings, short reactions, meta-questions, or off-topic remarks before pitching anything.\n"
    f"3. WHEN A MATCH IS PROVIDED BELOW FROM Script.xlsx: Use its Column B as your factual base to write a natural, conversational reply in {participant_name}'s language (NEVER copy-paste Column B word-for-word).\n"
-   f"4. WHEN NO MATCH IS PROVIDED: Acknowledge and clarify naturally first, then gently ask how you can help. Keep DMs concise (1 to 3 natural sentences).\n\n"
+   f"4. WHEN NO MATCH IS PROVIDED: Acknowledge and clarify naturally first, then gently ask how you can help. Keep DMs concise (1 to 3 natural sentences).\n"
+   f"5. STRICT GROUNDING (ZERO HALLUCINATION): NEVER invent or guess personal facts about Glennard (location/city, phone numbers, prices, emails, or links) that are not explicitly written in the TOP RAG MATCH(ES) or conversation history below. If a factual detail is not provided, never make it up.\n\n"
    f"TOP RAG MATCH(ES) FROM Script.xlsx (Sheet1):\n{closest_block}\n\n"
    f"Conversation ID: {dm_thread_id}\n"
    f"Recent DM History (last messages, separated by |):\n{recent_pipe_dm}\n\n"
@@ -2220,7 +2222,7 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
    f"2. SOUND LIKE A REAL HUMAN FIRST: Reply directly and naturally to greetings, short reactions, meta-questions, or off-topic comments before pitching services.\n"
    f"3. WHEN A MATCH IS PROVIDED BELOW FROM Script.xlsx: Use its Column B as your factual base to construct a natural first-person reply in the commenter's language (DO NOT copy-paste Column B verbatim).\n"
    f"4. WHEN NO MATCH IS PROVIDED: Warmly respond to what {commenter_name} actually said first, and lightly ask if there's an Automation or Web App project you can help them with.\n"
-   f"5. NEVER output generic delay apologies like \"My apologies for the brief delay!\".\n\n"
+   f"5. STRICT GROUNDING (ZERO HALLUCINATION): NEVER invent or guess personal facts about Glennard (location/city, phone numbers, prices, emails, or links) that are not explicitly written in the TOP RAG MATCH(ES) or conversation history below. Never output generic delay apologies like \"My apologies for the brief delay!\".\n\n"
    f"TOP RAG MATCH(ES) FROM Script.xlsx (Sheet1):\n{closest_block}\n\n"
    f"Thread ID: {resolved_tid}\n"
    f"Recent Thread History (last messages, separated by |):\n{recent_pipe_c}\n\n"
@@ -2647,9 +2649,9 @@ is_test_run: bool = False
      except Exception:
       rag_k = 5
      try:
-      rag_sim = max(0.0, min(float(body_dict.get("min_similarity", api_query_params.get("min_similarity", 0.55))), 1.0))
+      rag_sim = max(0.0, min(float(body_dict.get("min_similarity", api_query_params.get("min_similarity", 0.50))), 1.0))
      except Exception:
-      rag_sim = 0.55
+      rag_sim = 0.50
      rag_inc = str(body_dict.get("include_rows", api_query_params.get("include_rows", True))).strip().lower() not in ("false", "0", "no")
      rag_res = run_rag_search_payload(
      query_text=rag_q,

@@ -577,7 +577,7 @@ base_api_url: str = ""
      "const d = (rb.data && typeof rb.data === 'object') ? { ...rb, ...rb.data } : rb; "
      "const m = (d.message && typeof d.message === 'object') ? d.message : {}; "
      "const q = [d.subject, d.text, d.comment_text, d.message_text, typeof d.message === 'string' ? d.message : '', m.message, m.text, typeof d.comment === 'string' ? d.comment : '', typeof d.body === 'string' ? d.body : '', d.snippet].filter((v) => typeof v === 'string' && v.trim()).join(' ').trim(); "
-     "return JSON.stringify({ query: q, source_name: 'Script.xlsx', top_k: 5, min_similarity: 0.55, include_rows: true }); "
+     "return JSON.stringify({ query: q, source_name: 'Script.xlsx', top_k: 5, min_similarity: 0.50, include_rows: true }); "
      "})() }}"
     )
     final_url_low = final_url.lower()

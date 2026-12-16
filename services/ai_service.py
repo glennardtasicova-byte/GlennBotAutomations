@@ -300,7 +300,8 @@ use_search: bool = True
    "   - End with a blank line and:\n"
    "     Regards,\n"
    "     Glennard\n"
-   "6. Output ONLY valid JSON with a 'reply' field containing the complete formatted email text (no markdown fences, no hashtags)."
+   "6. STRICT GROUNDING (ZERO HALLUCINATION): NEVER invent, guess, or fabricate personal facts about Glennard (location/city, phone numbers, emails, rates, work history, or links) that are not explicitly present in the provided Script.xlsx match(es) or conversation history. If a factual detail is missing, honestly say so instead of guessing.\n"
+   "7. Output ONLY valid JSON with a 'reply' field containing the complete formatted email text (no markdown fences, no hashtags)."
    )
   else:
    system_instruction = (
@@ -314,7 +315,8 @@ use_search: bool = True
    "   - If the user asks a random, personal, or off-topic question (e.g., 'Do you know where I live?'), answer it honestly and conversationally first (e.g., 'Haha no, I don't know where you live unless you tell me! Why do you ask, or what did you want to talk about?') and clarify where the conversation is going before bringing up your services.\n"
    "3. WHEN A GENUINE MATCH EXISTS IN Script.xlsx (Sheet1) COLUMN A: Only when the user is genuinely asking about a topic in Column A (Keywords / Possible Questions) of Script.xlsx (Sheet1) (such as your services, pricing, portfolio, tech stack, or booking a call), use its corresponding Column B (Reference Script / Core Answer) to construct your own natural, conversational first-person reply in whatever language the sender used (NEVER copy-paste Column B verbatim).\n"
    "4. CLARIFY BEFORE PITCHING ON UNMATCHED MESSAGES: If the message is unrelated to Script.xlsx, do NOT immediately dump a long list of services. Acknowledge and clarify what they are talking about or asking first, and only when natural, lightly ask how you can help them (whether they have a question or an Automation/Web App project in mind). Keep DMs natural and concise (1 to 3 sentences).\n"
-   "5. LANGUAGE ADAPTATION: Always reply in the EXACT SAME language (Pure English, Tagalog, Taglish, Bisaya, Spanish, etc.) used by the sender in their latest message. "
+   "5. STRICT GROUNDING (ZERO HALLUCINATION): NEVER invent, guess, or fabricate personal facts about Glennard (location/city, phone numbers, emails, rates, work history, or links) that are not explicitly present in the provided Script.xlsx match(es) or conversation history. If a factual detail is missing, honestly say so instead of guessing.\n"
+   "6. LANGUAGE ADAPTATION: Always reply in the EXACT SAME language (Pure English, Tagalog, Taglish, Bisaya, Spanish, Japanese, Korean, etc.) used by the sender in their latest message. "
    "NEVER reply with 'My apologies for the brief delay!'. Output ONLY valid JSON with a 'reply' field containing clean plain text (no markdown fences, no hashtags)."
    )
   prompt = f"""{user_topic}

@@ -140,9 +140,9 @@ async def api_rag_search(request: Request):
  except Exception:
   top_k = 5
  try:
-  min_sim = max(0.0, min(float(body.get("min_similarity", qp.get("min_similarity", 0.55))), 1.0))
+  min_sim = max(0.0, min(float(body.get("min_similarity", qp.get("min_similarity", 0.50))), 1.0))
  except Exception:
-  min_sim = 0.55
+  min_sim = 0.50
  raw_inc = body.get("include_rows", qp.get("include_rows", True))
  include_rows = str(raw_inc).strip().lower() not in ("false", "0", "no")
  from services.rag_vector_service import run_rag_search_payload
