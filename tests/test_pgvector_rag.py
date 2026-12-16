@@ -809,6 +809,62 @@ class TestPgvectorHybridRAG(unittest.TestCase):
             email_payload = internal_routes._build_dynamic_test_payload_for_workflow("email.received", {"workflow_json": email_wf})
         self.assertEqual(email_payload["account_email"], "glennard.tasico.va@gmail.com")
 
+    def test_13_sliding_window_history_and_rag_only_compact_prompts(self):
+        import routers.automations_routes as auto_routes
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for fname in (
+            "Portfolio_SYS02_Auto_Reply_Post_Workflow.json",
+            "Portfolio_SYS02_Auto_Reply_DM_Workflow.json",
+            "Portfolio_SYS02_Auto_Reply_Email_Workflow.json",
+        ):
+            with open(os.path.join(repo_root, fname), "r", encoding="utf-8") as fh:
+                wf = json.load(fh)
+            build_node = next(n for n in wf["nodes"] if "Build " in n["name"] and n["type"].endswith(".code"))
+            js = build_node["parameters"]["jsCode"]
+            self.assertIn("trimPipeHistoryForAi", js, f"{fname} must trim history for AI")
+            self.assertNotIn("COMPLETE Script.xlsx (Sheet1) KNOWLEDGE BASE", js, f"{fname} must not dump full Script.xlsx")
+
+        # Verify Python fast-path preserves full 40-turn history in colBConversation while capping aiContextPrompt
+        with open(os.path.join(repo_root, "Portfolio_SYS02_Auto_Reply_DM_Workflow.json"), "r", encoding="utf-8") as fh:
+            dm_wf = json.load(fh)
+        dm_build_node = next(n for n in dm_wf["nodes"] if "Build DM Thread ID" in n["name"])
+
+        long_turns = [f"Client: ancient turn #{i} " + ("x" * 120) for i in range(1, 41)]
+        long_pipe = " | ".join(long_turns)
+        script_rows = [
+            {"row_number": r, "values": {"A": f"topic_{r}, kw_{r}", "B": f"Long script answer #{r} " + ("y" * 200)}}
+            for r in range(2, 33)
+        ]
+        wh = {
+            "body": {
+                "conversation_id": "fb_long_thread",
+                "participant_id": "user_long",
+                "participant_name": "Darren",
+                "account_id": "6af0b109818eb5c88d1e87a6",
+                "account_name": "GlennBot Automations",
+                "platform": "facebook",
+                "message": "good morning ngani!",
+                "is_own": False,
+            }
+        }
+        node_outputs = {
+            "Webhook Trigger": wh,
+            "Supabase FIFO DM Queue (Enqueue & Acquire Turn)": {"queueId": "q_long", "queuePosition": 1},
+            "Read Conversations.xlsx Sheet2": {"rows": [{"row_number": 12, "values": {"A": "fb_long_thread", "B": long_pipe}}]},
+            "Read Script.xlsx Sheet1": {"rows": script_rows, "matches": [], "pgvector_enabled": True, "search_engine": "pgvector_hnsw"},
+        }
+        out = auto_routes._execute_n8n_code_node(dm_build_node, node_outputs["Read Script.xlsx Sheet1"], node_outputs)
+        # Full history preserved for Conversations.xlsx save
+        self.assertIn("ancient turn #1 ", out["colBConversation"])
+        self.assertIn("good morning ngani!", out["colBConversation"])
+        # AI prompt strictly bounded (sliding window + RAG-only)
+        prompt = out["aiContextPrompt"]
+        self.assertNotIn("ancient turn #1 ", prompt)
+        self.assertNotIn("COMPLETE Script.xlsx", prompt)
+        self.assertIn("good morning ngani!", prompt)
+        self.assertLess(len(prompt), 3500)
+
 
 if __name__ == "__main__":
     unittest.main()
