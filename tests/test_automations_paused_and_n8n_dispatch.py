@@ -798,7 +798,7 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
         finally:
             internal_api_routes.INTERNAL_API_STATE["last_ai_generated_workflow"] = orig_last_ai
 
-    def test_13_whatsapp_dm_sender_updated_to_1_555_320_3003_across_json_and_backend(self):
+    def test_13_whatsapp_dm_sender_updated_to_63_995_260_1753_across_json_and_backend(self):
         from routers import messages_routes
 
         dm_json_path = ROOT_DIR / "Portfolio_SYS02_Auto_Reply_DM_Workflow.json"
@@ -806,8 +806,10 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
         raw_text = dm_json_path.read_text(encoding="utf-8")
         dm_wf = json.loads(raw_text)
 
-        self.assertIn("+1 555 320 3003", raw_text)
-        self.assertIn("5553203003", raw_text)
+        self.assertIn("+63 995 260 1753", raw_text)
+        self.assertIn("9952601753", raw_text)
+        self.assertIn("6b2217a2f209312492278d5b", raw_text)
+        self.assertNotIn("+1 555 320 3003", raw_text)
         self.assertNotIn("+63 917 549 7760", raw_text)
         self.assertNotIn("$json.data.", raw_text)
 
@@ -817,34 +819,36 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
         self.assertFalse(evts.get("comment.received"))
         self.assertFalse(evts.get("email.received"))
 
-        # Verify own-sender classification: +1 555 320 3003 is own, personal +63 917 549 7760 is customer (is_own=False)
+        # Verify own-sender classification: +63 995 260 1753 is own (no self-reply loop), client numbers are is_own=False
         msg_from_bot = messages_routes._parse_single_message_item(
-            {"id": "m_bot_1", "sender": {"id": "15553203003", "name": "Glennard Tasico"}, "text": "Hi there!"},
-            account_id="acc_wa_new",
-            account_name="Glennard Tasico",
+            {"id": "m_bot_1", "sender": {"id": "639952601753", "name": "GlennBot Automations"}, "text": "Hi there!"},
+            account_id="6b2217a2f209312492278d5b",
+            account_name="GlennBot Automations",
             platform="whatsapp",
         )
         self.assertTrue(msg_from_bot["is_own"])
 
-        msg_from_personal_ph = messages_routes._parse_single_message_item(
+        msg_from_client = messages_routes._parse_single_message_item(
             {"id": "m_cust_1", "sender": {"id": "639175497760", "name": "Glennard"}, "text": "Hello test!"},
-            account_id="acc_wa_new",
-            account_name="Glennard Tasico",
+            account_id="6b2217a2f209312492278d5b",
+            account_name="GlennBot Automations",
             platform="whatsapp",
         )
-        self.assertFalse(msg_from_personal_ph["is_own"])
+        self.assertFalse(msg_from_client["is_own"])
 
-        # Verify preferred WhatsApp account lookup prefers +1 555 320 3003 over legacy +63 917 549 7760
+        # Verify preferred WhatsApp account lookup prefers +63 995 260 1753 (6b2217a2f209312492278d5b) over legacy numbers
         fake_wa_conns = [
-            {"account_id": "acc_wa_old", "platform": "whatsapp", "account_name": "Glennard Tasico", "username": "+63 917 549 7760"},
-            {"account_id": "acc_wa_us_555", "platform": "whatsapp", "account_name": "Glennard Tasico", "username": "+1 555 320 3003"},
+            {"account_id": "6adda70399e7b30829e8859c", "platform": "whatsapp", "account_name": "HappyFinds Hub", "username": "+63 917 549 7760"},
+            {"account_id": "6af6210fb722435238788b8f", "platform": "whatsapp", "account_name": "Glennard Tasico", "username": "+1 555 320 3003"},
+            {"account_id": "6b2217a2f209312492278d5b", "platform": "whatsapp", "account_name": "GlennBot Automations", "username": "+63 995 260 1753"},
         ]
         with patch.object(messages_routes, "refresh_connected_accounts_cache", return_value=fake_wa_conns):
             pref_id, pref_name, pref_uname = messages_routes._resolve_preferred_whatsapp_account()
-            self.assertEqual(pref_id, "acc_wa_us_555")
-            self.assertEqual(pref_uname, "+1 555 320 3003")
+            self.assertEqual(pref_id, "6b2217a2f209312492278d5b")
+            self.assertEqual(pref_name, "GlennBot Automations")
+            self.assertEqual(pref_uname, "+63 995 260 1753")
 
-        # Verify Filter GlennBot Automations DMs expression passes +1 555 320 3003 and excludes legacy +63 917 549 7760
+        # Verify Filter GlennBot Automations DMs expression passes +63 995 260 1753 and excludes legacy +1 555 320 3003 / +63 917 549 7760
         filter_node = next(n for n in dm_wf["nodes"] if n.get("name") == "Filter GlennBot Automations DMs")
         expr_val1 = filter_node["parameters"]["conditions"]["string"][0]["value1"]
         expr_inner = expr_val1.strip()[3:-2].strip()
@@ -853,9 +857,9 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
             "body": {
                 "event": "message.received",
                 "platform": "whatsapp",
-                "account_id": "acc_wa_us_555",
-                "account_name": "Glennard Tasico",
-                "username": "+1 555 320 3003",
+                "account_id": "6b2217a2f209312492278d5b",
+                "account_name": "GlennBot Automations",
+                "username": "+63 995 260 1753",
                 "sender_phone": "+63 917 549 7760",
                 "conversation_id": "wa_conv_1",
                 "is_own": False,
@@ -863,29 +867,43 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
         }
         eval_new = automations_routes._eval_n8n_js_expression(expr_inner, wa_new_payload, {})
         self.assertIn("GlennBot Automations", str(eval_new))
-        self.assertIn("+1 555 320 3003", str(eval_new))
+        self.assertIn("+63 995 260 1753", str(eval_new))
 
-        wa_old_payload = {
+        wa_old_555_payload = {
             "body": {
                 "event": "message.received",
                 "platform": "whatsapp",
                 "account_id": "6af6210fb722435238788b8f",
+                "account_name": "Glennard Tasico (+1 555 320 3003)",
+                "username": "+1 555 320 3003",
+                "conversation_id": "wa_conv_old_555",
+                "is_own": False,
+            }
+        }
+        eval_old_555 = automations_routes._eval_n8n_js_expression(expr_inner, wa_old_555_payload, {})
+        self.assertNotIn("GlennBot Automations", str(eval_old_555))
+
+        wa_old_917_payload = {
+            "body": {
+                "event": "message.received",
+                "platform": "whatsapp",
+                "account_id": "6adda70399e7b30829e8859c",
                 "account_name": "Glennard Tasico (+63 917 549 7760)",
                 "username": "+63 917 549 7760",
                 "conversation_id": "wa_conv_old",
                 "is_own": False,
             }
         }
-        eval_old = automations_routes._eval_n8n_js_expression(expr_inner, wa_old_payload, {})
-        self.assertNotIn("GlennBot Automations", str(eval_old))
+        eval_old_917 = automations_routes._eval_n8n_js_expression(expr_inner, wa_old_917_payload, {})
+        self.assertNotIn("GlennBot Automations", str(eval_old_917))
 
     def test_14_automations_modal_dm_send_resolves_new_whatsapp_platform_and_exposes_400_reason(self):
         from routers import messages_routes
 
         dm_wf = json.loads((ROOT_DIR / "Portfolio_SYS02_Auto_Reply_DM_Workflow.json").read_text(encoding="utf-8"))
-        # 1. Verify SendMessagePayload accepts new WhatsApp account_id without defaulting to facebook
+        # 1. Verify SendMessagePayload accepts live WhatsApp account_id without defaulting to facebook
         fake_wa_conns = [
-            {"account_id": "6b9999999999999999999999", "platform": "whatsapp", "account_name": "Test Number", "username": "+1 555 320 3003"},
+            {"account_id": "6b2217a2f209312492278d5b", "platform": "whatsapp", "account_name": "GlennBot Automations", "username": "+63 995 260 1753"},
         ]
         captured_resolve_args = []
 
@@ -903,39 +921,45 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
                  patch.object(messages_routes, "resolve_live_zernio_account_and_key_pairs", side_effect=fake_resolve_pairs):
                 res = messages_routes.send_direct_message_reply(
                     messages_routes.SendMessagePayload(
-                        conversation_id="conv_new_wa_555",
-                        account_id="6b9999999999999999999999",
+                        conversation_id="conv_live_wa_995",
+                        account_id="6b2217a2f209312492278d5b",
                         recipient_id="639175497760",
-                        message="Hello from +1 555 320 3003",
+                        message="Hello from +63 995 260 1753",
                     ),
                     trigger_n8n_webhook=False,
                 )
                 self.assertEqual(res.get("status"), "error")
                 self.assertEqual(res.get("error_code"), "WHATSAPP_SEND_ERROR")
                 self.assertEqual(captured_resolve_args[0][0], "whatsapp")
-                self.assertEqual(captured_resolve_args[0][1], "6b9999999999999999999999")
-                self.assertEqual(captured_resolve_args[0][2], "Test Number")
+                self.assertEqual(captured_resolve_args[0][1], "6b2217a2f209312492278d5b")
+                self.assertEqual(captured_resolve_args[0][2], "GlennBot Automations")
         finally:
             messages_routes.CLOUDINARY_MESSAGES_STORE["loaded"] = orig_loaded
             messages_routes.CLOUDINARY_MESSAGES_STORE["conversations"] = orig_convs
 
-        # 2. Verify Automations Modal trace exposes exact error message (not bare HTTP 400)
+        # 2. Verify Automations Modal DM execution passes 6b2217a2f209312492278d5b & exposes exact error message
+        captured_send_payloads = []
+
+        def fake_inprocess_send(body_dict, **kwargs):
+            captured_send_payloads.append(dict(body_dict))
+            return {"status": "error", "message": "Recipient phone number not in allowed list"}
+
         with patch.object(automations_routes, "_read_spreadsheet_cells_sync", return_value={"status": "success", "rows": [], "cells": {}, "next_empty_row": 2}), \
              patch.object(automations_routes, "_append_spreadsheet_row_sync", return_value={"status": "success", "appended_row_number": 21}), \
              patch.object(automations_routes, "_execute_glennbot_ask_ai_core", return_value={"status": "success", "reply": "Hello!"}), \
              patch.object(automations_routes, "enqueue_and_acquire_supabase_comment_queue_turn", return_value={"status": "success", "queueId": "q1"}), \
              patch.object(automations_routes, "complete_supabase_comment_queue_turn", return_value={"status": "success"}), \
-             patch.object(automations_routes, "_execute_v1_send_message_inprocess", return_value={"status": "error", "message": "Recipient phone number not in allowed list"}), \
+             patch.object(automations_routes, "_execute_v1_send_message_inprocess", side_effect=fake_inprocess_send), \
              patch.object(automations_routes, "_schedule_debounced_automations_canvas_save", return_value=None):
             exec_res = automations_routes._execute_n8n_workflow_json_natively(
                 dm_wf,
                 "message.received",
                 {
                     "platform": "whatsapp",
-                    "account_id": "6b9999999999999999999999",
-                    "account_name": "Glennard Tasico",
-                    "username": "+1 555 320 3003",
-                    "conversation_id": "conv_new_wa_555",
+                    "account_id": "6b2217a2f209312492278d5b",
+                    "account_name": "GlennBot Automations",
+                    "username": "+63 995 260 1753",
+                    "conversation_id": "conv_live_wa_995",
                     "participant_id": "639175497760",
                     "participant_name": "Glennard",
                     "text": "Hi test",
@@ -946,6 +970,9 @@ class TestAutomationsPausedAndN8nDispatch(unittest.TestCase):
             send_step = next(s for s in exec_res["trace"] if s["node_name"] == "Send DM Reply as GlennBot Automations")
             self.assertEqual(send_step["status"], "error")
             self.assertIn("Recipient phone number not in allowed list", send_step["detail"])
+            self.assertTrue(captured_send_payloads)
+            self.assertEqual(captured_send_payloads[0].get("account_id"), "6b2217a2f209312492278d5b")
+            self.assertEqual(captured_send_payloads[0].get("platform"), "whatsapp")
 
     def test_15_sys03_compose_batch_email_multiline_json_and_live_account_fallback(self):
         """

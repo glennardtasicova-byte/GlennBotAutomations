@@ -376,11 +376,12 @@ def _receive_webhook_event_sync(request: Request, body: Dict[str, Any], raw_byte
     if len(plat_conns) == 1:
      matched_acc = plat_conns[0]
     elif plat_conns:
-     # Prefer WhatsApp +1 555 320 3003, GlennBot Automations, or @glennard.tasico.va if multiple accounts exist on the platform
+     # Prefer WhatsApp +63 995 260 1753 (6b2217a2f209312492278d5b), GlennBot Automations, or @glennard.tasico.va if multiple accounts exist on the platform
      if incoming_plat == "whatsapp":
       for p_acc in plat_conns:
+       p_wa_aid = str(p_acc.get("account_id") or "").strip()
        p_wa_sig = re.sub(r"\D", "", f"{p_acc.get('account_name') or ''} {p_acc.get('username') or ''}")
-       if "5553203003" in p_wa_sig:
+       if p_wa_aid == "6b2217a2f209312492278d5b" or "9952601753" in p_wa_sig:
         matched_acc = p_acc
         break
      if not matched_acc:
@@ -388,10 +389,10 @@ def _receive_webhook_event_sync(request: Request, body: Dict[str, Any], raw_byte
        p_aid = str(p_acc.get("account_id") or "").strip()
        p_aname = str(p_acc.get("account_name") or "").strip().lower()
        p_uname_d = re.sub(r"\D", "", f"{p_acc.get('account_name') or ''} {p_acc.get('username') or ''}")
-       if incoming_plat == "whatsapp" and "9175497760" in p_uname_d and "5553203003" not in p_uname_d:
+       if incoming_plat == "whatsapp" and ("9175497760" in p_uname_d or "5553203003" in p_uname_d) and "9952601753" not in p_uname_d:
         continue
-       if p_aid in ("6af0b109818eb5c88d1e87a6", "6ad9e9b2e5d470e468e58d87", "6af6210fb722435238788b8f") or any(
-       k in p_aname for k in ("glennbot", "glennard.tasico", "glennard tasico", "5553203003")
+       if p_aid in ("6af0b109818eb5c88d1e87a6", "6ad9e9b2e5d470e468e58d87", "6b2217a2f209312492278d5b") or any(
+       k in p_aname for k in ("glennbot", "glennard.tasico", "glennard tasico", "9952601753")
        ):
         matched_acc = p_acc
         break
@@ -399,22 +400,22 @@ def _receive_webhook_event_sync(request: Request, body: Dict[str, Any], raw_byte
       matched_acc = plat_conns[0]
    if not matched_acc and (incoming_plat in ("facebook", "instagram", "whatsapp") or incoming_acc_id):
     fallback_plat = incoming_plat or (
-    "whatsapp" if incoming_acc_id in ("6af6210fb722435238788b8f", "6adda70399e7b30829e8859c") else (
+    "whatsapp" if incoming_acc_id in ("6b2217a2f209312492278d5b", "6af6210fb722435238788b8f", "6adda70399e7b30829e8859c") else (
     "instagram" if incoming_acc_id == "6ad9e9b2e5d470e468e58d87" else "facebook"
     )
     )
     default_aid_map = {
     "facebook": "6af0b109818eb5c88d1e87a6",
     "instagram": "6ad9e9b2e5d470e468e58d87",
-    "whatsapp": "6af6210fb722435238788b8f",
+    "whatsapp": "6b2217a2f209312492278d5b",
     }
     default_aname_map = {
     "facebook": "GlennBot Automations",
     "instagram": "glennard.tasico.va",
-    "whatsapp": "Glennard Tasico",
+    "whatsapp": "GlennBot Automations",
     }
     matched_acc = {
-    "account_id": ("6af6210fb722435238788b8f" if incoming_acc_id == "6adda70399e7b30829e8859c" else incoming_acc_id) or default_aid_map.get(fallback_plat, "6af0b109818eb5c88d1e87a6"),
+    "account_id": ("6b2217a2f209312492278d5b" if incoming_acc_id in ("6adda70399e7b30829e8859c", "6af6210fb722435238788b8f") else incoming_acc_id) or default_aid_map.get(fallback_plat, "6af0b109818eb5c88d1e87a6"),
     "account_name": raw_incoming_uname or default_aname_map.get(fallback_plat, "GlennBot Automations"),
     "platform": fallback_plat,
     }

@@ -117,30 +117,33 @@ router = APIRouter()
 #    with "See More" (+10 per page) and Filter by Social Media Page
 # 3) Real-time webhook message capture + Cloudinary persistence
 MESSAGES_SYNC_LOCK = threading.Lock()
-DEFAULT_WHATSAPP_ACCOUNT_ID = "6af6210fb722435238788b8f"
-DEFAULT_WHATSAPP_ACCOUNT_NAME = "Glennard Tasico"
-DEFAULT_WHATSAPP_SENDER_PHONE = "+1 555 320 3003"
+DEFAULT_WHATSAPP_ACCOUNT_ID = "6b2217a2f209312492278d5b"
+DEFAULT_WHATSAPP_ACCOUNT_NAME = "GlennBot Automations"
+DEFAULT_WHATSAPP_SENDER_PHONE = "+63 995 260 1753"
+LEGACY_WHATSAPP_ACCOUNT_IDS = ("6adda70399e7b30829e8859c", "6af6210fb722435238788b8f")
 def _resolve_preferred_whatsapp_account() -> Tuple[str, str, str]:
  """
- Resolve the preferred connected WhatsApp account for Reply-to-DM (+1 555 320 3003).
- Automatically picks any connected WhatsApp account matching 5553203003 first,
- then any non-legacy WhatsApp account, falling back to +1 555 320 3003 defaults.
+ Resolve the preferred connected WhatsApp account for Reply-to-DM (+63 995 260 1753).
+ Automatically picks any connected WhatsApp account matching 6b2217a2f209312492278d5b or 9952601753 first,
+ then any non-legacy WhatsApp account, falling back to +63 995 260 1753 defaults.
  """
  try:
   connected = list(refresh_connected_accounts_cache(force=False) or [])
   wa_conns = [a for a in connected if str(a.get("platform") or "").strip().lower() == "whatsapp"]
   for acc in wa_conns:
+   aid_c = str(acc.get("account_id") or "").strip()
    sig = re.sub(r"\D", "", f"{acc.get('account_name') or ''} {acc.get('username') or ''} {acc.get('phone') or ''}")
-   if "5553203003" in sig:
-    aid = str(acc.get("account_id") or DEFAULT_WHATSAPP_ACCOUNT_ID).strip() or DEFAULT_WHATSAPP_ACCOUNT_ID
+   if aid_c == DEFAULT_WHATSAPP_ACCOUNT_ID or "9952601753" in sig:
+    aid = aid_c or DEFAULT_WHATSAPP_ACCOUNT_ID
     aname = str(acc.get("account_name") or DEFAULT_WHATSAPP_ACCOUNT_NAME).strip() or DEFAULT_WHATSAPP_ACCOUNT_NAME
     uname = str(acc.get("username") or DEFAULT_WHATSAPP_SENDER_PHONE).strip() or DEFAULT_WHATSAPP_SENDER_PHONE
     return aid, aname, uname
   for acc in wa_conns:
+   aid_c = str(acc.get("account_id") or "").strip()
    sig = re.sub(r"\D", "", f"{acc.get('account_name') or ''} {acc.get('username') or ''} {acc.get('phone') or ''}")
-   if "9175497760" in sig:
+   if aid_c in LEGACY_WHATSAPP_ACCOUNT_IDS or "9175497760" in sig or "5553203003" in sig:
     continue
-   aid = str(acc.get("account_id") or DEFAULT_WHATSAPP_ACCOUNT_ID).strip() or DEFAULT_WHATSAPP_ACCOUNT_ID
+   aid = aid_c or DEFAULT_WHATSAPP_ACCOUNT_ID
    aname = str(acc.get("account_name") or DEFAULT_WHATSAPP_ACCOUNT_NAME).strip() or DEFAULT_WHATSAPP_ACCOUNT_NAME
    uname = str(acc.get("username") or DEFAULT_WHATSAPP_SENDER_PHONE).strip() or DEFAULT_WHATSAPP_SENDER_PHONE
    return aid, aname, uname
@@ -222,7 +225,7 @@ participant_fallback_avatar: str = ""
  and plat_low != "whatsapp"
  and (not sender_id or sender_id == str(account_id))
  )
- if plat_low == "whatsapp" and sender_digits and "5553203003" in sender_digits and not explicit_inbound:
+ if plat_low == "whatsapp" and sender_digits and "9952601753" in sender_digits and not explicit_inbound:
   same_name_as_acc = True
  is_own = bool(
  m_raw.get("isOwn") is True
@@ -590,7 +593,7 @@ platform: str
    is_distinct_wa_contact = bool(
    (platform or "").strip().lower() == "whatsapp"
    and c_digits
-   and "5553203003" not in c_digits
+   and "9952601753" not in c_digits
    and c_id != str(account_id)
    )
    if (not is_distinct_wa_contact and c_name.lstrip("@").lower() == acc_clean) or (c_id and c_id == str(account_id)):
@@ -629,7 +632,7 @@ platform: str
     is_distinct_wa_pt = bool(
     (platform or "").strip().lower() == "whatsapp"
     and pt_digits
-    and "5553203003" not in pt_digits
+    and "9952601753" not in pt_digits
     and c_id != str(account_id)
     )
     is_owner = bool(
@@ -1041,15 +1044,15 @@ def deduplicate_and_merge_conversations_store(connected_items: Optional[List[Dic
   c_obj.get("is_portfolio_live_dm")
   or c_cid_check.startswith(("fb_live_", "ig_live_", "wa_live_", "portfolio_"))
   )
-  # Remap Portfolio Live DM threads or WhatsApp threads that used legacy WhatsApp ID 6adda70399e7b30829e8859c
-  if c_acc_id == "6adda70399e7b30829e8859c" and (is_portfolio_thread or c_plat == "whatsapp") and "happyfinds" not in c_name_clean:
-   c_obj["account_id"] = "6af6210fb722435238788b8f"
-   c_obj["zernio_account_id"] = "6af6210fb722435238788b8f"
-   c_acc_id = "6af6210fb722435238788b8f"
-   if not c_acc_name or "happyfinds" in c_name_clean:
-    c_obj["account_name"] = "Glennard Tasico"
-    c_acc_name = "Glennard Tasico"
-    c_name_clean = "glennard tasico"
+  # Remap ONLY Portfolio Live DM threads that used legacy disconnected WhatsApp IDs
+  if c_acc_id in LEGACY_WHATSAPP_ACCOUNT_IDS and is_portfolio_thread and c_acc_id not in acc_by_id:
+   c_obj["account_id"] = DEFAULT_WHATSAPP_ACCOUNT_ID
+   c_obj["zernio_account_id"] = DEFAULT_WHATSAPP_ACCOUNT_ID
+   c_acc_id = DEFAULT_WHATSAPP_ACCOUNT_ID
+   if not c_acc_name or "happyfinds" in c_name_clean or "glennard tasico" in c_name_clean:
+    c_obj["account_name"] = DEFAULT_WHATSAPP_ACCOUNT_NAME
+    c_acc_name = DEFAULT_WHATSAPP_ACCOUNT_NAME
+    c_name_clean = DEFAULT_WHATSAPP_ACCOUNT_NAME.lower()
    changed = True
   # Purge leftover conversations from disconnected legacy WhatsApp account HappyFinds Hub (6adda70399e7b30829e8859c)
   if (
@@ -1202,7 +1205,7 @@ def deduplicate_and_merge_conversations_store(connected_items: Optional[List[Dic
   if c_plat in ("whatsapp", "sms"):
    for ph_cand in (c_obj.get("participant_phone"), p_id, c_obj.get("participant_handle"), c_obj.get("platform_conversation_id"), c_cid):
     ph_d = _extract_comparable_phone_digits(ph_cand)
-    if ph_d and "5553203003" not in ph_d:
+    if ph_d and "9952601753" not in ph_d:
      wa_phone_ident = ph_d[-10:] if len(ph_d) >= 10 else ph_d
      break
   person_ident = wa_phone_ident or p_name_norm or p_id
@@ -1582,8 +1585,8 @@ page_limits: str = ""
       k, v = pair.split(":", 1)
       if v.strip().isdigit():
        custom_limits[k.strip()] = max(1, int(v.strip()))
-  if str(account_id or "").strip() == "6adda70399e7b30829e8859c":
-   account_id = "6af6210fb722435238788b8f"
+  if str(account_id or "").strip() in LEGACY_WHATSAPP_ACCOUNT_IDS and str(account_id or "").strip() not in connected_by_acc_id:
+   account_id = _resolve_preferred_whatsapp_account()[0]
   seen_conv_map = _get_cached_seen_messages_map(ttl_sec=3.0)
   convs_store = CLOUDINARY_MESSAGES_STORE.get("conversations") or {}
   grouped_by_page: Dict[str, List[Dict[str, Any]]] = {str(a.get("account_id") or ""): [] for a in connected_items}
@@ -1593,9 +1596,9 @@ page_limits: str = ""
    c_acc_id = str(c_obj.get("account_id") or "").strip()
    c_plat = (c_obj.get("platform") or "").strip().lower()
    c_cid = str(c_obj.get("conversation_id") or "").strip()
-   if c_acc_id == "6adda70399e7b30829e8859c" and (c_plat == "whatsapp" or c_cid.startswith("wa_live_")):
-    c_acc_id = "6af6210fb722435238788b8f"
-    c_obj["account_id"] = "6af6210fb722435238788b8f"
+   if c_acc_id in LEGACY_WHATSAPP_ACCOUNT_IDS and c_acc_id not in connected_by_acc_id and c_cid.startswith("wa_live_"):
+    c_acc_id = _resolve_preferred_whatsapp_account()[0]
+    c_obj["account_id"] = c_acc_id
    # Strictly show only accounts currently present in Connected Accounts (never resurrect disconnected WhatsApp/social accounts)
    if c_acc_id not in connected_by_acc_id:
     continue
@@ -1694,8 +1697,8 @@ force: bool = True
   target_key = ""
   clean_req_cid = str(conversation_id or "").strip()
   clean_req_aid = str(account_id or "").strip()
-  if clean_req_aid == "6adda70399e7b30829e8859c":
-   clean_req_aid = "6af6210fb722435238788b8f"
+  if clean_req_aid in LEGACY_WHATSAPP_ACCOUNT_IDS:
+   clean_req_aid = _resolve_preferred_whatsapp_account()[0]
   is_req_portfolio_dm = clean_req_cid.startswith(("fb_live_", "ig_live_", "wa_live_", "portfolio_"))
   if clean_req_aid and f"{clean_req_aid}_{clean_req_cid}" in convs_store:
    target_key = f"{clean_req_aid}_{clean_req_cid}"
@@ -1722,7 +1725,7 @@ force: bool = True
     acc_matches = (
     not clean_req_aid
     or c_acc_str == clean_req_aid
-    or (clean_req_aid in ("6af6210fb722435238788b8f", "6adda70399e7b30829e8859c") and c_acc_str in ("6af6210fb722435238788b8f", "6adda70399e7b30829e8859c"))
+    or (clean_req_aid in (DEFAULT_WHATSAPP_ACCOUNT_ID, *LEGACY_WHATSAPP_ACCOUNT_IDS) and c_acc_str in (DEFAULT_WHATSAPP_ACCOUNT_ID, *LEGACY_WHATSAPP_ACCOUNT_IDS))
     )
     if (
     str(c_obj.get("conversation_id")) == clean_req_cid
@@ -1754,7 +1757,7 @@ force: bool = True
    wa_pref_id if eff_plat == "whatsapp"
    else ("6ad9e9b2e5d470e468e58d87" if eff_plat == "instagram" else "6af0b109818eb5c88d1e87a6")
    )
-   eff_acc_id = default_acc_id if (not clean_req_aid or clean_req_aid in ("6adda70399e7b30829e8859c", "6af0b109818eb5c88d1e87a6", "6ad9e9b2e5d470e468e58d87") and eff_plat == "whatsapp") else clean_req_aid
+   eff_acc_id = default_acc_id if (not clean_req_aid or clean_req_aid in (*LEGACY_WHATSAPP_ACCOUNT_IDS, "6af0b109818eb5c88d1e87a6", "6ad9e9b2e5d470e468e58d87") and eff_plat == "whatsapp") else clean_req_aid
    eff_acc_name = (
    wa_pref_name if eff_plat == "whatsapp"
    else ("GlennBot Automations (@glennard.tasico.va)" if eff_plat == "instagram" else "GlennBot Automations")
@@ -1802,15 +1805,15 @@ force: bool = True
   if not _is_conversation_allowed_for_current_scope(target_conv, clean_req_aid, clean_req_cid):
    return JSONResponse({"status": "error", "message": "You do not have access to this conversation."}, status_code=403)
   acc_id = str(target_conv.get("account_id") or clean_req_aid or account_id or "")
-  if acc_id == "6adda70399e7b30829e8859c":
-   acc_id = "6af6210fb722435238788b8f"
+  if acc_id in LEGACY_WHATSAPP_ACCOUNT_IDS:
+   acc_id = _resolve_preferred_whatsapp_account()[0]
    target_conv["account_id"] = acc_id
   acc_name = target_conv.get("account_name") or ""
   platform = target_conv.get("platform") or "facebook"
   pref_key = target_conv.get("zernio_api_key") or ""
   stored_z_acc_id = str(target_conv.get("zernio_account_id") or "")
-  if stored_z_acc_id == "6adda70399e7b30829e8859c":
-   stored_z_acc_id = "6af6210fb722435238788b8f"
+  if stored_z_acc_id in LEGACY_WHATSAPP_ACCOUNT_IDS:
+   stored_z_acc_id = _resolve_preferred_whatsapp_account()[0]
    target_conv["zernio_account_id"] = stored_z_acc_id
   real_conv_id = str(target_conv.get("conversation_id") or conversation_id)
   participant_id = str(target_conv.get("participant_id") or "").strip()
@@ -2293,9 +2296,10 @@ def send_direct_message_reply(payload: SendMessagePayload, trigger_n8n_webhook: 
    load_messages_store_from_cloudinary()
   deduplicate_and_merge_conversations_store()
   req_aid_clean = str(payload.account_id or "").strip()
-  if req_aid_clean == "6adda70399e7b30829e8859c":
-   req_aid_clean = "6af6210fb722435238788b8f"
-   payload.account_id = "6af6210fb722435238788b8f"
+  if req_aid_clean in LEGACY_WHATSAPP_ACCOUNT_IDS:
+   wa_live_aid = _resolve_preferred_whatsapp_account()[0]
+   req_aid_clean = wa_live_aid
+   payload.account_id = wa_live_aid
   convs_store = CLOUDINARY_MESSAGES_STORE.setdefault("conversations", {})
   conv_key = f"{payload.account_id}_{payload.conversation_id}"
   target_conv = convs_store.get(conv_key)
@@ -2346,7 +2350,7 @@ def send_direct_message_reply(payload: SendMessagePayload, trigger_n8n_webhook: 
   hint_plat
   or conn_plat
   or (
-  "whatsapp" if req_aid_clean in ("6af6210fb722435238788b8f", "6adda70399e7b30829e8859c") or str(payload.conversation_id).startswith("wa_live_") else (
+  "whatsapp" if req_aid_clean in (DEFAULT_WHATSAPP_ACCOUNT_ID, *LEGACY_WHATSAPP_ACCOUNT_IDS) or str(payload.conversation_id).startswith("wa_live_") else (
   "instagram" if req_aid_clean == "6ad9e9b2e5d470e468e58d87" or str(payload.conversation_id).startswith("ig_live_") else "facebook"
   )
   )
@@ -2355,7 +2359,7 @@ def send_direct_message_reply(payload: SendMessagePayload, trigger_n8n_webhook: 
   default_acc_name = (
   str((matched_conn_acc or {}).get("account_name") or "").strip()
   or (
-  "Glennard Tasico" if platform == "whatsapp" or req_aid_clean in ("6af6210fb722435238788b8f", "6adda70399e7b30829e8859c")
+  DEFAULT_WHATSAPP_ACCOUNT_NAME if platform == "whatsapp" or req_aid_clean in (DEFAULT_WHATSAPP_ACCOUNT_ID, *LEGACY_WHATSAPP_ACCOUNT_IDS)
   else (
   "glennard.tasico.va" if req_aid_clean == "6ad9e9b2e5d470e468e58d87"
   else (
@@ -2367,7 +2371,7 @@ def send_direct_message_reply(payload: SendMessagePayload, trigger_n8n_webhook: 
   )
   acc_name = (target_conv or {}).get("account_name") or default_acc_name
   if platform == "whatsapp" and "happyfinds" in acc_name.lower():
-   acc_name = "Glennard Tasico"
+   acc_name = DEFAULT_WHATSAPP_ACCOUNT_NAME
   stored_z_acc_id = str((target_conv or {}).get("zernio_account_id") or "").strip()
   pref_key = (target_conv or {}).get("zernio_api_key") or ""
   real_conv_id = str((target_conv or {}).get("conversation_id") or payload.conversation_id).strip()

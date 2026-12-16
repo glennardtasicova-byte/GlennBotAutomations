@@ -468,7 +468,7 @@ preferred_key: str = ""
      continue
     if _does_zernio_account_match_page(a, "", "", account_name):
      _add_pair(k_cand, z_id)
-  # 2.5 WhatsApp fallback: if account ID/display name changed (e.g. switched to +1 555 320 3003), prefer matching live WhatsApp account
+  # 2.5 WhatsApp fallback: if account ID/display name changed (e.g. switched to +63 995 260 1753), prefer matching live WhatsApp account
   if not matched_pairs and plat_clean == "whatsapp" and z_accs:
    for a in z_accs:
     z_id = str(a.get("_id") or a.get("id") or "").strip()
@@ -476,7 +476,7 @@ preferred_key: str = ""
     if not z_id or not k_cand:
      continue
     wa_sig = re.sub(r"\D", "", f"{a.get('displayName') or ''} {a.get('name') or ''} {a.get('username') or ''} {a.get('phone') or ''}")
-    if "5553203003" in wa_sig:
+    if z_id == "6b2217a2f209312492278d5b" or "9952601753" in wa_sig:
      _add_pair(k_cand, z_id)
    if not matched_pairs and len(z_accs) == 1:
     sole_a = z_accs[0]
