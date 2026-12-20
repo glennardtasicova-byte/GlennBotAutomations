@@ -506,6 +506,72 @@ class TestVoiceAgentServiceAndRoutes(unittest.TestCase):
         self.assertEqual(healed_by_name["Synthesize Neural Voice Audio (Gemini TTS)"], f"{base_v1}/voice/synthesize")
         self.assertEqual(healed_by_name["Generate Spoken AI Reply (Gemini)"], f"{base_v1}/ai/ask")
 
+    def test_09_auto_language_detection_tts_quota_visibility_and_workflow_enrichment(self):
+        from services.voice_agent_service import (
+            clean_stt_transcript,
+            detect_speech_language,
+            execute_voice_synthesize_tool,
+            get_voice_agent_status,
+        )
+
+        # 1. Auto language detection across Tagalog/Taglish, English, Spanish, Japanese + VTT cleanup
+        self.assertEqual(detect_speech_language("Hello! Maayos naman ako, salamat sa pagtanong."), ("fil-PH", "Tagalog / Taglish"))
+        self.assertEqual(detect_speech_language("Hi! I build custom n8n and FastAPI automations."), ("en-US", "English"))
+        self.assertEqual(detect_speech_language("Hola, gracias por preguntar sobre automatizacion!"), ("es-ES", "Spanish"))
+        self.assertEqual(detect_speech_language("こんにちは、お手伝いします。"), ("ja-JP", "Japanese"))
+        self.assertEqual(clean_stt_transcript("0:01.385 --> 0:02.135 Hello."), "Hello.")
+
+        # 2. Gemini TTS HTTP 429 -> explicit quota exhausted flag, fil-PH speech_lang, and status visibility
+        def fake_429_post(url, headers=None, json=None, timeout=None):
+            return _FakeResp(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded"}})
+
+        synth = execute_voice_synthesize_tool(
+            reply_text="Hello! Maayos naman ako, salamat sa pagtanong.",
+            transcript="Kamusta ka?",
+            voice_name="Kore",
+            enable_tts=True,
+            api_key="AIzaFakeTestKey1234567890",
+            post_fn=fake_429_post,
+        )
+        self.assertEqual(synth["status"], "success")
+        self.assertEqual(synth["tts_provider"], "browser_fallback")
+        self.assertEqual(synth["speech_lang"], "fil-PH")
+        self.assertEqual(synth["detected_language"], "Tagalog / Taglish")
+        self.assertTrue(synth["tts_quota_exhausted"])
+        self.assertEqual(synth["tts_fallback_reason"], "gemini_tts_quota_exhausted")
+        self.assertIn("quota", synth["tts_status_message"].lower())
+
+        # /api/v1/voice/status also surfaces the active quota warning
+        st = get_voice_agent_status()
+        self.assertTrue(st.get("tts_quota_exhausted"))
+        self.assertEqual(st.get("tts_fallback_reason"), "gemini_tts_quota_exhausted")
+
+        # 3. Even if an older already-uploaded JSON doesn't return speech_lang / tts_quota_exhausted,
+        #    dispatch_voice_turn_via_workflow auto-enriches them automatically!
+        code, enriched = dispatch_voice_turn_via_workflow(
+            {"transcript": "Kamusta ka?", "session_id": "s_old_json"},
+            automations_exec_fn=lambda evt, data, wait_for_completion=True: [
+                {
+                    "status": "success",
+                    "workflow_name": "Auto reply to Voice Calls (GlennBot Automations)",
+                    "execution_id": "exec_old",
+                    "webhook_response": {
+                        "status": "success",
+                        "reply_text": "Maayos naman ako, salamat po!",
+                        "tts_provider": "browser_fallback",
+                        "audio_base64": None,
+                        "wants_booking": False,
+                    },
+                }
+            ],
+            n8n_dispatch_fn=lambda evt, data: {"dispatched": False},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(enriched["speech_lang"], "fil-PH")
+        self.assertEqual(enriched["detected_language"], "Tagalog / Taglish")
+        self.assertTrue(enriched["tts_quota_exhausted"])
+        self.assertEqual(enriched["tts_fallback_reason"], "gemini_tts_quota_exhausted")
+
 
 if __name__ == "__main__":
     unittest.main()

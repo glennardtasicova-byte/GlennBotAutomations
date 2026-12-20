@@ -80,6 +80,110 @@ def strip_markdown_for_speech(text: str) -> str:
     return s
 
 
+_TAGALOG_WORDS = {
+    "ang", "ng", "mga", "sa", "na", "pa", "po", "opo", "ba", "kasi", "naman", "lang",
+    "ako", "ikaw", "ka", "ko", "mo", "natin", "namin", "niya", "nila", "kami", "kayo", "sila",
+    "ano", "anong", "paano", "pano", "magkano", "bakit", "kailan", "saan", "sino",
+    "pwede", "puwede", "gusto", "kailangan", "salamat", "kumusta", "kamusta", "maayos",
+    "hindi", "oo", "meron", "mayroon", "wala", "yung", "ung", "dito", "doon", "dyan", "diyan",
+    "naka", "paki", "pakisabi", "tulong", "tulungan", "matulungan", "pagtanong", "ginagawa",
+    "trabaho", "proyekto", "negosyo", "usap", "kausap", "sabihin", "itanong", "talaga",
+    "ngayon", "bukas", "kanina", "mamaya", "sige", "ayos", "magandang", "umaga", "hapon", "gabi",
+    "mabuti", "masaya", "para", "kung", "kapag", "pag", "pero", "dahil", "kaya", "rin", "din",
+}
+
+_SPANISH_WORDS = {
+    "hola", "gracias", "como", "estas", "quiero", "necesito", "precio", "buenos", "dias",
+    "puedo", "ayuda", "proyecto", "automatizacion", "si", "claro", "por", "favor", "donde",
+}
+
+_VTT_TIMESTAMP_RE = re.compile(
+    r"(?:^|\s)\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?\s*(?:-->\s*\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?)?(?=\s|$)"
+)
+
+
+def clean_stt_transcript(text: str) -> str:
+    """Removes stray WebVTT/SRT timestamps (e.g. '0:01.385 --> 0:02.135') from audio transcriptions."""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    s = _VTT_TIMESTAMP_RE.sub(" ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def detect_speech_language(text: str) -> Tuple[str, str]:
+    """Auto-detects spoken language and returns (bcp47_lang_code, human_label).
+    Used for both Gemini Neural TTS pronunciation guidance and browser SpeechSynthesis fallback.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return "en-US", "English"
+    if re.search(r"[\u3040-\u30ff]", raw):
+        return "ja-JP", "Japanese"
+    if re.search(r"[\uac00-\ud7af]", raw):
+        return "ko-KR", "Korean"
+    if re.search(r"[\u4e00-\u9fff]", raw):
+        return "zh-CN", "Chinese"
+    if re.search(r"[\u0600-\u06ff]", raw):
+        return "ar-SA", "Arabic"
+
+    words = re.findall(r"[a-zA-Z\u00c0-\u024f']+", raw.lower())
+    tl_hits = sum(1 for w in words if w in _TAGALOG_WORDS)
+    es_hits = sum(1 for w in words if w in _SPANISH_WORDS)
+    if tl_hits >= 1 and tl_hits >= es_hits:
+        return "fil-PH", "Tagalog / Taglish"
+    if es_hits >= 2 and es_hits > tl_hits:
+        return "es-ES", "Spanish"
+    return "en-US", "English"
+
+
+_TTS_DIAG_LOCK = threading.Lock()
+_LAST_TTS_DIAGNOSTIC: Dict[str, Any] = {
+    "tts_provider": "",
+    "tts_quota_exhausted": False,
+    "tts_fallback_reason": "",
+    "tts_status_message": "",
+    "updated_at": 0.0,
+}
+
+
+def _record_tts_diagnostic(
+    tts_provider: str,
+    quota_exhausted: bool,
+    fallback_reason: str,
+    status_message: str,
+) -> None:
+    with _TTS_DIAG_LOCK:
+        _LAST_TTS_DIAGNOSTIC.update(
+            {
+                "tts_provider": str(tts_provider or ""),
+                "tts_quota_exhausted": bool(quota_exhausted),
+                "tts_fallback_reason": str(fallback_reason or ""),
+                "tts_status_message": str(status_message or ""),
+                "updated_at": time.time(),
+            }
+        )
+
+
+def get_last_tts_diagnostic(max_age_seconds: float = 300.0) -> Dict[str, Any]:
+    with _TTS_DIAG_LOCK:
+        snap = dict(_LAST_TTS_DIAGNOSTIC)
+    age = time.time() - float(snap.get("updated_at") or 0.0)
+    if not snap.get("updated_at") or age > max_age_seconds:
+        return {
+            "tts_provider": "",
+            "tts_quota_exhausted": False,
+            "tts_fallback_reason": "",
+            "tts_status_message": "",
+        }
+    return {
+        "tts_provider": snap.get("tts_provider") or "",
+        "tts_quota_exhausted": bool(snap.get("tts_quota_exhausted", False)),
+        "tts_fallback_reason": snap.get("tts_fallback_reason") or "",
+        "tts_status_message": snap.get("tts_status_message") or "",
+    }
+
+
 def detect_booking_intent(transcript: str, reply_text: str = "") -> bool:
     combined = f"{transcript or ''} {reply_text or ''}"
     return bool(_BOOKING_INTENT_RE.search(combined))
@@ -205,7 +309,7 @@ def transcribe_voice_audio(
                 timeout=25,
             )
             if getattr(resp, "status_code", 0) == 200:
-                txt = _extract_interactions_output_text(resp.json())
+                txt = clean_stt_transcript(_extract_interactions_output_text(resp.json()))
                 if txt:
                     return txt[:MAX_TRANSCRIPT_CHARS], "gemini-3.5-transcribe"
         except Exception:
@@ -224,7 +328,7 @@ def transcribe_voice_audio(
             "text": (
                 "Transcribe this spoken audio accurately in the exact language spoken "
                 "(English, Tagalog, Taglish, Arabic, Spanish, etc.). "
-                "Output ONLY the raw transcript with zero commentary."
+                "Output ONLY the raw spoken words with zero timestamps, labels, or commentary."
             )
         },
     ]
@@ -245,7 +349,7 @@ def transcribe_voice_audio(
                 cands = data.get("candidates") or []
                 if cands:
                     cand_parts = ((cands[0] or {}).get("content") or {}).get("parts") or []
-                    txt = _extract_gemini_non_thought_text(cand_parts)
+                    txt = clean_stt_transcript(_extract_gemini_non_thought_text(cand_parts))
                     if txt:
                         return txt[:MAX_TRANSCRIPT_CHARS], model_name
             else:
@@ -399,26 +503,66 @@ def generate_voice_grounded_reply(
     raise RuntimeError(f"Could not generate AI voice reply ({last_err}).")
 
 
-def synthesize_voice_speech(
+def _is_quota_error_response(resp: Any) -> bool:
+    code = int(getattr(resp, "status_code", 0) or 0)
+    if code == 429:
+        return True
+    try:
+        body_txt = str(resp.json()).lower()
+    except Exception:
+        body_txt = str(getattr(resp, "text", "") or "").lower()
+    return any(k in body_txt for k in ("resource_exhausted", "quota", "rate limit", "too many requests"))
+
+
+def synthesize_voice_speech_detailed(
     text: str,
     voice_name: str = DEFAULT_VOICE_NAME,
     api_key: Optional[str] = None,
     post_fn: Optional[Callable[..., Any]] = None,
-) -> Tuple[Optional[str], str, str]:
-    """Synthesizes natural WAV audio via Gemini TTS (`gemini-3.8-flash-lite-tts` with fallback).
-    Returns (audio_base64_or_None, mime_type, tts_provider).
-    Never raises on TTS unavailability — falls back gracefully to `browser_fallback`.
+) -> Dict[str, Any]:
+    """Synthesizes natural WAV audio via Gemini TTS with auto-detected language/accent guidance
+    and explicit quota/fallback diagnostics for UI transparency.
     """
     spoken_text = strip_markdown_for_speech(text)
+    speech_lang, detected_label = detect_speech_language(spoken_text)
+    chosen_voice = normalize_voice_name(voice_name)
+
     if not spoken_text:
-        return None, "audio/wav", "browser_fallback"
+        return {
+            "audio_base64": None,
+            "audio_mime_type": "audio/wav",
+            "tts_provider": "browser_fallback",
+            "speech_lang": speech_lang,
+            "detected_language": detected_label,
+            "tts_quota_exhausted": False,
+            "tts_fallback_reason": "empty_text",
+            "tts_status_message": "No text to synthesize.",
+        }
 
     key = str(api_key if api_key is not None else get_gemini_api_key() or "").strip()
     if not key or is_vertex_express_api_key(key):
-        return None, "audio/wav", "browser_fallback"
+        msg = "Browser voice active (standard Gemini AI Studio key required for Neural TTS)."
+        _record_tts_diagnostic("browser_fallback", False, "no_tts_key", msg)
+        return {
+            "audio_base64": None,
+            "audio_mime_type": "audio/wav",
+            "tts_provider": "browser_fallback",
+            "speech_lang": speech_lang,
+            "detected_language": detected_label,
+            "tts_quota_exhausted": False,
+            "tts_fallback_reason": "no_tts_key",
+            "tts_status_message": msg,
+        }
 
-    chosen_voice = normalize_voice_name(voice_name)
     http_post = post_fn or requests.post
+    style_hint = (
+        "Warm, clear, natural Filipino AI receptionist speaking with authentic Tagalog/Taglish pronunciation"
+        if speech_lang == "fil-PH"
+        else f"Warm, clear, natural AI receptionist speaking smoothly in native {detected_label}"
+    )
+
+    quota_hit = False
+    last_err = ""
 
     # 1) Primary: Gemini 3.8 Flash Lite TTS via v1beta Interactions API (returns full WAV file)
     try:
@@ -432,7 +576,7 @@ def synthesize_voice_speech(
                     "annotations": [
                         {
                             "type": "speech_metadata",
-                            "style": "Warm, clear, natural AI receptionist speaking smoothly",
+                            "style": style_hint,
                         }
                     ],
                 }
@@ -457,17 +601,44 @@ def synthesize_voice_speech(
             b64_audio, mime = _extract_interactions_output_audio(resp.json())
             if b64_audio:
                 raw_bytes = base64.b64decode(b64_audio)
-                if "wav" in mime.lower() or (len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF"):
-                    return b64_audio, "audio/wav", "gemini-3.8-flash-lite-tts"
-                return wrap_pcm16_to_wav_base64(raw_bytes), "audio/wav", "gemini-3.8-flash-lite-tts"
-    except Exception:
-        pass
+                final_b64 = (
+                    b64_audio
+                    if ("wav" in mime.lower() or (len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF"))
+                    else wrap_pcm16_to_wav_base64(raw_bytes)
+                )
+                msg = f"Gemini Neural Voice active ({chosen_voice} • {detected_label})"
+                _record_tts_diagnostic("gemini-3.8-flash-lite-tts", False, "", msg)
+                return {
+                    "audio_base64": final_b64,
+                    "audio_mime_type": "audio/wav",
+                    "tts_provider": "gemini-3.8-flash-lite-tts",
+                    "speech_lang": speech_lang,
+                    "detected_language": detected_label,
+                    "tts_quota_exhausted": False,
+                    "tts_fallback_reason": "",
+                    "tts_status_message": msg,
+                }
+        else:
+            if _is_quota_error_response(resp):
+                quota_hit = True
+            last_err = f"HTTP {getattr(resp, 'status_code', 500)}"
+    except Exception as exc:
+        last_err = str(exc)
 
     # 2) Secondary fallback: Gemini 2.5 Flash Preview TTS via v1beta generateContent (PCM -> WAV)
     try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={key}"
+        tts_prompt_text = (
+            f"Say warmly in natural Filipino Tagalog pronunciation: {spoken_text}"
+            if speech_lang == "fil-PH"
+            else (
+                f"Say warmly in natural {detected_label} pronunciation: {spoken_text}"
+                if speech_lang != "en-US"
+                else spoken_text
+            )
+        )
         payload = {
-            "contents": [{"role": "user", "parts": [{"text": spoken_text}]}],
+            "contents": [{"role": "user", "parts": [{"text": tts_prompt_text}]}],
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
                 "speechConfig": {
@@ -496,11 +667,62 @@ def synthesize_voice_speech(
                         raw_bytes = base64.b64decode(str(inline["data"]))
                         wav_b64 = wrap_pcm16_to_wav_base64(raw_bytes, sample_rate=24000)
                         if wav_b64:
-                            return wav_b64, "audio/wav", "gemini-2.5-flash-preview-tts"
-    except Exception:
-        pass
+                            msg = f"Gemini Neural Voice active ({chosen_voice} • {detected_label})"
+                            _record_tts_diagnostic("gemini-2.5-flash-preview-tts", False, "", msg)
+                            return {
+                                "audio_base64": wav_b64,
+                                "audio_mime_type": "audio/wav",
+                                "tts_provider": "gemini-2.5-flash-preview-tts",
+                                "speech_lang": speech_lang,
+                                "detected_language": detected_label,
+                                "tts_quota_exhausted": False,
+                                "tts_fallback_reason": "",
+                                "tts_status_message": msg,
+                            }
+        else:
+            if _is_quota_error_response(resp):
+                quota_hit = True
+            last_err = f"HTTP {getattr(resp, 'status_code', 500)}"
+    except Exception as exc:
+        last_err = str(exc)
 
-    return None, "audio/wav", "browser_fallback"
+    if quota_hit:
+        reason = "gemini_tts_quota_exhausted"
+        msg = f"Gemini Neural TTS free-tier quota reached (HTTP 429) — using browser voice ({speech_lang})."
+    else:
+        reason = "gemini_tts_unavailable"
+        msg = f"Gemini Neural TTS temporarily unavailable ({last_err or 'fallback'}) — using browser voice ({speech_lang})."
+
+    _record_tts_diagnostic("browser_fallback", quota_hit, reason, msg)
+    return {
+        "audio_base64": None,
+        "audio_mime_type": "audio/wav",
+        "tts_provider": "browser_fallback",
+        "speech_lang": speech_lang,
+        "detected_language": detected_label,
+        "tts_quota_exhausted": quota_hit,
+        "tts_fallback_reason": reason,
+        "tts_status_message": msg,
+    }
+
+
+def synthesize_voice_speech(
+    text: str,
+    voice_name: str = DEFAULT_VOICE_NAME,
+    api_key: Optional[str] = None,
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[Optional[str], str, str]:
+    """Synthesizes natural WAV audio via Gemini TTS (`gemini-3.8-flash-lite-tts` with fallback).
+    Returns (audio_base64_or_None, mime_type, tts_provider).
+    Never raises on TTS unavailability — falls back gracefully to `browser_fallback`.
+    """
+    res = synthesize_voice_speech_detailed(
+        text=text,
+        voice_name=voice_name,
+        api_key=api_key,
+        post_fn=post_fn,
+    )
+    return res["audio_base64"], res["audio_mime_type"], res["tts_provider"]
 
 
 def _log_voice_turn_to_conversations_xlsx(
@@ -639,6 +861,7 @@ def execute_voice_synthesize_tool(
     cleaned_reply = strip_markdown_for_speech(reply_text)
     chosen_voice = normalize_voice_name(voice_name)
     wants_booking = detect_booking_intent(transcript, cleaned_reply)
+    speech_lang, detected_label = detect_speech_language(cleaned_reply or transcript)
     if not cleaned_reply:
         return {
             "status": "error",
@@ -647,19 +870,35 @@ def execute_voice_synthesize_tool(
             "audio_mime_type": "audio/wav",
             "tts_provider": "disabled",
             "voice_name": chosen_voice,
+            "speech_lang": speech_lang,
+            "detected_language": detected_label,
+            "tts_quota_exhausted": False,
+            "tts_fallback_reason": "",
+            "tts_status_message": "",
             "wants_booking": wants_booking,
             "message": "No reply_text supplied to synthesize.",
         }
     audio_b64: Optional[str] = None
     audio_mime = "audio/wav"
     tts_provider = "disabled"
+    tts_quota_exhausted = False
+    tts_fallback_reason = ""
+    tts_status_message = "TTS disabled"
     if enable_tts:
-        audio_b64, audio_mime, tts_provider = synthesize_voice_speech(
+        tts_res = synthesize_voice_speech_detailed(
             text=cleaned_reply,
             voice_name=chosen_voice,
             api_key=api_key,
             post_fn=post_fn,
         )
+        audio_b64 = tts_res["audio_base64"]
+        audio_mime = tts_res["audio_mime_type"]
+        tts_provider = tts_res["tts_provider"]
+        speech_lang = tts_res["speech_lang"]
+        detected_label = tts_res["detected_language"]
+        tts_quota_exhausted = bool(tts_res["tts_quota_exhausted"])
+        tts_fallback_reason = str(tts_res["tts_fallback_reason"] or "")
+        tts_status_message = str(tts_res["tts_status_message"] or "")
     return {
         "status": "success",
         "reply_text": cleaned_reply,
@@ -667,6 +906,11 @@ def execute_voice_synthesize_tool(
         "audio_mime_type": audio_mime,
         "tts_provider": tts_provider,
         "voice_name": chosen_voice,
+        "speech_lang": speech_lang,
+        "detected_language": detected_label,
+        "tts_quota_exhausted": tts_quota_exhausted,
+        "tts_fallback_reason": tts_fallback_reason,
+        "tts_status_message": tts_status_message,
         "wants_booking": wants_booking,
     }
 
@@ -702,6 +946,40 @@ def dispatch_voice_turn_via_workflow(
         from routers.automations_routes import _execute_active_dashboard_automations_for_event
         automations_exec_fn = _execute_active_dashboard_automations_for_event
 
+    def _enrich_voice_turn_output(out_dict: Dict[str, Any]) -> Dict[str, Any]:
+        # Always guarantee speech_lang, detected_language, and Gemini TTS quota visibility even on older JSON copies!
+        reply_for_lang = str(out_dict.get("reply_text") or out_dict.get("transcript") or "")
+        auto_lang, auto_label = detect_speech_language(reply_for_lang)
+        if not out_dict.get("speech_lang"):
+            out_dict["speech_lang"] = auto_lang
+        if not out_dict.get("detected_language"):
+            out_dict["detected_language"] = auto_label
+        last_diag = get_last_tts_diagnostic(max_age_seconds=120.0)
+        provider_now = str(out_dict.get("tts_provider") or "").strip().lower()
+        has_neural_audio = bool(out_dict.get("audio_base64")) and provider_now not in ("", "browser_fallback", "disabled")
+        if has_neural_audio:
+            out_dict.setdefault("tts_quota_exhausted", False)
+            out_dict.setdefault("tts_fallback_reason", "")
+            out_dict.setdefault(
+                "tts_status_message",
+                f"Gemini Neural Voice active ({out_dict.get('voice_name') or chosen_voice} • {out_dict['detected_language']})",
+            )
+        else:
+            if "tts_quota_exhausted" not in out_dict:
+                out_dict["tts_quota_exhausted"] = bool(last_diag.get("tts_quota_exhausted", False))
+            if not out_dict.get("tts_fallback_reason"):
+                out_dict["tts_fallback_reason"] = str(last_diag.get("tts_fallback_reason") or ("browser_fallback" if provider_now == "browser_fallback" else ""))
+            if not out_dict.get("tts_status_message"):
+                out_dict["tts_status_message"] = str(
+                    last_diag.get("tts_status_message")
+                    or (
+                        f"Using browser voice fallback ({out_dict['speech_lang']})."
+                        if provider_now == "browser_fallback"
+                        else ""
+                    )
+                )
+        return out_dict
+
     auto_results = automations_exec_fn("voice.received", payload_for_wf, wait_for_completion=True) or []
     if auto_results:
         first_auto = auto_results[0] if isinstance(auto_results[0], dict) else {}
@@ -716,7 +994,7 @@ def dispatch_voice_turn_via_workflow(
             out["workflow_name"] = first_auto.get("workflow_name") or "Auto reply to Voice Calls (GlennBot Automations)"
             out["execution_id"] = first_auto.get("execution_id") or ""
             out.setdefault("latency_ms", int(round((time.monotonic() - t0) * 1000)))
-            return 200, out
+            return 200, _enrich_voice_turn_output(out)
         return 502, {
             "status": "error",
             "orchestrator": "automations_modal",
@@ -746,7 +1024,7 @@ def dispatch_voice_turn_via_workflow(
             out["orchestrator"] = "n8n"
             out["webhook_url"] = n8n_res.get("webhook_url") or ""
             out.setdefault("latency_ms", int(round((time.monotonic() - t0) * 1000)))
-            return 200, out
+            return 200, _enrich_voice_turn_output(out)
         return 502, {
             "status": "error",
             "orchestrator": "n8n",
@@ -784,6 +1062,7 @@ def get_voice_agent_status() -> Dict[str, Any]:
         pass
 
     orch = get_voice_workflow_orchestration_status()
+    tts_diag = get_last_tts_diagnostic(max_age_seconds=300.0)
 
     return {
         "status": "success",
@@ -795,15 +1074,20 @@ def get_voice_agent_status() -> Dict[str, Any]:
         "reasoning_model": preferred_model,
         "stt_model": "gemini-3.5-transcribe",
         "tts_model": "gemini-3.8-flash-lite-tts",
+        "tts_quota_exhausted": bool(tts_diag.get("tts_quota_exhausted", False)),
+        "tts_fallback_reason": tts_diag.get("tts_fallback_reason") or "",
+        "tts_status_message": tts_diag.get("tts_status_message") or "",
         "default_voice": DEFAULT_VOICE_NAME,
         "available_voices": list(ALLOWED_VOICE_NAMES),
         "rag": rag_info,
         "capabilities": [
             "pure_json_workflow_orchestration",
             "automations_modal_and_n8n_compatible",
+            "auto_language_detection_tts",
             "multilingual_voice_stt",
             "pgvector_hybrid_rag_script_xlsx",
             "gemini_neural_wav_tts",
+            "tts_quota_visibility",
             "conversations_xlsx_2way_logging",
             "booking_intent_detection",
         ],
@@ -870,13 +1154,25 @@ def execute_voice_agent_turn(
     audio_out_b64: Optional[str] = None
     audio_out_mime = "audio/wav"
     tts_provider = "disabled"
+    speech_lang, detected_label = detect_speech_language(reply_text or final_transcript)
+    tts_quota_exhausted = False
+    tts_fallback_reason = ""
+    tts_status_message = ""
     if enable_tts:
-        audio_out_b64, audio_out_mime, tts_provider = synthesize_voice_speech(
+        tts_res = synthesize_voice_speech_detailed(
             text=reply_text,
             voice_name=chosen_voice,
             api_key=api_key,
             post_fn=post_fn,
         )
+        audio_out_b64 = tts_res["audio_base64"]
+        audio_out_mime = tts_res["audio_mime_type"]
+        tts_provider = tts_res["tts_provider"]
+        speech_lang = tts_res["speech_lang"]
+        detected_label = tts_res["detected_language"]
+        tts_quota_exhausted = bool(tts_res["tts_quota_exhausted"])
+        tts_fallback_reason = str(tts_res["tts_fallback_reason"] or "")
+        tts_status_message = str(tts_res["tts_status_message"] or "")
 
     wants_booking = detect_booking_intent(final_transcript, reply_text)
 
@@ -903,6 +1199,11 @@ def execute_voice_agent_turn(
         "audio_mime_type": audio_out_mime,
         "tts_provider": tts_provider,
         "voice_name": chosen_voice,
+        "speech_lang": speech_lang,
+        "detected_language": detected_label,
+        "tts_quota_exhausted": tts_quota_exhausted,
+        "tts_fallback_reason": tts_fallback_reason,
+        "tts_status_message": tts_status_message,
         "stt_model": stt_model_used,
         "model_used": reasoning_model,
         "rag_engine": rag_engine,
