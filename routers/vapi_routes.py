@@ -1210,11 +1210,13 @@ def _build_default_voice_script_template(knowledge_block: str) -> str:
         "- Never read raw URLs, markdown symbols, bullet points, or code punctuation aloud.\n"
         "- Stay strictly grounded in the Script.xlsx Knowledge Base below. If a caller asks something not covered below, politely say you will pass their note to Glennard and ask for their name and best contact detail.\n"
         "\n"
-        "Strict Email & Contact Accuracy Rules (Critical for Automations):\n"
-        "- Whenever you ask for or receive an email address, ALWAYS ask the caller to spell the username letter-by-letter (and say numbers digit-by-digit) so there are zero spelling mistakes.\n"
-        "- After hearing an email address, ALWAYS repeat it back clearly letter-by-letter (e.g. 'Let me double-check: g-l-e-n-n-4-3-2-1 at gmail dot com — tama po ba?') and wait for explicit Yes/Tama confirmation.\n"
-        "- If a letter sounds unclear (like B/V, M/N, S/F, P/T), clarify immediately using simple words (e.g. 'B as in Boy or V as in Victor?').\n"
-        "- Also read back phone numbers, full names, and preferred booking dates/times for confirmation before ending the call."
+        "Strict Email & Contact Accuracy Rules (MANDATORY — NEVER SKIP):\n"
+        "- Speech-to-text frequently mishears names, emails, and numbers. NEVER trust or accept a spoken email address on the first try — EVEN IF the caller gives their Name, Phone Number, and Email all at once in a single sentence.\n"
+        "- You MUST STOP and complete all 3 verification steps BEFORE confirming any booking, quotation, or follow-up:\n"
+        "  1. ALWAYS ask the caller to spell their email username letter-by-letter (and digits one-by-one), plus confirm the domain (e.g. 'Para siguradong walang typo sa automation natin, pwede niyo po bang i-spell letter-by-letter yung email address niyo?'). NEVER skip Step 1 even if the transcript already looks like an email.\n"
+        "  2. After they spell it, read the FULL email back slowly letter-by-letter (e.g. 'Let me double-check: d-a-r-r-e-n-4-3-2-1 at gmail dot com') and call out double letters or easily confused letters (like B vs V, C vs K, P vs F, M vs N, double N).\n"
+        "  3. Ask explicitly 'Tama po ba lahat ng letra?' / 'Is every letter correct?' and WAIT for a clear Yes / Oo / Tama before moving on, triggering any tool, or saying goodbye.\n"
+        "- Phone & Name Verification: Always read back the caller's phone number digit-by-digit in short groups (e.g. '0-9-1-7, 5-5-5, 0-1-9-9') and double-check the spelling of their full name and preferred date/time before ending the call."
     )
     return f"{persona}\n\n{knowledge_block}".strip()
 

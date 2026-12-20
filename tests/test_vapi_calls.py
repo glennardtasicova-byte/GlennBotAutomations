@@ -479,10 +479,11 @@ class TestVapiCallsHub(unittest.TestCase):
         self.assertFalse(ext_ok["email_needs_verification"])
 
     def test_12_patch_assistant_enables_vapi_lead_structured_data_plan_and_template_has_spelling_rules(self):
-        # Verify default voice template enforces letter-by-letter email spelling & read-back confirmation
+        # Verify default voice template enforces mandatory 3-step letter-by-letter email spelling & read-back confirmation
         tmpl = vapi_routes._build_default_voice_script_template("--- SCRIPT.XLSX KNOWLEDGE BASE START ---\n--- SCRIPT.XLSX KNOWLEDGE BASE END ---")
         self.assertIn("letter-by-letter", tmpl)
-        self.assertIn("Strict Email & Contact Accuracy Rules", tmpl)
+        self.assertIn("Strict Email & Contact Accuracy Rules (MANDATORY — NEVER SKIP)", tmpl)
+        self.assertIn("NEVER trust or accept a spoken email address on the first try", tmpl)
 
         fake_env = {
             "VAPI_PRIVATE_KEY": "priv_sdp_secret",
