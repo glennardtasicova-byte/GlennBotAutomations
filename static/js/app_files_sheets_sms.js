@@ -3911,6 +3911,10 @@
     } else if (targetTab === 'email') {
      await pollRealtimeEmailWebhookEvents();
      await fetchEmailAccounts(false);
+    } else if (targetTab === 'calls') {
+     if (typeof initCallsHubView === 'function') {
+      initCallsHubView();
+     }
     } else if (targetTab === 'comments') {
      await fetchComments(false);
     } else if (targetTab === 'messages') {
