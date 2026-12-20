@@ -1,0 +1,874 @@
+// ============================================================================
+// CALLS HUB (VAPI PROVIDER TAB: LIVE WEB TEST CALL + CALL LOGS + INSPECTOR)
+// ============================================================================
+
+const vapiCallsState = {
+ initialized: false,
+ activeProvider: 'vapi',
+ loading: false,
+ config: null,
+ calls: [],
+ statusFilter: 'all',
+ searchQuery: '',
+ selectedCallId: '',
+ selectedCallDetail: null,
+ detailLoading: false,
+ // Live WebRTC test call state
+ sdkModuleCtor: null,
+ vapiClient: null,
+ callStatus: 'idle', // 'idle' | 'connecting' | 'active' | 'ending' | 'ended' | 'error'
+ isMuted: false,
+ isAgentSpeaking: false,
+ callStartTs: 0,
+ timerInterval: null,
+ liveTranscript: [], // [{ role, text, isFinal, ts }]
+};
+
+function _vapiEscape(val) {
+ if (typeof escapeHTML === 'function') return escapeHTML(val);
+ return String(val ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+}
+
+function _vapiIsSafeHttpsUrl(rawUrl) {
+ const s = String(rawUrl || '').trim();
+ if (!s) return false;
+ try {
+  const u = new URL(s);
+  return u.protocol === 'https:' && Boolean(u.hostname);
+ } catch (_) {
+  return false;
+ }
+}
+
+function _formatVapiDuration(seconds) {
+ if (seconds === null || seconds === undefined || Number.isNaN(Number(seconds))) return '--';
+ const total = Math.max(0, Math.round(Number(seconds)));
+ const hrs = Math.floor(total / 3600);
+ const mins = Math.floor((total % 3600) / 60);
+ const secs = total % 60;
+ if (hrs > 0) {
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+ }
+ return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function _formatVapiCost(cost) {
+ if (cost === null || cost === undefined || Number.isNaN(Number(cost))) return '--';
+ const num = Number(cost);
+ return `$${num.toFixed(num < 0.01 && num > 0 ? 4 : 3)}`;
+}
+
+function _formatVapiTimestamp(isoStr) {
+ const raw = String(isoStr || '').trim();
+ if (!raw) return '--';
+ const dt = new Date(raw);
+ if (Number.isNaN(dt.getTime())) return raw;
+ try {
+  return dt.toLocaleString(undefined, {
+   month: 'short',
+   day: 'numeric',
+   hour: '2-digit',
+   minute: '2-digit',
+  });
+ } catch (_) {
+  return dt.toISOString().slice(0, 16).replace('T', ' ');
+ }
+}
+
+function _formatVapiCallType(rawType) {
+ const t = String(rawType || '').trim();
+ if (t === 'webCall') return { label: 'Web Call', icon: 'fa-globe', cls: 'text-gb-cyan' };
+ if (t === 'inboundPhoneCall') return { label: 'Inbound', icon: 'fa-phone-volume', cls: 'text-emerald-300' };
+ if (t === 'outboundPhoneCall') return { label: 'Outbound', icon: 'fa-phone-flip', cls: 'text-sky-300' };
+ return { label: t || 'Call', icon: 'fa-phone', cls: 'text-slate-300' };
+}
+
+function _getVapiStatusBadgeHtml(status, endedReason = '') {
+ const st = String(status || 'unknown').toLowerCase();
+ const er = String(endedReason || '').toLowerCase();
+ const isFailed = st === 'failed' || er.includes('error') || er.includes('failed') || er.includes('fault');
+ if (isFailed) {
+  return '<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/40 whitespace-nowrap">Failed</span>';
+ }
+ if (st === 'in-progress' || st === 'ringing' || st === 'queued' || st === 'forwarding') {
+  return `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-400/40 whitespace-nowrap">${_vapiEscape(st)}</span>`;
+ }
+ if (st === 'ended') {
+  return '<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 whitespace-nowrap">Ended</span>';
+ }
+ return `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700 whitespace-nowrap">${_vapiEscape(st)}</span>`;
+}
+
+function switchCallsProviderTab(providerKey) {
+ const key = String(providerKey || 'vapi').trim().toLowerCase();
+ vapiCallsState.activeProvider = key;
+ const tabs = document.querySelectorAll('#calls-provider-tabs [role="tab"]');
+ tabs.forEach(btn => {
+  const isMatch = btn.id === `calls-provider-tab-${key}`;
+  btn.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+  btn.classList.toggle('bg-emerald-500/20', isMatch);
+  btn.classList.toggle('border-emerald-400/50', isMatch);
+  btn.classList.toggle('text-emerald-200', isMatch);
+  btn.classList.toggle('text-slate-400', !isMatch);
+  btn.classList.toggle('border-transparent', !isMatch);
+ });
+ const vapiPanel = document.getElementById('calls-provider-panel-vapi');
+ if (vapiPanel) vapiPanel.classList.toggle('hidden', key !== 'vapi');
+}
+
+function _setVapiStatusBanner(messageHtml, tone = 'amber') {
+ const banner = document.getElementById('vapi-status-banner');
+ const textEl = document.getElementById('vapi-status-banner-text');
+ if (!banner || !textEl) return;
+ if (!messageHtml) {
+  banner.classList.add('hidden');
+  textEl.innerHTML = '';
+  return;
+ }
+ banner.classList.remove('hidden', 'border-amber-500/45', 'bg-amber-950/40', 'text-amber-200', 'border-rose-500/45', 'bg-rose-950/50', 'text-rose-200');
+ if (tone === 'rose') {
+  banner.classList.add('border-rose-500/45', 'bg-rose-950/50', 'text-rose-200');
+ } else {
+  banner.classList.add('border-amber-500/45', 'bg-amber-950/40', 'text-amber-200');
+ }
+ textEl.innerHTML = messageHtml;
+}
+
+function _renderVapiAssistantCard(cfgData) {
+ const nameEl = document.getElementById('vapi-assistant-name');
+ const metaEl = document.getElementById('vapi-assistant-meta');
+ const shortIdEl = document.getElementById('vapi-assistant-id-short');
+ const helperEl = document.getElementById('vapi-call-helper-text');
+ const startBtn = document.getElementById('vapi-call-start-btn');
+
+ const conf = (cfgData && cfgData.configured) || {};
+ const aid = String((cfgData && cfgData.assistant_id) || '').trim();
+ const assistant = (cfgData && cfgData.assistant) || null;
+
+ if (shortIdEl) {
+  shortIdEl.textContent = aid ? `${aid.slice(0, 8)}...${aid.slice(-4)}` : 'Not set';
+ }
+ if (nameEl) {
+  if (assistant && assistant.name) {
+   nameEl.textContent = assistant.name;
+  } else if (aid) {
+   nameEl.textContent = 'VAPI Voice Assistant';
+  } else {
+   nameEl.textContent = 'VAPI_ASSISTANT_ID not configured';
+  }
+ }
+ if (metaEl) {
+  if (assistant) {
+   const parts = [];
+   if (assistant.model_name) parts.push(`Model: ${assistant.model_name}`);
+   if (assistant.voice_provider || assistant.voice_id) {
+    parts.push(`Voice: ${[assistant.voice_provider, assistant.voice_id].filter(Boolean).join('/')}`);
+   }
+   metaEl.textContent = parts.length ? parts.join(' • ') : 'Connected via VAPI API';
+  } else if (conf.can_start_web_call) {
+   metaEl.textContent = 'Web SDK ready (Public Key + Assistant ID configured)';
+  } else {
+   metaEl.textContent = 'Add VAPI_PUBLIC_KEY & VAPI_ASSISTANT_ID to .env';
+  }
+ }
+
+ if (startBtn && vapiCallsState.callStatus === 'idle') {
+  startBtn.disabled = !conf.can_start_web_call;
+ }
+ if (helperEl && vapiCallsState.callStatus === 'idle') {
+  if (!conf.can_start_web_call) {
+   helperEl.textContent = 'Set VAPI_PUBLIC_KEY and VAPI_ASSISTANT_ID in your server .env and restart GlennBot to enable live browser test calls.';
+  } else {
+   helperEl.textContent = 'Uses your browser microphone to place a live WebRTC test call to your VAPI Assistant.';
+  }
+ }
+}
+
+function _renderVapiSummaryKpis(metrics) {
+ const m = metrics || {};
+ const totalEl = document.getElementById('vapi-kpi-total');
+ const completedEl = document.getElementById('vapi-kpi-completed');
+ const avgDurEl = document.getElementById('vapi-kpi-avg-duration');
+ const costEl = document.getElementById('vapi-kpi-cost');
+ const navBadge = document.getElementById('calls-total-badge');
+
+ if (totalEl) totalEl.textContent = m.total_calls !== undefined ? String(m.total_calls) : '--';
+ if (completedEl) completedEl.textContent = m.completed_calls !== undefined ? String(m.completed_calls) : '--';
+ if (avgDurEl) avgDurEl.textContent = m.total_calls ? _formatVapiDuration(m.avg_duration_seconds) : '--';
+ if (costEl) costEl.textContent = m.total_cost !== undefined ? _formatVapiCost(m.total_cost) : '--';
+ if (navBadge && typeof m.total_calls === 'number') {
+  navBadge.textContent = String(m.total_calls);
+ }
+}
+
+function _getFilteredVapiCalls() {
+ const st = String(vapiCallsState.statusFilter || 'all').toLowerCase();
+ const q = String(vapiCallsState.searchQuery || '').trim().toLowerCase();
+ return (vapiCallsState.calls || []).filter(c => {
+  const cSt = String(c.status || '').toLowerCase();
+  const cEr = String(c.ended_reason || '').toLowerCase();
+  const isFail = cSt === 'failed' || cEr.includes('error') || cEr.includes('failed') || cEr.includes('fault');
+  if (st !== 'all') {
+   if (st === 'failed' && !isFail) return false;
+   if (st === 'in-progress' && !['in-progress', 'ringing', 'queued', 'forwarding'].includes(cSt)) return false;
+   if (st !== 'failed' && st !== 'in-progress' && cSt !== st) return false;
+  }
+  if (q) {
+   const hay = [
+    c.id, c.type, c.status, c.ended_reason,
+    c.customer_number, c.customer_name, c.assistant_name,
+    c.summary, c.transcript_preview
+   ].join(' ').toLowerCase();
+   if (!hay.includes(q)) return false;
+  }
+  return true;
+ });
+}
+
+function renderVapiCallsTable() {
+ const tbody = document.getElementById('vapi-calls-tbody');
+ if (!tbody) return;
+
+ const filtered = _getFilteredVapiCalls();
+ if (!filtered.length) {
+  const hasAny = (vapiCallsState.calls || []).length > 0;
+  const canCall = Boolean(vapiCallsState.config && vapiCallsState.config.configured && vapiCallsState.config.configured.can_start_web_call);
+  tbody.innerHTML = `
+   <tr>
+    <td colspan="6" class="px-4 py-10 text-center">
+     <div class="flex flex-col items-center justify-center gap-2 text-slate-400">
+      <i class="fas fa-phone-slash text-xl text-slate-600"></i>
+      <p class="text-xs font-semibold text-slate-300">${hasAny ? 'No call logs match your current filter.' : 'No VAPI call logs found yet.'}</p>
+      <p class="text-[11px] text-slate-500 max-w-sm">${hasAny ? 'Try clearing the search box or switching status filter to All.' : 'Run a live browser test call from the panel on the left and your call will appear here automatically.'}</p>
+      ${(!hasAny && canCall) ? '<button type="button" onclick="toggleVapiWebTestCall()" class="mt-1 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer">Start First Test Call</button>' : ''}
+     </div>
+    </td>
+   </tr>
+  `;
+  return;
+ }
+
+ tbody.innerHTML = filtered.map(c => {
+  const isSelected = c.id && c.id === vapiCallsState.selectedCallId;
+  const typeMeta = _formatVapiCallType(c.type);
+  const callerText = c.customer_name || c.customer_number || (c.type === 'webCall' ? 'Web Browser Test' : 'Unknown Caller');
+  const previewText = c.summary || c.transcript_preview || c.ended_reason || c.id;
+  const recIcon = c.has_recording ? '<i class="fas fa-volume-up text-gb-cyan ml-1.5" title="Audio recording available"></i>' : '';
+  const rowCls = isSelected
+   ? 'bg-emerald-500/15 hover:bg-emerald-500/20'
+   : 'hover:bg-slate-800/60';
+  const safeIdAttr = _vapiEscape(c.id);
+  return `
+   <tr class="${rowCls} transition-colors cursor-pointer" onclick="selectVapiCallDetail('${safeIdAttr}')">
+    <td class="px-3.5 py-2.5 font-mono tabular-nums text-[11px] text-slate-300 whitespace-nowrap">${_vapiEscape(_formatVapiTimestamp(c.started_at || c.created_at))}</td>
+    <td class="px-3 py-2.5 whitespace-nowrap">
+     <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold ${typeMeta.cls}">
+      <i class="fas ${typeMeta.icon} text-[10px]"></i>${_vapiEscape(typeMeta.label)}
+     </span>
+    </td>
+    <td class="px-3 py-2.5 whitespace-nowrap">${_getVapiStatusBadgeHtml(c.status, c.ended_reason)}</td>
+    <td class="px-3 py-2.5 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">${_vapiEscape(_formatVapiDuration(c.duration_seconds))}</td>
+    <td class="px-3 py-2.5 text-right font-mono tabular-nums text-amber-300 whitespace-nowrap">${_vapiEscape(_formatVapiCost(c.cost))}</td>
+    <td class="px-3.5 py-2.5 min-w-[200px] max-w-[340px]">
+     <button type="button" onclick="event.stopPropagation(); selectVapiCallDetail('${safeIdAttr}')" class="text-left w-full group cursor-pointer focus:outline-none">
+      <div class="font-semibold text-white group-hover:text-emerald-300 truncate flex items-center">
+       <span class="truncate">${_vapiEscape(callerText)}</span>${recIcon}
+      </div>
+      <div class="text-[11px] text-slate-400 truncate mt-0.5">${_vapiEscape(previewText)}</div>
+     </button>
+    </td>
+   </tr>
+  `;
+ }).join('');
+}
+
+function setVapiStatusFilter(statusKey) {
+ vapiCallsState.statusFilter = statusKey || 'all';
+ ['all', 'ended', 'in-progress', 'failed'].forEach(key => {
+  const btn = document.getElementById(`vapi-filter-${key}`);
+  if (!btn) return;
+  const active = key === vapiCallsState.statusFilter;
+  btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  btn.classList.toggle('bg-emerald-500/20', active);
+  btn.classList.toggle('border-emerald-400/50', active);
+  btn.classList.toggle('text-emerald-200', active);
+  btn.classList.toggle('font-bold', active);
+  btn.classList.toggle('bg-slate-800/80', !active);
+  btn.classList.toggle('border-slate-700', !active);
+  btn.classList.toggle('text-slate-300', !active);
+  btn.classList.toggle('font-semibold', !active);
+ });
+ renderVapiCallsTable();
+}
+
+function onVapiSearchInput(val) {
+ vapiCallsState.searchQuery = String(val || '');
+ renderVapiCallsTable();
+}
+
+async function selectVapiCallDetail(callId) {
+ const cid = String(callId || '').trim();
+ if (!cid) return;
+ vapiCallsState.selectedCallId = cid;
+ vapiCallsState.detailLoading = true;
+ renderVapiCallsTable();
+
+ const bodyEl = document.getElementById('vapi-detail-body');
+ const chipEl = document.getElementById('vapi-detail-id-chip');
+ const copyBtn = document.getElementById('vapi-copy-transcript-btn');
+ if (chipEl) {
+  chipEl.textContent = cid;
+  chipEl.classList.remove('hidden');
+ }
+ if (copyBtn) copyBtn.classList.add('hidden');
+ if (bodyEl) {
+  bodyEl.innerHTML = '<div class="py-8 text-center text-slate-400"><i class="fas fa-circle-notch fa-spin mr-2 text-gb-cyan"></i>Loading call transcript &amp; recording...</div>';
+ }
+
+ try {
+  const resp = await fetch(`/api/vapi/calls/${encodeURIComponent(cid)}`);
+  const data = await resp.json();
+  if (!resp.ok || data.status !== 'success' || !data.call) {
+   throw new Error((data && data.message) || `HTTP ${resp.status}`);
+  }
+  vapiCallsState.selectedCallDetail = data.call;
+  renderVapiCallDetail(data.call);
+ } catch (err) {
+  if (bodyEl) {
+   bodyEl.innerHTML = `<div class="rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-rose-200 text-xs">Failed to load call detail: ${_vapiEscape(err.message || String(err))}</div>`;
+  }
+ } finally {
+  vapiCallsState.detailLoading = false;
+ }
+}
+
+function renderVapiCallDetail(call) {
+ const bodyEl = document.getElementById('vapi-detail-body');
+ const copyBtn = document.getElementById('vapi-copy-transcript-btn');
+ if (!bodyEl || !call) return;
+
+ const hasTranscriptText = Boolean(call.transcript || (Array.isArray(call.messages) && call.messages.length));
+ if (copyBtn) copyBtn.classList.toggle('hidden', !hasTranscriptText);
+
+ const safeRecUrl = _vapiIsSafeHttpsUrl(call.stereo_recording_url)
+  ? call.stereo_recording_url
+  : (_vapiIsSafeHttpsUrl(call.recording_url) ? call.recording_url : '');
+
+ const recordingHtml = safeRecUrl
+  ? `
+   <div class="rounded-xl bg-slate-900/80 border border-slate-800 px-3 py-2 flex flex-col sm:flex-row sm:items-center gap-2.5">
+    <div class="flex items-center gap-2 text-xs font-bold text-gb-cyan shrink-0">
+     <i class="fas fa-headphones"></i><span>Recording</span>
+    </div>
+    <audio controls preload="none" src="${_vapiEscape(safeRecUrl)}" class="flex-1 h-8 max-w-full"></audio>
+    <a href="${_vapiEscape(safeRecUrl)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+     <i class="fas fa-external-link-alt text-[10px]"></i><span>Open</span>
+    </a>
+   </div>
+  `
+  : '';
+
+ const summaryHtml = call.summary
+  ? `
+   <div class="rounded-xl bg-slate-900/70 border border-slate-800 px-3 py-2">
+    <div class="text-[10px] font-bold uppercase tracking-wider text-emerald-300 mb-0.5">AI Call Summary</div>
+    <p class="text-xs text-slate-200 leading-relaxed">${_vapiEscape(call.summary)}</p>
+   </div>
+  `
+  : '';
+
+ const breakdownEntries = Object.entries(call.cost_breakdown || {}).filter(([, v]) => typeof v === 'number' && v > 0);
+ const breakdownHtml = breakdownEntries.length
+  ? `<div class="flex flex-wrap gap-1.5">${breakdownEntries.map(([k, v]) => `<span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] font-mono tabular-nums text-slate-300">${_vapiEscape(k)}: ${_vapiEscape(_formatVapiCost(v))}</span>`).join('')}</div>`
+  : '';
+
+ let messagesHtml = '';
+ const msgs = Array.isArray(call.messages) ? call.messages : [];
+ if (msgs.length) {
+  messagesHtml = `
+   <div class="space-y-1.5">
+    <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Conversation Transcript (${msgs.length} turns)</div>
+    <div class="space-y-1.5">
+     ${msgs.map(m => {
+      const isAssistant = m.role === 'assistant';
+      const label = isAssistant ? 'VAPI Agent' : (m.role === 'user' ? 'Caller' : 'Transcript');
+      const offset = (m.seconds_from_start !== null && m.seconds_from_start !== undefined)
+       ? `<span class="text-[10px] font-mono tabular-nums text-slate-500">${_vapiEscape(_formatVapiDuration(m.seconds_from_start))}</span>`
+       : '';
+      const boxCls = isAssistant
+       ? 'bg-emerald-950/35 border-emerald-500/30 text-slate-100'
+       : 'bg-slate-900/90 border-slate-700/80 text-slate-100';
+      const labelCls = isAssistant ? 'text-emerald-300' : 'text-gb-cyan';
+      return `
+       <div class="rounded-xl border px-3 py-1.5 ${boxCls}">
+        <div class="flex items-center justify-between gap-2 mb-0.5">
+         <span class="text-[10px] font-extrabold uppercase tracking-wider ${labelCls}">${_vapiEscape(label)}</span>
+         ${offset}
+        </div>
+        <div class="text-xs leading-relaxed whitespace-pre-wrap break-words">${_vapiEscape(m.message)}</div>
+       </div>
+      `;
+     }).join('')}
+    </div>
+   </div>
+  `;
+ } else if (call.transcript) {
+  messagesHtml = `
+   <div class="space-y-1.5">
+    <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Transcript</div>
+    <pre class="rounded-xl bg-slate-950 border border-slate-800 p-3 text-xs text-slate-200 whitespace-pre-wrap font-sans leading-relaxed">${_vapiEscape(call.transcript)}</pre>
+   </div>
+  `;
+ } else {
+  messagesHtml = '<div class="rounded-xl bg-slate-950/70 border border-slate-800 p-3 text-slate-400 text-xs">No transcript recorded for this call.</div>';
+ }
+
+ bodyEl.innerHTML = `
+  <div class="space-y-2.5">
+   <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+    <div class="rounded-lg bg-slate-950/80 border border-slate-800 px-2.5 py-1.5 flex items-center justify-between gap-2">
+     <span class="text-[10px] text-slate-400 uppercase font-semibold">Status</span>
+     ${_getVapiStatusBadgeHtml(call.status, call.ended_reason)}
+    </div>
+    <div class="rounded-lg bg-slate-950/80 border border-slate-800 px-2.5 py-1.5 flex items-center justify-between gap-2">
+     <span class="text-[10px] text-slate-400 uppercase font-semibold">Duration</span>
+     <span class="text-xs font-bold font-mono tabular-nums text-white">${_vapiEscape(_formatVapiDuration(call.duration_seconds))}</span>
+    </div>
+    <div class="rounded-lg bg-slate-950/80 border border-slate-800 px-2.5 py-1.5 flex items-center justify-between gap-2">
+     <span class="text-[10px] text-slate-400 uppercase font-semibold">Cost</span>
+     <span class="text-xs font-bold font-mono tabular-nums text-amber-300">${_vapiEscape(_formatVapiCost(call.cost))}</span>
+    </div>
+    <div class="rounded-lg bg-slate-950/80 border border-slate-800 px-2.5 py-1.5 flex items-center justify-between gap-2 min-w-0">
+     <span class="text-[10px] text-slate-400 uppercase font-semibold shrink-0">Ended</span>
+     <span class="text-[11px] font-mono text-slate-200 truncate" title="${_vapiEscape(call.ended_reason || '--')}">${_vapiEscape(call.ended_reason || '--')}</span>
+    </div>
+   </div>
+   ${breakdownHtml}
+   ${recordingHtml}
+   ${summaryHtml}
+   ${messagesHtml}
+  </div>
+ `;
+}
+
+function copySelectedVapiTranscript() {
+ const detail = vapiCallsState.selectedCallDetail;
+ if (!detail) return;
+ let text = String(detail.transcript || '').trim();
+ if (!text && Array.isArray(detail.messages) && detail.messages.length) {
+  text = detail.messages.map(m => `${m.role === 'assistant' ? 'VAPI Agent' : 'Caller'}: ${m.message}`).join('\n');
+ }
+ if (!text) return;
+ navigator.clipboard.writeText(text).then(() => {
+  if (typeof showToast === 'function') showToast('Transcript copied to clipboard.');
+ }).catch(() => {});
+}
+
+function copyVapiAssistantId() {
+ const aid = String((vapiCallsState.config && vapiCallsState.config.assistant_id) || '').trim();
+ if (!aid) return;
+ navigator.clipboard.writeText(aid).then(() => {
+  if (typeof showToast === 'function') showToast('VAPI Assistant ID copied.');
+ }).catch(() => {});
+}
+
+async function refreshVapiCallsHub(forceRefresh = false) {
+ if (vapiCallsState.loading && !forceRefresh) return;
+ vapiCallsState.loading = true;
+
+ const icon = document.getElementById('vapi-refresh-icon');
+ if (icon) icon.classList.add('fa-spin');
+
+ const limitSel = document.getElementById('vapi-limit-select');
+ const limitVal = limitSel ? parseInt(limitSel.value, 10) || 50 : 50;
+
+ try {
+  const [cfgRes, callsRes] = await Promise.all([
+   fetch(`/api/vapi/config${forceRefresh ? '?refresh=true' : ''}`),
+   fetch(`/api/vapi/calls?limit=${encodeURIComponent(limitVal)}`),
+  ]);
+
+  const cfgData = await cfgRes.json();
+  const callsData = await callsRes.json();
+
+  if (cfgRes.ok && cfgData.status === 'success') {
+   vapiCallsState.config = cfgData;
+   _renderVapiAssistantCard(cfgData);
+  }
+
+  const missingKeys = [];
+  const conf = (cfgData && cfgData.configured) || {};
+  if (!conf.has_private_key) missingKeys.push('VAPI_PRIVATE_KEY');
+  if (!conf.has_public_key) missingKeys.push('VAPI_PUBLIC_KEY');
+  if (!conf.has_assistant_id) missingKeys.push('VAPI_ASSISTANT_ID');
+
+  if (missingKeys.length) {
+   _setVapiStatusBanner(
+    `Missing server environment variable(s): <code class="font-mono text-amber-100">${_vapiEscape(missingKeys.join(', '))}</code>. Add them to your Hetzner <code class="font-mono text-amber-100">.env</code> and restart GlennBot to unlock full VAPI logs and live browser test calls.`,
+    'amber'
+   );
+  } else if (!callsRes.ok || callsData.status === 'error') {
+   _setVapiStatusBanner(_vapiEscape((callsData && callsData.message) || `VAPI API error (HTTP ${callsRes.status}).`), 'rose');
+  } else {
+   _setVapiStatusBanner('');
+  }
+
+  vapiCallsState.calls = Array.isArray(callsData.calls) ? callsData.calls : [];
+  _renderVapiSummaryKpis(callsData.summary_metrics || {});
+  renderVapiCallsTable();
+
+  if (vapiCallsState.selectedCallId) {
+   const stillExists = vapiCallsState.calls.some(c => c.id === vapiCallsState.selectedCallId);
+   if (stillExists && forceRefresh) {
+    selectVapiCallDetail(vapiCallsState.selectedCallId);
+   }
+  } else if (vapiCallsState.calls.length > 0 && !vapiCallsState.selectedCallDetail) {
+   selectVapiCallDetail(vapiCallsState.calls[0].id);
+  }
+ } catch (err) {
+  _setVapiStatusBanner(`Unable to load VAPI hub: ${_vapiEscape(err.message || String(err))}`, 'rose');
+ } finally {
+  vapiCallsState.loading = false;
+  if (icon) icon.classList.remove('fa-spin');
+ }
+}
+
+function initCallsHubView() {
+ switchCallsProviderTab(vapiCallsState.activeProvider || 'vapi');
+ if (!vapiCallsState.initialized) {
+  vapiCallsState.initialized = true;
+  refreshVapiCallsHub(true);
+ } else {
+  refreshVapiCallsHub(false);
+ }
+}
+
+// ============================================================================
+// LIVE VAPI BROWSER TEST CALL ENGINE (@vapi-ai/web dynamic ESM import)
+// ============================================================================
+
+async function _loadVapiWebSdkCtor() {
+ if (vapiCallsState.sdkModuleCtor) return vapiCallsState.sdkModuleCtor;
+ const cdnUrls = [
+  'https://esm.sh/@vapi-ai/web',
+  'https://cdn.jsdelivr.net/npm/@vapi-ai/web/+esm',
+ ];
+ let lastErr = null;
+ for (const url of cdnUrls) {
+  try {
+   const mod = await import(/* @vite-ignore */ url);
+   const ctor = mod && (mod.default || mod.Vapi || (mod.default && mod.default.default));
+   if (typeof ctor === 'function') {
+    vapiCallsState.sdkModuleCtor = ctor;
+    return ctor;
+   }
+  } catch (err) {
+   lastErr = err;
+  }
+ }
+ throw new Error(`Could not load VAPI Web SDK (${lastErr ? lastErr.message : 'network error'}).`);
+}
+
+function _setVapiVolumeBars(level) {
+ const bars = document.querySelectorAll('#vapi-volume-meter .vapi-vol-bar');
+ if (!bars.length) return;
+ const clamped = Math.max(0, Math.min(1, Number(level) || 0));
+ const weights = [0.55, 0.85, 1.0, 0.85, 0.55];
+ bars.forEach((bar, idx) => {
+  const pct = clamped <= 0.01 ? 20 : Math.min(100, Math.max(20, Math.round(20 + clamped * 80 * weights[idx])));
+  bar.style.height = `${pct}%`;
+ });
+}
+
+function _updateVapiCallControlsUI() {
+ const st = vapiCallsState.callStatus;
+ const badge = document.getElementById('vapi-call-state-badge');
+ const startBtn = document.getElementById('vapi-call-start-btn');
+ const startIcon = document.getElementById('vapi-call-start-icon');
+ const startLabel = document.getElementById('vapi-call-start-label');
+ const muteBtn = document.getElementById('vapi-call-mute-btn');
+ const muteIcon = document.getElementById('vapi-call-mute-icon');
+ const muteLabel = document.getElementById('vapi-call-mute-label');
+ const helperEl = document.getElementById('vapi-call-helper-text');
+ const canCall = Boolean(vapiCallsState.config && vapiCallsState.config.configured && vapiCallsState.config.configured.can_start_web_call);
+
+ if (badge) {
+  if (st === 'active') {
+   badge.className = 'px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 whitespace-nowrap shrink-0';
+   badge.textContent = vapiCallsState.isMuted ? 'Muted' : (vapiCallsState.isAgentSpeaking ? 'Agent Speaking' : 'Live Call');
+  } else if (st === 'connecting') {
+   badge.className = 'px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-400/50 whitespace-nowrap shrink-0';
+   badge.textContent = 'Connecting';
+  } else if (st === 'error') {
+   badge.className = 'px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/50 whitespace-nowrap shrink-0';
+   badge.textContent = 'Error';
+  } else if (st === 'ended') {
+   badge.className = 'px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-slate-800 text-slate-300 border border-slate-700 whitespace-nowrap shrink-0';
+   badge.textContent = 'Ended';
+  } else {
+   badge.className = 'px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-slate-800 text-slate-300 border border-slate-700 whitespace-nowrap shrink-0';
+   badge.textContent = 'Idle';
+  }
+ }
+
+ if (startBtn && startIcon && startLabel) {
+  const isLiveOrConnecting = st === 'active' || st === 'connecting';
+  startBtn.disabled = !isLiveOrConnecting && !canCall;
+  startBtn.classList.toggle('bg-emerald-500', !isLiveOrConnecting);
+  startBtn.classList.toggle('hover:bg-emerald-400', !isLiveOrConnecting);
+  startBtn.classList.toggle('text-slate-950', !isLiveOrConnecting);
+  startBtn.classList.toggle('bg-rose-600', isLiveOrConnecting);
+  startBtn.classList.toggle('hover:bg-rose-500', isLiveOrConnecting);
+  startBtn.classList.toggle('text-white', isLiveOrConnecting);
+
+  if (st === 'connecting') {
+   startIcon.className = 'fas fa-circle-notch fa-spin';
+   startLabel.textContent = 'Connecting... (Cancel)';
+  } else if (st === 'active') {
+   startIcon.className = 'fas fa-phone-slash';
+   startLabel.textContent = 'End Call';
+  } else {
+   startIcon.className = 'fas fa-phone';
+   startLabel.textContent = 'Call VAPI Agent';
+  }
+ }
+
+ if (muteBtn && muteIcon && muteLabel) {
+  muteBtn.disabled = st !== 'active';
+  muteBtn.classList.toggle('bg-amber-500/20', st === 'active' && vapiCallsState.isMuted);
+  muteBtn.classList.toggle('border-amber-400/50', st === 'active' && vapiCallsState.isMuted);
+  muteBtn.classList.toggle('text-amber-200', st === 'active' && vapiCallsState.isMuted);
+  muteIcon.className = vapiCallsState.isMuted ? 'fas fa-microphone-slash' : 'fas fa-microphone';
+  muteLabel.textContent = vapiCallsState.isMuted ? 'Unmute' : 'Mute';
+ }
+
+ if (helperEl) {
+  if (st === 'connecting') {
+   helperEl.textContent = 'Requesting microphone access and connecting to your VAPI Assistant...';
+  } else if (st === 'active') {
+   helperEl.textContent = vapiCallsState.isMuted
+    ? 'Microphone muted. Click Unmute to resume talking.'
+    : 'Call is live! Speak naturally into your microphone.';
+  } else if (st === 'ended') {
+   helperEl.textContent = 'Test call ended. Syncing latest entry into VAPI Call Logs...';
+  }
+ }
+}
+
+function _startVapiCallTimer() {
+ _stopVapiCallTimer();
+ vapiCallsState.callStartTs = Date.now();
+ const timerEl = document.getElementById('vapi-call-timer');
+ if (timerEl) timerEl.textContent = '00:00';
+ vapiCallsState.timerInterval = setInterval(() => {
+  const secs = Math.floor((Date.now() - vapiCallsState.callStartTs) / 1000);
+  const el = document.getElementById('vapi-call-timer');
+  if (el) el.textContent = _formatVapiDuration(secs);
+ }, 500);
+}
+
+function _stopVapiCallTimer() {
+ if (vapiCallsState.timerInterval) {
+  clearInterval(vapiCallsState.timerInterval);
+  vapiCallsState.timerInterval = null;
+ }
+}
+
+function _renderVapiLiveTranscript() {
+ const container = document.getElementById('vapi-live-transcript');
+ if (!container) return;
+ const items = vapiCallsState.liveTranscript || [];
+ if (!items.length) {
+  container.innerHTML = `
+   <div class="h-full flex flex-col items-center justify-center text-center text-slate-500 py-4 px-2">
+    <i class="fas fa-microphone-lines text-lg text-slate-600 mb-2"></i>
+    <p class="text-xs text-slate-400 font-medium">No active test call yet</p>
+    <p class="text-[11px] text-slate-500 mt-0.5">Click <strong class="text-slate-300">Call VAPI Agent</strong> to talk live and stream the transcript here.</p>
+   </div>
+  `;
+  return;
+ }
+
+ container.innerHTML = items.map(item => {
+  const isAgent = item.role === 'assistant';
+  const boxCls = isAgent
+   ? 'bg-emerald-950/40 border-emerald-500/35 text-slate-100'
+   : 'bg-slate-900 border-slate-700 text-slate-100';
+  const roleCls = isAgent ? 'text-emerald-300' : 'text-gb-cyan';
+  const roleLabel = isAgent ? 'VAPI Agent' : 'You';
+  const partialTag = item.isFinal ? '' : ' <span class="text-[9px] text-slate-500 italic">(listening...)</span>';
+  return `
+   <div class="rounded-lg border px-2.5 py-1.5 ${boxCls}">
+    <div class="text-[10px] font-bold uppercase tracking-wider ${roleCls}">${roleLabel}${partialTag}</div>
+    <div class="text-xs leading-snug mt-0.5 break-words">${_vapiEscape(item.text)}</div>
+   </div>
+  `;
+ }).join('');
+ container.scrollTop = container.scrollHeight;
+}
+
+function _appendVapiLiveTranscript(role, text, isFinal) {
+ const clean = String(text || '').trim();
+ if (!clean) return;
+ const speaker = role === 'assistant' ? 'assistant' : 'user';
+ const list = vapiCallsState.liveTranscript;
+ const last = list[list.length - 1];
+ if (last && last.role === speaker && !last.isFinal) {
+  last.text = clean;
+  last.isFinal = Boolean(isFinal);
+ } else {
+  list.push({ role: speaker, text: clean, isFinal: Boolean(isFinal), ts: Date.now() });
+ }
+ _renderVapiLiveTranscript();
+}
+
+function clearVapiLiveTranscript() {
+ vapiCallsState.liveTranscript = [];
+ _renderVapiLiveTranscript();
+}
+
+function _cleanupVapiClientListeners() {
+ if (vapiCallsState.vapiClient) {
+  try {
+   if (typeof vapiCallsState.vapiClient.removeAllListeners === 'function') {
+    vapiCallsState.vapiClient.removeAllListeners();
+   }
+  } catch (_) {}
+  vapiCallsState.vapiClient = null;
+ }
+}
+
+async function toggleVapiWebTestCall() {
+ if (vapiCallsState.callStatus === 'active' || vapiCallsState.callStatus === 'connecting') {
+  stopVapiWebTestCall();
+  return;
+ }
+
+ const cfg = vapiCallsState.config;
+ const conf = (cfg && cfg.configured) || {};
+ if (!conf.can_start_web_call || !cfg.public_key || !cfg.assistant_id) {
+  if (typeof showToast === 'function') {
+   showToast('Configure VAPI_PUBLIC_KEY and VAPI_ASSISTANT_ID in your .env first.');
+  }
+  return;
+ }
+
+ vapiCallsState.callStatus = 'connecting';
+ vapiCallsState.isMuted = false;
+ vapiCallsState.isAgentSpeaking = false;
+ vapiCallsState.liveTranscript = [];
+ _renderVapiLiveTranscript();
+ _updateVapiCallControlsUI();
+
+ try {
+  const VapiCtor = await _loadVapiWebSdkCtor();
+  _cleanupVapiClientListeners();
+  const client = new VapiCtor(cfg.public_key);
+  vapiCallsState.vapiClient = client;
+
+  client.on('call-start', () => {
+   vapiCallsState.callStatus = 'active';
+   _startVapiCallTimer();
+   _updateVapiCallControlsUI();
+   if (typeof showToast === 'function') showToast('Connected to VAPI Voice Agent.');
+  });
+
+  client.on('call-end', () => {
+   vapiCallsState.callStatus = 'ended';
+   vapiCallsState.isMuted = false;
+   vapiCallsState.isAgentSpeaking = false;
+   _stopVapiCallTimer();
+   _setVapiVolumeBars(0);
+   _updateVapiCallControlsUI();
+   _cleanupVapiClientListeners();
+   setTimeout(() => {
+    if (vapiCallsState.callStatus === 'ended') {
+     vapiCallsState.callStatus = 'idle';
+     _updateVapiCallControlsUI();
+    }
+    refreshVapiCallsHub(true);
+   }, 2500);
+  });
+
+  client.on('speech-start', () => {
+   vapiCallsState.isAgentSpeaking = true;
+   _updateVapiCallControlsUI();
+  });
+
+  client.on('speech-end', () => {
+   vapiCallsState.isAgentSpeaking = false;
+   _updateVapiCallControlsUI();
+  });
+
+  client.on('volume-level', (level) => {
+   _setVapiVolumeBars(level);
+  });
+
+  client.on('message', (msg) => {
+   if (!msg || typeof msg !== 'object') return;
+   if (msg.type === 'transcript' && msg.transcript) {
+    _appendVapiLiveTranscript(msg.role, msg.transcript, msg.transcriptType === 'final');
+   }
+  });
+
+  client.on('error', (err) => {
+   const errMsg = (err && (err.message || err.errorMsg || (err.error && err.error.message))) || 'VAPI call error occurred.';
+   vapiCallsState.callStatus = 'error';
+   _stopVapiCallTimer();
+   _setVapiVolumeBars(0);
+   _updateVapiCallControlsUI();
+   const helperEl = document.getElementById('vapi-call-helper-text');
+   if (helperEl) helperEl.textContent = `Call failed: ${errMsg}`;
+   if (typeof showToast === 'function') showToast(`VAPI Call Error: ${errMsg}`);
+  });
+
+  await client.start(cfg.assistant_id);
+ } catch (err) {
+  const errMsg = (err && err.message) ? err.message : String(err);
+  vapiCallsState.callStatus = 'error';
+  _stopVapiCallTimer();
+  _setVapiVolumeBars(0);
+  _cleanupVapiClientListeners();
+  _updateVapiCallControlsUI();
+  const helperEl = document.getElementById('vapi-call-helper-text');
+  if (helperEl) helperEl.textContent = `Unable to start call: ${errMsg}`;
+  if (typeof showToast === 'function') showToast(`VAPI Call Error: ${errMsg}`);
+ }
+}
+
+function stopVapiWebTestCall() {
+ _stopVapiCallTimer();
+ _setVapiVolumeBars(0);
+ if (vapiCallsState.vapiClient) {
+  try {
+   vapiCallsState.vapiClient.stop();
+  } catch (_) {}
+ }
+ vapiCallsState.callStatus = 'ended';
+ vapiCallsState.isMuted = false;
+ vapiCallsState.isAgentSpeaking = false;
+ _updateVapiCallControlsUI();
+ _cleanupVapiClientListeners();
+ setTimeout(() => {
+  if (vapiCallsState.callStatus === 'ended') {
+   vapiCallsState.callStatus = 'idle';
+   _updateVapiCallControlsUI();
+  }
+  refreshVapiCallsHub(true);
+ }, 2000);
+}
+
+function toggleVapiCallMute() {
+ if (vapiCallsState.callStatus !== 'active' || !vapiCallsState.vapiClient) return;
+ const nextMuted = !vapiCallsState.isMuted;
+ try {
+  vapiCallsState.vapiClient.setMuted(nextMuted);
+  vapiCallsState.isMuted = nextMuted;
+  _updateVapiCallControlsUI();
+ } catch (_) {}
+}

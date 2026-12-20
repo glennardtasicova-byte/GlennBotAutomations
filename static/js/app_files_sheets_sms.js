@@ -3595,6 +3595,8 @@
    const logsView = document.getElementById('view-logs');
    const pgTabBtn = document.getElementById('tab-btn-postgresql');
    const pgView = document.getElementById('view-postgresql');
+   const callsTabBtn = document.getElementById('tab-btn-calls');
+   const callsView = document.getElementById('view-calls');
    const gdriveAdminActions = document.getElementById('gdrive-admin-oauth-actions');
    const roleBadge = document.getElementById('header-auth-role-badge');
    if (isAdmin) {
@@ -3613,6 +3615,10 @@
     if (pgTabBtn) {
      pgTabBtn.classList.remove('hidden');
      pgTabBtn.style.display = '';
+    }
+    if (callsTabBtn) {
+     callsTabBtn.classList.remove('hidden');
+     callsTabBtn.style.display = '';
     }
     if (logsTabBtn) {
      logsTabBtn.classList.remove('hidden');
@@ -3647,6 +3653,13 @@
     if (pgView) {
      pgView.classList.add('hidden');
     }
+    if (callsTabBtn) {
+     callsTabBtn.classList.add('hidden');
+     callsTabBtn.style.display = 'none';
+    }
+    if (callsView) {
+     callsView.classList.add('hidden');
+    }
     if (logsTabBtn) {
      logsTabBtn.classList.add('hidden');
      logsTabBtn.style.display = 'none';
@@ -3662,7 +3675,7 @@
     if (internalModal && !internalModal.classList.contains('hidden')) {
      internalModal.classList.add('hidden');
     }
-    if (typeof activeTab !== 'undefined' && (activeTab === 'logs' || activeTab === 'postgresql') && typeof switchTab === 'function') {
+    if (typeof activeTab !== 'undefined' && (activeTab === 'logs' || activeTab === 'postgresql' || activeTab === 'calls') && typeof switchTab === 'function') {
      switchTab('scheduler');
     }
     if (roleBadge) {

@@ -1498,17 +1498,19 @@
   }
   // --- TAB NAVIGATION ---
   function switchTab(tabName, skipAutoFetch = false) {
-   if ((tabName === 'logs' || tabName === 'postgresql') && !(window.gbCurrentAuthUser && window.gbCurrentAuthUser.is_admin)) {
+   if ((tabName === 'logs' || tabName === 'postgresql' || tabName === 'calls') && !(window.gbCurrentAuthUser && window.gbCurrentAuthUser.is_admin)) {
     if (typeof showToast === 'function') {
      showToast(tabName === 'postgresql'
       ? '🔒 Administrator access required to inspect PostgreSQL.'
-      : '🔒 Administrator access required to view system Logs.');
+      : (tabName === 'calls'
+       ? '🔒 Administrator access required to access Calls (VAPI).'
+       : '🔒 Administrator access required to view system Logs.'));
     }
     tabName = 'scheduler';
    }
    activeTab = tabName;
    hidePostTooltip();
-   const tabs = ['scheduler', 'calendar', 'queue', 'messages', 'comments', 'analytics', 'email', 'contacts', 'files', 'spreadsheet', 'automations', 'postgresql', 'logs'];
+   const tabs = ['scheduler', 'calendar', 'queue', 'messages', 'comments', 'analytics', 'email', 'calls', 'contacts', 'files', 'spreadsheet', 'automations', 'postgresql', 'logs'];
    tabs.forEach(t => {
     const viewEl = document.getElementById(`view-${t}`);
     const btnEl = document.getElementById(`tab-btn-${t}`);
@@ -1534,6 +1536,10 @@
     fetchAnalyticsData(false);
    } else if (tabName === 'email') {
     initEmailTabView();
+   } else if (tabName === 'calls') {
+    if (typeof initCallsHubView === 'function') {
+     initCallsHubView();
+    }
    } else if (tabName === 'contacts') {
     initContactsTabView();
    } else if (tabName === 'files') {
@@ -2405,6 +2411,13 @@
     title: 'Multi-Account Email Hub — Expanded View',
     subtitle: 'Live IMAP/Gmail Inbox, Sent Folder & Instant Reply Workspace',
     icon: 'fa-envelope',
+    width: 1260,
+    height: 860
+   },
+   'calls': {
+    title: 'Calls (VAPI) — Expanded View',
+    subtitle: 'VAPI Live Test Caller, Call Logs, Transcripts & Recording Player',
+    icon: 'fa-phone-volume',
     width: 1260,
     height: 860
    },

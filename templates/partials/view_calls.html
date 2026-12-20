@@ -1,0 +1,240 @@
+ <!-- ========================================================================= -->
+ <!-- VIEW 7B: CALLS HUB (PROVIDER TABS: VAPI LIVE TEST CALL & CALL LOGS)       -->
+ <!-- ========================================================================= -->
+ <div id="view-calls" class="hidden flex-1 w-full lg:h-full flex flex-col min-h-0 gap-3 overflow-y-auto lg:overflow-hidden">
+  <!-- Top Header + Provider Tabs + KPI Strip -->
+  <div class="glass-panel rounded-2xl p-3.5 sm:p-4 border border-emerald-500/35 shrink-0">
+   <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+    <div class="flex items-start sm:items-center gap-3 min-w-0">
+     <div class="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/45 flex items-center justify-center text-emerald-300 shrink-0">
+      <i class="fas fa-phone-volume text-base"></i>
+     </div>
+     <div class="min-w-0">
+      <div class="flex flex-wrap items-center gap-2">
+       <h2 class="text-base sm:text-lg font-extrabold text-white tracking-tight">Calls</h2>
+       <span class="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-slate-900 text-slate-300 border border-slate-700">Voice AI Hub</span>
+      </div>
+      <p class="text-xs text-slate-400 mt-0.5 truncate">
+       Inspect live call logs, transcripts, and audio recordings, or test your voice agent directly from the browser.
+      </p>
+     </div>
+    </div>
+
+    <!-- Provider Tabs & Top Controls -->
+    <div class="flex flex-wrap items-center gap-2 shrink-0">
+     <div id="calls-provider-tabs" class="inline-flex items-center rounded-xl bg-slate-950/90 border border-slate-700 p-0.5" role="tablist" aria-label="Call Providers">
+      <button type="button" id="calls-provider-tab-vapi" role="tab" aria-selected="true" aria-controls="calls-provider-panel-vapi" onclick="switchCallsProviderTab('vapi')"
+       class="px-3.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-xs font-extrabold inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0">
+       <i class="fas fa-wave-square text-[11px] text-emerald-300"></i>
+       <span>VAPI</span>
+      </button>
+     </div>
+
+     <button type="button" id="vapi-refresh-btn" onclick="refreshVapiCallsHub(true)"
+      class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-emerald-400/50 text-slate-200 hover:text-emerald-200 text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0"
+      title="Fetch latest call logs and assistant details from VAPI">
+      <i id="vapi-refresh-icon" class="fas fa-sync-alt text-[11px]"></i>
+      <span>Refresh Logs</span>
+     </button>
+    </div>
+   </div>
+
+   <!-- KPI Summary Strip -->
+   <div class="mt-3 pt-3 border-t border-slate-800/90 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+    <div class="rounded-xl bg-slate-950/80 border border-slate-800 px-3 py-2">
+     <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Total Calls</div>
+     <div id="vapi-kpi-total" class="text-lg font-extrabold text-white font-mono tabular-nums mt-0.5">--</div>
+    </div>
+    <div class="rounded-xl bg-slate-950/80 border border-slate-800 px-3 py-2">
+     <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Completed</div>
+     <div id="vapi-kpi-completed" class="text-lg font-extrabold text-emerald-300 font-mono tabular-nums mt-0.5">--</div>
+    </div>
+    <div class="rounded-xl bg-slate-950/80 border border-slate-800 px-3 py-2">
+     <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Avg Duration</div>
+     <div id="vapi-kpi-avg-duration" class="text-lg font-extrabold text-gb-cyan font-mono tabular-nums mt-0.5">--</div>
+    </div>
+    <div class="rounded-xl bg-slate-950/80 border border-slate-800 px-3 py-2">
+     <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Total Cost</div>
+     <div id="vapi-kpi-cost" class="text-lg font-extrabold text-amber-300 font-mono tabular-nums mt-0.5">--</div>
+    </div>
+   </div>
+  </div>
+
+  <!-- Setup / Error Notice Banner (Hidden unless needed) -->
+  <div id="vapi-status-banner" class="hidden rounded-xl border border-amber-500/45 bg-amber-950/40 px-4 py-2.5 text-xs text-amber-200 flex items-start gap-2.5 shrink-0">
+   <i class="fas fa-info-circle mt-0.5 text-amber-300 shrink-0"></i>
+   <div id="vapi-status-banner-text" class="leading-relaxed"></div>
+  </div>
+
+  <!-- VAPI Provider Panel -->
+  <section id="calls-provider-panel-vapi" role="tabpanel" aria-labelledby="calls-provider-tab-vapi" class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 overflow-y-auto lg:overflow-hidden">
+   <!-- LEFT COLUMN: LIVE VAPI TEST CALL STUDIO -->
+   <div class="lg:col-span-4 glass-panel rounded-2xl border border-slate-800 bg-[#050b16]/95 flex flex-col min-h-[380px] lg:min-h-0 overflow-hidden">
+    <div class="px-4 py-3 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+     <div class="flex items-center gap-2 min-w-0">
+      <i class="fas fa-headset text-emerald-400 text-sm shrink-0"></i>
+      <h3 class="text-xs sm:text-sm font-extrabold text-white truncate">Live Test Call</h3>
+     </div>
+     <span id="vapi-call-state-badge" class="px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-slate-800 text-slate-300 border border-slate-700 whitespace-nowrap shrink-0">
+      Idle
+     </span>
+    </div>
+
+    <div class="p-4 flex flex-col gap-3.5 flex-1 min-h-0 overflow-hidden">
+     <!-- Configured Assistant Summary -->
+     <div class="rounded-xl bg-slate-950/90 border border-slate-800 p-3 space-y-1.5 shrink-0">
+      <div class="flex items-center justify-between gap-2">
+       <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Active VAPI Assistant</span>
+       <button type="button" id="vapi-copy-assistant-id-btn" onclick="copyVapiAssistantId()" class="text-[11px] font-mono text-slate-400 hover:text-gb-cyan transition-colors cursor-pointer" title="Copy Assistant ID">
+        <i class="fas fa-copy mr-1"></i><span id="vapi-assistant-id-short">--</span>
+       </button>
+      </div>
+      <div id="vapi-assistant-name" class="text-sm font-bold text-white truncate">Checking VAPI configuration...</div>
+      <div id="vapi-assistant-meta" class="text-[11px] text-slate-400 font-mono truncate">Voice &amp; model details load from .env</div>
+     </div>
+
+     <!-- Call Action Controls & Live Audio Meter -->
+     <div class="rounded-xl bg-slate-900/60 border border-slate-800 p-3.5 space-y-3 shrink-0">
+      <div class="flex items-center justify-between gap-3">
+       <div>
+        <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Call Duration</div>
+        <div id="vapi-call-timer" class="text-2xl font-extrabold font-mono tabular-nums text-white tracking-tight">00:00</div>
+       </div>
+       <div class="flex items-end gap-1 h-8 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800" id="vapi-volume-meter" aria-label="Live audio level">
+        <span class="vapi-vol-bar w-1.5 rounded-sm bg-emerald-400/70 transition-all duration-75" style="height: 20%"></span>
+        <span class="vapi-vol-bar w-1.5 rounded-sm bg-emerald-400/80 transition-all duration-75" style="height: 20%"></span>
+        <span class="vapi-vol-bar w-1.5 rounded-sm bg-gb-cyan/85 transition-all duration-75" style="height: 20%"></span>
+        <span class="vapi-vol-bar w-1.5 rounded-sm bg-emerald-400/80 transition-all duration-75" style="height: 20%"></span>
+        <span class="vapi-vol-bar w-1.5 rounded-sm bg-emerald-400/70 transition-all duration-75" style="height: 20%"></span>
+       </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+       <button type="button" id="vapi-call-start-btn" onclick="toggleVapiWebTestCall()"
+        class="flex-1 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed">
+        <i id="vapi-call-start-icon" class="fas fa-phone"></i>
+        <span id="vapi-call-start-label">Call VAPI Agent</span>
+       </button>
+       <button type="button" id="vapi-call-mute-btn" onclick="toggleVapiCallMute()" disabled
+        class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+        aria-label="Toggle microphone mute" title="Mute / Unmute Microphone">
+        <i id="vapi-call-mute-icon" class="fas fa-microphone"></i>
+        <span id="vapi-call-mute-label">Mute</span>
+       </button>
+      </div>
+
+      <p id="vapi-call-helper-text" class="text-[11px] text-slate-400 leading-snug">
+       Uses your browser microphone to place a live WebRTC test call to your VAPI Assistant.
+      </p>
+     </div>
+
+     <!-- Live Real-Time Call Transcript Stream -->
+     <div class="flex-1 min-h-[140px] flex flex-col rounded-xl bg-slate-950/90 border border-slate-800 overflow-hidden">
+      <div class="px-3 py-2 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+       <span class="text-[11px] font-bold text-slate-200">Live Call Transcript</span>
+       <button type="button" onclick="clearVapiLiveTranscript()" class="text-[10px] font-semibold text-slate-400 hover:text-white transition-colors cursor-pointer">
+        Clear
+       </button>
+      </div>
+      <div id="vapi-live-transcript" class="flex-1 min-h-0 overflow-y-auto p-3 space-y-2 text-xs">
+       <div class="h-full flex flex-col items-center justify-center text-center text-slate-500 py-4 px-2">
+        <i class="fas fa-microphone-lines text-lg text-slate-600 mb-2"></i>
+        <p class="text-xs text-slate-400 font-medium">No active test call yet</p>
+        <p class="text-[11px] text-slate-500 mt-0.5">Click <strong class="text-slate-300">Call VAPI Agent</strong> to talk live and stream the transcript here.</p>
+       </div>
+      </div>
+     </div>
+    </div>
+   </div>
+
+   <!-- RIGHT COLUMN: VAPI CALL LOGS TABLE + DETAIL INSPECTOR -->
+   <div class="lg:col-span-8 flex flex-col gap-3 min-h-[540px] lg:min-h-0 overflow-hidden">
+    <!-- Call Logs Table Card -->
+    <div class="glass-panel rounded-2xl border border-slate-800 bg-[#050b16]/95 flex flex-col min-h-[220px] lg:flex-[0.82] lg:min-h-0 overflow-hidden">
+     <!-- Table Filter Toolbar -->
+     <div class="px-3.5 py-2.5 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div class="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter VAPI calls by status">
+       <button type="button" id="vapi-filter-all" onclick="setVapiStatusFilter('all')" aria-pressed="true"
+        class="vapi-filter-btn px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold cursor-pointer whitespace-nowrap">
+        All
+       </button>
+       <button type="button" id="vapi-filter-ended" onclick="setVapiStatusFilter('ended')" aria-pressed="false"
+        class="vapi-filter-btn px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap">
+        Ended
+       </button>
+       <button type="button" id="vapi-filter-in-progress" onclick="setVapiStatusFilter('in-progress')" aria-pressed="false"
+        class="vapi-filter-btn px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap">
+        In Progress
+       </button>
+       <button type="button" id="vapi-filter-failed" onclick="setVapiStatusFilter('failed')" aria-pressed="false"
+        class="vapi-filter-btn px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap">
+        Failed
+       </button>
+      </div>
+
+      <div class="flex items-center gap-2 flex-1 sm:flex-initial justify-end min-w-[200px]">
+       <div class="relative flex-1 sm:w-64">
+        <i class="fas fa-search text-[11px] text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+        <input id="vapi-search-input" type="search" oninput="onVapiSearchInput(this.value)" placeholder="Search ID, caller, summary..."
+         aria-label="Search VAPI call logs"
+         class="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 focus:border-emerald-400 text-xs text-white placeholder-slate-500 focus:outline-none">
+       </div>
+       <select id="vapi-limit-select" onchange="refreshVapiCallsHub(true)" aria-label="Call log row limit"
+        class="px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 font-mono focus:outline-none cursor-pointer">
+        <option value="25">25</option>
+        <option value="50" selected>50</option>
+        <option value="100">100</option>
+       </select>
+      </div>
+     </div>
+
+     <!-- High-Density Call Logs Grid -->
+     <div class="flex-1 min-h-0 overflow-auto">
+      <table class="w-full text-left border-collapse text-xs">
+       <thead class="bg-slate-900/90 text-slate-400 sticky top-0 z-10 border-b border-slate-800">
+        <tr>
+         <th class="px-3.5 py-2 font-bold whitespace-nowrap">Started</th>
+         <th class="px-3 py-2 font-bold whitespace-nowrap">Type</th>
+         <th class="px-3 py-2 font-bold whitespace-nowrap">Status</th>
+         <th class="px-3 py-2 font-bold text-right whitespace-nowrap">Duration</th>
+         <th class="px-3 py-2 font-bold text-right whitespace-nowrap">Cost</th>
+         <th class="px-3.5 py-2 font-bold">Caller / Preview</th>
+        </tr>
+       </thead>
+       <tbody id="vapi-calls-tbody" class="divide-y divide-slate-800/70 text-slate-200">
+        <tr>
+         <td colspan="6" class="px-4 py-8 text-center text-slate-400">
+          <i class="fas fa-circle-notch fa-spin mr-1.5 text-emerald-400"></i>Loading VAPI call logs...
+         </td>
+        </tr>
+       </tbody>
+      </table>
+     </div>
+    </div>
+
+    <!-- Call Detail & Transcript Inspector Card -->
+    <div id="vapi-call-detail-panel" class="glass-panel rounded-2xl border border-slate-800 bg-[#050b16]/95 flex flex-col min-h-[280px] lg:flex-[1.28] lg:min-h-0 overflow-hidden">
+     <div class="px-4 py-2.5 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div class="flex items-center gap-2 min-w-0">
+       <i class="fas fa-file-audio text-gb-cyan text-xs shrink-0"></i>
+       <h3 class="text-xs font-extrabold text-white truncate">Call Detail &amp; Transcript</h3>
+       <span id="vapi-detail-id-chip" class="hidden px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-slate-300"></span>
+      </div>
+      <div class="flex items-center gap-2">
+       <button type="button" id="vapi-copy-transcript-btn" onclick="copySelectedVapiTranscript()" class="hidden px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+        <i class="fas fa-copy text-[10px] text-gb-cyan"></i><span>Copy Transcript</span>
+       </button>
+      </div>
+     </div>
+
+     <div id="vapi-detail-body" class="flex-1 min-h-0 overflow-y-auto p-3.5 text-xs text-slate-300">
+      <div class="h-full flex flex-col items-center justify-center text-center text-slate-500 py-6">
+       <i class="fas fa-phone-alt text-lg text-slate-600 mb-2"></i>
+       <p class="text-xs text-slate-400 font-medium">Select a call from the log above</p>
+       <p class="text-[11px] text-slate-500 mt-0.5">Full transcript, AI summary, cost breakdown, and recording playback will appear here.</p>
+      </div>
+     </div>
+    </div>
+   </div>
+  </section>
+ </div>

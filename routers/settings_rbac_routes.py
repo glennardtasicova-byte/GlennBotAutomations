@@ -1025,6 +1025,18 @@ async def _internal_api_admin_rbac_middleware(request: Request, call_next):
    status_code=403,
    content={"status": "error", "message": "Restricted Access: PostgreSQL Inspector is strictly reserved for the Administrator (glennardtasico@gmail.com)."}
    )
+ # 2C. Calls (VAPI) Hub — Administrator ONLY
+ if path == "/api/vapi" or path.startswith("/api/vapi/"):
+  if not sess:
+   return JSONResponse(
+   status_code=401,
+   content={"status": "error", "message": "Authentication required. Calls (VAPI) is strictly reserved for the Administrator."}
+   )
+  if not sess.get("is_admin"):
+   return JSONResponse(
+   status_code=403,
+   content={"status": "error", "message": "Restricted Access: Calls (VAPI) is strictly reserved for the Administrator (glennardtasico@gmail.com)."}
+   )
  # 3. Automations Canvas Write/Delete — Administrator ONLY (Read-Only mode for all non-admins;
  #    /api/automations/workflows/execute enforces Admin/X-API-Key RBAC inside its route handler so
  #    public Portfolio SYS-03 email.batch triggers can execute Admin's active SYS-03 workflow safely)
