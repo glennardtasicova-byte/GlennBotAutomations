@@ -3240,7 +3240,12 @@ owner_scope: str = ""
       )
       if list_r.status_code == 200:
        remote_files = (list_r.json() or {}).get("files") or []
+       remote_files.sort(
+       key=lambda rf_item: (str((rf_item or {}).get("modifiedTime") or ""), int((rf_item or {}).get("size") or 0)),
+       reverse=True
+       )
        known_gd_ids = {str(w.get("gdrive_file_id") or "") for w in workbooks if w.get("gdrive_file_id")}
+       known_titles = {str(w.get("title") or "").strip().lower() for w in workbooks if str(w.get("title") or "").strip()}
        existing_vault_ids = {str(x.get("file_id") or "") for x in (vault_files + other_scope_vault)}
        for rf in remote_files:
         r_id = str(rf.get("id") or "").strip()
@@ -3253,9 +3258,13 @@ owner_scope: str = ""
         display_title = re.sub(r"^file_[a-f0-9]{10,16}_", "", r_name)
         if not display_title.lower().endswith((".xlsx", ".xls")):
          display_title = f"{display_title}.xlsx"
+        # Never import a second duplicate workbook with the exact same filename in the same folder scope!
+        if display_title.strip().lower() in known_titles:
+         continue
         parsed_sh = _download_and_parse_gdrive_spreadsheet(r_id, display_title, r_mime, prefer_live_sheets_export=True)
         if not parsed_sh:
          continue
+        known_titles.add(display_title.strip().lower())
         new_fid = _generate_python_automation_file_id(existing_vault_ids)
         existing_vault_ids.add(new_fid)
         new_wb_id = f"wb_{new_fid}"
@@ -3332,6 +3341,87 @@ owner_scope: str = ""
        _schedule_debounced_workbook_cloud_sync(wb_check, delay_seconds=0.35)
       except Exception:
        pass
+  # Deduplicate any pre-existing same-title spreadsheets within this owner_scope (e.g., two Conversations.xlsx
+  # entries with different file_ids) by keeping the richest canonical workbook (most populated cells, live Drive link,
+  # newest timestamp) and cleaning stale duplicates from both Spread Sheet Modal and Files Modal!
+  wb_groups_by_title: Dict[str, List[Dict[str, Any]]] = {}
+  for w_item in workbooks:
+   if not isinstance(w_item, dict):
+    continue
+   t_key = str(w_item.get("title") or "").strip().lower()
+   if t_key.endswith((".xlsx", ".xls")):
+    wb_groups_by_title.setdefault(t_key, []).append(w_item)
+  dropped_wb_obj_ids: set = set()
+  dropped_stale_fids: set = set()
+  dropped_stale_gd_ids: set = set()
+  for t_key, grp in wb_groups_by_title.items():
+   if len(grp) <= 1:
+    continue
+   def _wb_rank(w_cand: Dict[str, Any]):
+    cells_cnt = sum(
+    len((sh or {}).get("cells") or {})
+    for sh in (w_cand.get("sheets") or [])
+    if isinstance(sh, dict)
+    )
+    has_gd = 1 if str(w_cand.get("gdrive_file_id") or "").strip() else 0
+    local_ts = float(w_cand.get("last_local_save_ts") or 0.0)
+    mod_t = str(w_cand.get("gdrive_modified_time") or "")
+    sz = int(w_cand.get("size_bytes") or 0)
+    return (cells_cnt, has_gd, local_ts, mod_t, sz)
+   grp_sorted = sorted(grp, key=_wb_rank, reverse=True)
+   winner_wb = grp_sorted[0]
+   win_gd = str(winner_wb.get("gdrive_file_id") or "").strip()
+   win_fid = str(winner_wb.get("file_id") or "").strip()
+   for loser_wb in grp_sorted[1:]:
+    dropped_wb_obj_ids.add(id(loser_wb))
+    l_fid = str(loser_wb.get("file_id") or "").strip()
+    l_gd = str(loser_wb.get("gdrive_file_id") or "").strip()
+    if l_fid and l_fid != win_fid:
+     dropped_stale_fids.add(l_fid)
+    if l_gd and l_gd != win_gd:
+     dropped_stale_gd_ids.add(l_gd)
+   # Align matching Files Modal entry for this title with the winning workbook's file_id & gdrive_file_id
+   if win_gd:
+    for vf_align in vault_files:
+     if str(vf_align.get("filename") or "").strip().lower() == t_key and str(vf_align.get("gdrive_file_id") or "").strip() == win_gd:
+      if win_fid and str(vf_align.get("file_id") or "") != win_fid:
+       vf_align["file_id"] = win_fid
+       vf_align["download_url"] = f"/api/files/{win_fid}/stream"
+       vf_align["preview_url"] = f"/api/files/{win_fid}/stream"
+       vault_changed = True
+      if winner_wb.get("workbook_id") and str(vf_align.get("workbook_id") or "") != str(winner_wb.get("workbook_id")):
+       vf_align["workbook_id"] = str(winner_wb.get("workbook_id"))
+       vault_changed = True
+  if dropped_wb_obj_ids:
+   workbooks = [w for w in workbooks if id(w) not in dropped_wb_obj_ids]
+   any_changed = True
+   if dropped_stale_fids or dropped_stale_gd_ids:
+    prev_vf_len = len(vault_files)
+    vault_files = [
+    vf for vf in vault_files
+    if str(vf.get("file_id") or "").strip() not in dropped_stale_fids
+    and str(vf.get("gdrive_file_id") or "").strip() not in dropped_stale_gd_ids
+    ]
+    if len(vault_files) != prev_vf_len:
+     vault_changed = True
+   if dropped_stale_gd_ids and is_gdrive_authorized():
+    def _soft_trash_dup_wbs(dup_ids: List[str]):
+     try:
+      tok = gdrive_get_access_token(force_refresh=False)
+      for did in dup_ids:
+       try:
+        HTTP_SESSION.patch(
+        f"https://www.googleapis.com/drive/v3/files/{urllib.parse.quote(did, safe='')}",
+        headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+        json={"trashed": True},
+        timeout=15
+        )
+        print(f"[🧹 AUTO-DEDUPED STALE WORKBOOK IN DRIVE TRASH] gdrive_file_id={did}")
+       except Exception as tr_e:
+        print(f"[⚠️ WORKBOOK DEDUP TRASH WARNING] ({did}): {tr_e}")
+     except Exception:
+      pass
+    threading.Thread(target=_soft_trash_dup_wbs, args=(sorted(dropped_stale_gd_ids),), daemon=True).start()
   if vault_changed:
    with FILES_VAULT_LOCK:
     FILES_VAULT_STORE["files"] = vault_files + other_scope_vault
