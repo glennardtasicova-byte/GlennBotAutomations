@@ -477,6 +477,35 @@ class TestVoiceAgentServiceAndRoutes(unittest.TestCase):
         finally:
             internal_routes.INTERNAL_API_STATE["n8n_workflows"] = orig_n8n_wfs
 
+    def test_08_auto_injector_preserves_and_auto_heals_voice_stt_and_tts_urls(self):
+        wf_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "Portfolio_SYS02_Auto_Reply_Voice_Call_Workflow.json",
+        )
+        with open(wf_path, "r", encoding="utf-8") as f:
+            fresh_wf = json.load(f)
+
+        base_v1 = "https://glennbot.2.29.196.54.sslip.io/api/v1"
+
+        # 1. Fresh workflow injection must keep /voice/transcribe, /voice/synthesize, and /ai/ask distinct
+        injected = internal_routes._auto_inject_credentials_into_workflow_json(fresh_wf, base_v1)
+        by_name = {n["name"]: (n.get("parameters") or {}).get("url") for n in injected.get("nodes", [])}
+        self.assertEqual(by_name["Transcribe Voice Audio (Gemini STT)"], f"{base_v1}/voice/transcribe")
+        self.assertEqual(by_name["Synthesize Neural Voice Audio (Gemini TTS)"], f"{base_v1}/voice/synthesize")
+        self.assertEqual(by_name["Generate Spoken AI Reply (Gemini)"], f"{base_v1}/ai/ask")
+
+        # 2. Simulate an already-corrupted DB copy where STT & TTS URLs were overwritten to /api/v1/ai/ask
+        corrupted = json.loads(json.dumps(fresh_wf))
+        for n in corrupted.get("nodes", []):
+            if n["name"] in ("Transcribe Voice Audio (Gemini STT)", "Synthesize Neural Voice Audio (Gemini TTS)"):
+                n["parameters"]["url"] = f"{base_v1}/ai/ask"
+
+        healed = internal_routes._auto_inject_credentials_into_workflow_json(corrupted, base_v1)
+        healed_by_name = {n["name"]: (n.get("parameters") or {}).get("url") for n in healed.get("nodes", [])}
+        self.assertEqual(healed_by_name["Transcribe Voice Audio (Gemini STT)"], f"{base_v1}/voice/transcribe")
+        self.assertEqual(healed_by_name["Synthesize Neural Voice Audio (Gemini TTS)"], f"{base_v1}/voice/synthesize")
+        self.assertEqual(healed_by_name["Generate Spoken AI Reply (Gemini)"], f"{base_v1}/ai/ask")
+
 
 if __name__ == "__main__":
     unittest.main()

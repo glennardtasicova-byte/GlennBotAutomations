@@ -498,8 +498,25 @@ base_api_url: str = ""
   k in raw_url.lower() or k in n_name or k in j_body
   for k in ("spreadsheet", "workbook_id", "append-row", "append_row", "sheet_name", ".xlsx")
   )
+  is_voice_transcribe_node = (
+  "/voice/transcribe" in raw_url.lower()
+  or "transcribe" in n_name
+  or "gemini stt" in n_name
+  or ("audio_base64" in j_body and "audio_mime_type" in j_body)
+  )
+  is_voice_synthesize_node = (
+  not is_voice_transcribe_node
+  and (
+  "/voice/synthesize" in raw_url.lower()
+  or "synthesize" in n_name
+  or "gemini tts" in n_name
+  or ("enable_tts" in j_body and "voice_name" in j_body)
+  )
+  )
   is_ai_ask_node = (
   not is_spreadsheet_node
+  and not is_voice_transcribe_node
+  and not is_voice_synthesize_node
   and (
   "/api/ai/ask" in raw_url.lower()
   or "/api/v1/ai/ask" in raw_url.lower()
@@ -513,7 +530,11 @@ base_api_url: str = ""
   )
   )
   # 1. Auto-detect or normalize the GlennBot API URL on this HTTP Request node
-  if is_ai_ask_node:
+  if is_voice_transcribe_node:
+   params["url"] = f"{clean_base}/voice/transcribe"
+  elif is_voice_synthesize_node:
+   params["url"] = f"{clean_base}/voice/synthesize"
+  elif is_ai_ask_node:
    params["url"] = f"{clean_base}/ai/ask"
   elif _is_glennbot_api_url(raw_url):
    params["url"] = _normalize_glennbot_node_url(raw_url, clean_base)

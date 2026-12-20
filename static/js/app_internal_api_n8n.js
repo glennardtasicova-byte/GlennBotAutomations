@@ -220,19 +220,41 @@
       else if (params.body !== undefined) params.body = rawBodyStr;
      }
      const jBody = rawBodyStr.toLowerCase();
+     const rawUrlLow = rawUrl.toLowerCase();
+     const isVoiceTranscribeNode = (
+      rawUrlLow.includes('/voice/transcribe') ||
+      nName.includes('transcribe') ||
+      nName.includes('gemini stt') ||
+      (jBody.includes('audio_base64') && jBody.includes('audio_mime_type'))
+     );
+     const isVoiceSynthesizeNode = (
+      !isVoiceTranscribeNode && (
+       rawUrlLow.includes('/voice/synthesize') ||
+       nName.includes('synthesize') ||
+       nName.includes('gemini tts') ||
+       (jBody.includes('enable_tts') && jBody.includes('voice_name'))
+      )
+     );
      const isAiAskNode = (
-      rawUrl.toLowerCase().includes('/api/ai/ask') ||
-      rawUrl.toLowerCase().includes('/api/v1/ai/ask') ||
-      (
-       ['gemini', 'ask ai', 'ai answer', 'ai reply', 'generate ai'].some(k => nName.includes(k)) &&
-       !jBody.includes('comment_id') &&
-       !jBody.includes('from_email') &&
-       !jBody.includes('conversation_id')
-      ) ||
-      (jBody.includes('"topic"') && !jBody.includes('comment_id'))
+      !isVoiceTranscribeNode &&
+      !isVoiceSynthesizeNode && (
+       rawUrlLow.includes('/api/ai/ask') ||
+       rawUrlLow.includes('/api/v1/ai/ask') ||
+       (
+        ['gemini', 'ask ai', 'ai answer', 'ai reply', 'generate ai'].some(k => nName.includes(k)) &&
+        !jBody.includes('comment_id') &&
+        !jBody.includes('from_email') &&
+        !jBody.includes('conversation_id')
+       ) ||
+       (jBody.includes('"topic"') && !jBody.includes('comment_id'))
+      )
      );
      // 1. Auto-inject or normalize the GlennBot API URL even if blank or placeholder (preserving leading `=`)
-     if (isAiAskNode) {
+     if (isVoiceTranscribeNode) {
+      params.url = `${baseUrl}/voice/transcribe`;
+     } else if (isVoiceSynthesizeNode) {
+      params.url = `${baseUrl}/voice/synthesize`;
+     } else if (isAiAskNode) {
       params.url = `${baseUrl}/ai/ask`;
      } else if (rawUrl.includes('/api/v1/')) {
       const suffix = rawUrl.split('/api/v1/')[1].replace(/^\/+/, '');

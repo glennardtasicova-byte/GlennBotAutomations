@@ -282,6 +282,10 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
       "onrender.com" in raw_wf_low
       or ("script.xlsx" in raw_wf_low and "/spreadsheets/read" in raw_wf_low)
       or ("conversations.xlsx" in raw_wf_low and "sync_gdrive=true" in raw_wf_low)
+      or (
+       ("transcribe voice audio" in raw_wf_low or "synthesize neural voice audio" in raw_wf_low or "voice-call-ai-agent" in raw_wf_low)
+       and ("/voice/transcribe" not in raw_wf_low or "/voice/synthesize" not in raw_wf_low)
+      )
      )
      if needs_heal:
       patched_wf = _auto_inject_credentials_into_workflow_json(wf_j, f"{default_public_base}/api/v1")
