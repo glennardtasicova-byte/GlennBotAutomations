@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from core.config import HTTP_SESSION
 from routers.settings_rbac_routes import _get_authenticated_dashboard_session
@@ -563,3 +564,396 @@ async def api_get_vapi_call_detail(call_id: str, request: Request):
         "status": "success",
         "call": _normalize_vapi_call_detail(raw_call),
     }
+
+
+# ============================================================================
+# VAPI ASSISTANT SYSTEM PROMPT EDITOR & SCRIPT.XLSX SYNC
+# ============================================================================
+
+_SCRIPT_BLOCK_START = "--- SCRIPT.XLSX KNOWLEDGE BASE START ---"
+_SCRIPT_BLOCK_END = "--- SCRIPT.XLSX KNOWLEDGE BASE END ---"
+_MAX_SYSTEM_PROMPT_CHARS = 60000
+_MAX_FIRST_MESSAGE_CHARS = 1000
+
+
+class VapiAssistantUpdatePayload(BaseModel):
+    system_prompt: Optional[str] = None
+    first_message: Optional[str] = None
+    name: Optional[str] = None
+
+
+def _extract_assistant_system_prompt(raw_assistant: Dict[str, Any]) -> str:
+    if not isinstance(raw_assistant, dict):
+        return ""
+    model_obj = raw_assistant.get("model") if isinstance(raw_assistant.get("model"), dict) else {}
+    messages = model_obj.get("messages")
+    if isinstance(messages, list):
+        sys_parts = [
+            str(m.get("content") or "")
+            for m in messages
+            if isinstance(m, dict) and str(m.get("role") or "").strip().lower() == "system"
+        ]
+        if sys_parts:
+            return "\n\n".join(p for p in sys_parts if p is not None).strip()
+    if isinstance(model_obj.get("systemPrompt"), str):
+        return model_obj.get("systemPrompt", "").strip()
+    return ""
+
+
+def _build_updated_model_payload(existing_model: Dict[str, Any], new_system_prompt: str) -> Dict[str, Any]:
+    """
+    Preserves existing VAPI model settings (provider, model, temperature, tools, etc.)
+    while replacing/inserting the system prompt message cleanly.
+    """
+    updated = dict(existing_model) if isinstance(existing_model, dict) else {}
+    raw_messages = updated.get("messages")
+    preserved_non_system: List[Dict[str, Any]] = []
+    if isinstance(raw_messages, list):
+        for m in raw_messages:
+            if not isinstance(m, dict):
+                continue
+            if str(m.get("role") or "").strip().lower() == "system":
+                continue
+            preserved_non_system.append(dict(m))
+
+    updated["messages"] = [{"role": "system", "content": new_system_prompt}] + preserved_non_system
+    updated.pop("systemPrompt", None)
+    return updated
+
+
+def _load_live_script_xlsx_rows() -> List[Dict[str, str]]:
+    """
+    Loads Admin's live Script.xlsx rows (Spread Sheet store -> pgvector RAG table -> canonical fallback)
+    without mutating Google Drive or any workbook.
+    """
+    rows_out: List[Dict[str, str]] = []
+
+    # 1. Try live Admin Script.xlsx in SPREADSHEETS_STORE first (reflects latest browser edits immediately)
+    try:
+        from routers.spreadsheet_routes import _load_spreadsheets_store
+        from services.rag_vector_service import extract_script_rows_from_workbook
+
+        store = _load_spreadsheets_store() or {}
+        for wb in (store.get("workbooks") or []):
+            if not isinstance(wb, dict):
+                continue
+            scope = str(wb.get("owner_scope") or "").strip()
+            if scope:
+                continue
+            title = str(wb.get("name") or wb.get("title") or "").strip().lower()
+            if title == "script.xlsx" or title.startswith("script."):
+                entries = extract_script_rows_from_workbook(wb)
+                for ent in entries:
+                    kw = str(ent.get("keywordsRaw") or "").strip()
+                    ans = str(ent.get("answerGuide") or "").strip()
+                    if kw or ans:
+                        rows_out.append({"keywords": kw, "answer": ans})
+                if rows_out:
+                    return rows_out
+    except Exception:
+        pass
+
+    # 2. Fallback to PostgreSQL pgvector RAG chunks / KV store
+    try:
+        from services.rag_vector_service import list_rag_chunks_as_script_rows
+
+        rag_data = list_rag_chunks_as_script_rows("Script.xlsx") or {}
+        for item in (rag_data.get("rows") or []):
+            vals = item.get("values") if isinstance(item, dict) else {}
+            if not isinstance(vals, dict):
+                continue
+            kw = str(vals.get("A") or "").strip()
+            ans = str(vals.get("B") or "").strip()
+            if kw or ans:
+                rows_out.append({"keywords": kw, "answer": ans})
+        if rows_out:
+            return rows_out
+    except Exception:
+        pass
+
+    # 3. Final fallback to canonical Script.xlsx cells
+    try:
+        from routers.spreadsheet_routes import _build_fresh_script_xlsx_cells
+
+        cells = _build_fresh_script_xlsx_cells() or {}
+        row_nums = sorted({
+            int(k[1:]) for k in cells.keys()
+            if len(k) >= 2 and k[0] in ("A", "B") and k[1:].isdigit() and int(k[1:]) >= 2
+        })
+        for rn in row_nums:
+            kw = str(cells.get(f"A{rn}") or "").strip()
+            ans = str(cells.get(f"B{rn}") or "").strip()
+            if kw or ans:
+                rows_out.append({"keywords": kw, "answer": ans})
+    except Exception:
+        pass
+
+    return rows_out
+
+
+def _format_script_xlsx_knowledge_block(rows: List[Dict[str, str]]) -> str:
+    lines: List[str] = [_SCRIPT_BLOCK_START]
+    for idx, row in enumerate(rows, start=1):
+        kw = str(row.get("keywords") or "").strip()
+        ans = str(row.get("answer") or "").strip()
+        if not (kw or ans):
+            continue
+        topic_head = f"[Topic {idx}: {kw}]" if kw else f"[Topic {idx}]"
+        lines.append(f"{topic_head}\n{ans}")
+    lines.append(_SCRIPT_BLOCK_END)
+    return "\n\n".join(lines)
+
+
+def _build_default_voice_script_template(knowledge_block: str) -> str:
+    persona = (
+        "You are Glennard R. Tasico's AI Voice Assistant for GlennBot Automations.\n"
+        "Voice Call Rules:\n"
+        "- Speak naturally, warmly, and concisely (1 to 3 short spoken sentences per turn).\n"
+        "- Match the caller's language automatically (English, Tagalog, or Taglish).\n"
+        "- Never read raw URLs, markdown symbols, bullet points, or code punctuation aloud.\n"
+        "- Stay strictly grounded in the Script.xlsx Knowledge Base below. If a caller asks something not covered below, politely say you will pass their note to Glennard and ask for their name and best contact detail."
+    )
+    return f"{persona}\n\n{knowledge_block}".strip()
+
+
+def _merge_script_block_into_prompt(existing_prompt: str, knowledge_block: str, mode: str = "merge") -> str:
+    if str(mode or "merge").strip().lower() == "template":
+        return _build_default_voice_script_template(knowledge_block)
+
+    base = str(existing_prompt or "").strip()
+    if not base:
+        return _build_default_voice_script_template(knowledge_block)
+
+    start_idx = base.find(_SCRIPT_BLOCK_START)
+    end_idx = base.find(_SCRIPT_BLOCK_END)
+    if start_idx != -1 and end_idx != -1 and end_idx >= start_idx:
+        before = base[:start_idx].rstrip()
+        after = base[end_idx + len(_SCRIPT_BLOCK_END):].lstrip()
+        parts = [p for p in (before, knowledge_block, after) if p]
+        return "\n\n".join(parts)
+
+    return f"{base}\n\n{knowledge_block}".strip()
+
+
+@router.get("/api/vapi/script-prompt")
+async def api_get_vapi_script_prompt(request: Request):
+    guard = _require_vapi_admin(request)
+    if guard is not None:
+        return guard
+
+    rows = _load_live_script_xlsx_rows()
+    knowledge_block = _format_script_xlsx_knowledge_block(rows)
+    template_prompt = _build_default_voice_script_template(knowledge_block)
+    return {
+        "status": "success",
+        "source": "Script.xlsx",
+        "rows_count": len(rows),
+        "knowledge_block": knowledge_block,
+        "template_prompt": template_prompt,
+        "marker_start": _SCRIPT_BLOCK_START,
+        "marker_end": _SCRIPT_BLOCK_END,
+    }
+
+
+@router.get("/api/vapi/assistant")
+async def api_get_vapi_assistant_prompt(request: Request):
+    guard = _require_vapi_admin(request)
+    if guard is not None:
+        return guard
+
+    cfg = _get_vapi_env_config()
+    if not cfg["private_key"] or not cfg["assistant_id"]:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "unconfigured",
+                "message": "Set VAPI_PRIVATE_KEY and VAPI_ASSISTANT_ID in .env to load and edit your VAPI Assistant prompt.",
+                "assistant": None,
+            },
+        )
+    if not _is_valid_vapi_call_id(cfg["assistant_id"]):
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": "Invalid VAPI_ASSISTANT_ID format in .env."},
+        )
+
+    try:
+        resp = HTTP_SESSION.get(
+            f"{cfg['base_url']}/assistant/{cfg['assistant_id']}",
+            headers={
+                "Authorization": f"Bearer {cfg['private_key']}",
+                "Accept": "application/json",
+            },
+            timeout=15,
+        )
+    except Exception as exc:
+        return JSONResponse(
+            status_code=502,
+            content={"status": "error", "message": f"Unable to reach VAPI API: {type(exc).__name__}"},
+        )
+
+    if not resp.ok:
+        return JSONResponse(
+            status_code=502 if resp.status_code >= 500 else resp.status_code,
+            content={"status": "error", "message": f"Could not load VAPI Assistant (HTTP {resp.status_code})."},
+        )
+
+    try:
+        raw = resp.json()
+    except Exception:
+        return JSONResponse(
+            status_code=502,
+            content={"status": "error", "message": "Invalid JSON returned from VAPI API."},
+        )
+    if not isinstance(raw, dict):
+        return JSONResponse(
+            status_code=502,
+            content={"status": "error", "message": "Unexpected VAPI assistant response."},
+        )
+
+    model_obj = raw.get("model") if isinstance(raw.get("model"), dict) else {}
+    voice_obj = raw.get("voice") if isinstance(raw.get("voice"), dict) else {}
+    script_rows = _load_live_script_xlsx_rows()
+
+    return {
+        "status": "success",
+        "assistant": {
+            "id": str(raw.get("id") or cfg["assistant_id"]).strip(),
+            "name": str(raw.get("name") or "VAPI Voice Assistant").strip(),
+            "first_message": str(raw.get("firstMessage") or "").strip(),
+            "system_prompt": _extract_assistant_system_prompt(raw),
+            "model_provider": str(model_obj.get("provider") or "").strip(),
+            "model_name": str(model_obj.get("model") or "").strip(),
+            "voice_provider": str(voice_obj.get("provider") or "").strip(),
+            "voice_id": str(voice_obj.get("voiceId") or "").strip(),
+        },
+        "script_rows_count": len(script_rows),
+        "marker_start": _SCRIPT_BLOCK_START,
+        "marker_end": _SCRIPT_BLOCK_END,
+    }
+
+
+@router.patch("/api/vapi/assistant")
+async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, request: Request):
+    guard = _require_vapi_admin(request)
+    if guard is not None:
+        return guard
+
+    cfg = _get_vapi_env_config()
+    if not cfg["private_key"] or not cfg["assistant_id"]:
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": "VAPI_PRIVATE_KEY and VAPI_ASSISTANT_ID must be configured in .env."},
+        )
+    if not _is_valid_vapi_call_id(cfg["assistant_id"]):
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": "Invalid VAPI_ASSISTANT_ID format in .env."},
+        )
+
+    if payload.system_prompt is None and payload.first_message is None and payload.name is None:
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": "Provide system_prompt, first_message, or name to update."},
+        )
+
+    if payload.system_prompt is not None and len(payload.system_prompt) > _MAX_SYSTEM_PROMPT_CHARS:
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": f"System prompt exceeds maximum length ({_MAX_SYSTEM_PROMPT_CHARS} chars)."},
+        )
+    if payload.first_message is not None and len(payload.first_message) > _MAX_FIRST_MESSAGE_CHARS:
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": f"First message exceeds maximum length ({_MAX_FIRST_MESSAGE_CHARS} chars)."},
+        )
+
+    headers = {
+        "Authorization": f"Bearer {cfg['private_key']}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+
+    patch_body: Dict[str, Any] = {}
+    if payload.first_message is not None:
+        patch_body["firstMessage"] = payload.first_message.strip()
+    if payload.name is not None and payload.name.strip():
+        patch_body["name"] = payload.name.strip()[:120]
+
+    # Fetch existing assistant model before PATCHing system prompt so provider/model/tools are strictly preserved
+    if payload.system_prompt is not None:
+        try:
+            cur_resp = HTTP_SESSION.get(
+                f"{cfg['base_url']}/assistant/{cfg['assistant_id']}",
+                headers={"Authorization": f"Bearer {cfg['private_key']}", "Accept": "application/json"},
+                timeout=15,
+            )
+        except Exception as exc:
+            return JSONResponse(
+                status_code=502,
+                content={"status": "error", "message": f"Unable to fetch current VAPI assistant: {type(exc).__name__}"},
+            )
+        if not cur_resp.ok:
+            return JSONResponse(
+                status_code=502 if cur_resp.status_code >= 500 else cur_resp.status_code,
+                content={"status": "error", "message": f"Could not load current VAPI assistant before update (HTTP {cur_resp.status_code})."},
+            )
+        try:
+            cur_raw = cur_resp.json()
+        except Exception:
+            cur_raw = {}
+        existing_model = cur_raw.get("model") if isinstance(cur_raw, dict) and isinstance(cur_raw.get("model"), dict) else {}
+        patch_body["model"] = _build_updated_model_payload(existing_model, payload.system_prompt.strip())
+
+    try:
+        patch_resp = HTTP_SESSION.patch(
+            f"{cfg['base_url']}/assistant/{cfg['assistant_id']}",
+            headers=headers,
+            json=patch_body,
+            timeout=15,
+        )
+    except Exception as exc:
+        return JSONResponse(
+            status_code=502,
+            content={"status": "error", "message": f"Unable to update VAPI assistant: {type(exc).__name__}"},
+        )
+
+    if not patch_resp.ok:
+        err_detail = ""
+        try:
+            ej = patch_resp.json()
+            if isinstance(ej, dict):
+                raw_msg = ej.get("message") or ej.get("error") or ""
+                err_detail = ", ".join(str(x) for x in raw_msg) if isinstance(raw_msg, list) else str(raw_msg)
+        except Exception:
+            err_detail = ""
+        return JSONResponse(
+            status_code=502 if patch_resp.status_code >= 500 else patch_resp.status_code,
+            content={"status": "error", "message": err_detail or f"VAPI rejected assistant update (HTTP {patch_resp.status_code})."},
+        )
+
+    try:
+        updated_raw = patch_resp.json()
+    except Exception:
+        updated_raw = {}
+
+    # Refresh assistant summary cache immediately
+    _VAPI_ASSISTANT_CACHE.update({"assistant_id": "", "fetched_at": 0.0, "data": None})
+
+    model_obj = updated_raw.get("model") if isinstance(updated_raw, dict) and isinstance(updated_raw.get("model"), dict) else {}
+    voice_obj = updated_raw.get("voice") if isinstance(updated_raw, dict) and isinstance(updated_raw.get("voice"), dict) else {}
+    return {
+        "status": "success",
+        "message": "VAPI Assistant prompt saved live.",
+        "assistant": {
+            "id": str((updated_raw or {}).get("id") or cfg["assistant_id"]).strip(),
+            "name": str((updated_raw or {}).get("name") or "VAPI Voice Assistant").strip(),
+            "first_message": str((updated_raw or {}).get("firstMessage") or (payload.first_message or "")).strip(),
+            "system_prompt": _extract_assistant_system_prompt(updated_raw) if isinstance(updated_raw, dict) else (payload.system_prompt or "").strip(),
+            "model_provider": str(model_obj.get("provider") or "").strip(),
+            "model_name": str(model_obj.get("model") or "").strip(),
+            "voice_provider": str(voice_obj.get("provider") or "").strip(),
+            "voice_id": str(voice_obj.get("voiceId") or "").strip(),
+        },
+    }
+

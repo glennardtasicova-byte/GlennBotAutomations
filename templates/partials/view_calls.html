@@ -147,91 +147,204 @@
     </div>
    </div>
 
-   <!-- RIGHT COLUMN: VAPI CALL LOGS TABLE + DETAIL INSPECTOR -->
+   <!-- RIGHT COLUMN: VAPI CALL LOGS & ASSISTANT PROMPT WORKSPACE -->
    <div class="lg:col-span-8 flex flex-col gap-3 min-h-[540px] lg:min-h-0 overflow-hidden">
-    <!-- Call Logs Table Card -->
-    <div class="glass-panel rounded-2xl border border-slate-800 bg-[#050b16]/95 flex flex-col min-h-[220px] lg:flex-[0.82] lg:min-h-0 overflow-hidden">
-     <!-- Table Filter Toolbar -->
-     <div class="px-3.5 py-2.5 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
-      <div class="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter VAPI calls by status">
-       <button type="button" id="vapi-filter-all" onclick="setVapiStatusFilter('all')" aria-pressed="true"
-        class="vapi-filter-btn px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold cursor-pointer whitespace-nowrap">
-        All
-       </button>
-       <button type="button" id="vapi-filter-ended" onclick="setVapiStatusFilter('ended')" aria-pressed="false"
-        class="vapi-filter-btn px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap">
-        Ended
-       </button>
-       <button type="button" id="vapi-filter-in-progress" onclick="setVapiStatusFilter('in-progress')" aria-pressed="false"
-        class="vapi-filter-btn px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap">
-        In Progress
-       </button>
-       <button type="button" id="vapi-filter-failed" onclick="setVapiStatusFilter('failed')" aria-pressed="false"
-        class="vapi-filter-btn px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap">
-        Failed
-       </button>
+    <!-- Right Column Workspace Sub-tab Bar -->
+    <div class="glass-panel rounded-xl px-3 py-2 border border-slate-800 bg-slate-950/90 flex flex-wrap items-center justify-between gap-2 shrink-0">
+     <div id="vapi-workspace-subtabs" class="inline-flex items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5 gap-0.5" role="tablist" aria-label="VAPI Workspace Views">
+      <button type="button" id="vapi-subtab-logs" role="tab" aria-selected="true" aria-controls="vapi-subpanel-logs" onclick="switchVapiWorkspaceSubtab('logs')"
+       class="px-3 py-1.5 rounded-md bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap">
+       <i class="fas fa-list-ul text-[11px]"></i>
+       <span>Call Logs</span>
+      </button>
+      <button type="button" id="vapi-subtab-prompt" role="tab" aria-selected="false" aria-controls="vapi-subpanel-prompt" onclick="switchVapiWorkspaceSubtab('prompt')"
+       class="px-3 py-1.5 rounded-md border border-transparent text-slate-400 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap">
+       <i class="fas fa-sliders text-[11px]"></i>
+       <span>Assistant Prompt</span>
+       <span id="vapi-subtab-dirty-dot" class="hidden w-1.5 h-1.5 rounded-full bg-amber-400" title="Unsaved prompt changes"></span>
+      </button>
+     </div>
+     <span class="text-[11px] text-slate-400 hidden sm:inline truncate">
+      Edit VAPI prompt or sync <span class="font-mono text-emerald-300">Script.xlsx</span>, then test-call on the left
+     </span>
+    </div>
+
+    <!-- SUB-PANEL 1: CALL LOGS TABLE + DETAIL INSPECTOR -->
+    <div id="vapi-subpanel-logs" role="tabpanel" aria-labelledby="vapi-subtab-logs" class="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
+     <!-- Call Logs Table Card -->
+     <div class="glass-panel rounded-2xl border border-slate-800 bg-[#050b16]/95 flex flex-col min-h-[210px] lg:flex-[0.82] lg:min-h-0 overflow-hidden">
+      <!-- Table Filter Toolbar -->
+      <div class="px-3.5 py-2.5 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+       <div class="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter VAPI calls by status">
+        <button type="button" id="vapi-filter-all" onclick="setVapiStatusFilter('all')" aria-pressed="true"
+         class="vapi-filter-btn px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold cursor-pointer whitespace-nowrap">
+         All
+        </button>
+        <button type="button" id="vapi-filter-ended" onclick="setVapiStatusFilter('ended')" aria-pressed="false"
+         class="vapi-filter-btn px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap">
+         Ended
+        </button>
+        <button type="button" id="vapi-filter-in-progress" onclick="setVapiStatusFilter('in-progress')" aria-pressed="false"
+         class="vapi-filter-btn px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap">
+         In Progress
+        </button>
+        <button type="button" id="vapi-filter-failed" onclick="setVapiStatusFilter('failed')" aria-pressed="false"
+         class="vapi-filter-btn px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap">
+         Failed
+        </button>
+       </div>
+
+       <div class="flex items-center gap-2 flex-1 sm:flex-initial justify-end min-w-[200px]">
+        <div class="relative flex-1 sm:w-64">
+         <i class="fas fa-search text-[11px] text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+         <input id="vapi-search-input" type="search" oninput="onVapiSearchInput(this.value)" placeholder="Search ID, caller, summary..."
+          aria-label="Search VAPI call logs"
+          class="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 focus:border-emerald-400 text-xs text-white placeholder-slate-500 focus:outline-none">
+        </div>
+        <select id="vapi-limit-select" onchange="refreshVapiCallsHub(true)" aria-label="Call log row limit"
+         class="px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 font-mono focus:outline-none cursor-pointer">
+         <option value="25">25</option>
+         <option value="50" selected>50</option>
+         <option value="100">100</option>
+        </select>
+       </div>
       </div>
 
-      <div class="flex items-center gap-2 flex-1 sm:flex-initial justify-end min-w-[200px]">
-       <div class="relative flex-1 sm:w-64">
-        <i class="fas fa-search text-[11px] text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-        <input id="vapi-search-input" type="search" oninput="onVapiSearchInput(this.value)" placeholder="Search ID, caller, summary..."
-         aria-label="Search VAPI call logs"
-         class="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 focus:border-emerald-400 text-xs text-white placeholder-slate-500 focus:outline-none">
-       </div>
-       <select id="vapi-limit-select" onchange="refreshVapiCallsHub(true)" aria-label="Call log row limit"
-        class="px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 font-mono focus:outline-none cursor-pointer">
-        <option value="25">25</option>
-        <option value="50" selected>50</option>
-        <option value="100">100</option>
-       </select>
+      <!-- High-Density Call Logs Grid -->
+      <div class="flex-1 min-h-0 overflow-auto">
+       <table class="w-full text-left border-collapse text-xs">
+        <thead class="bg-slate-900/90 text-slate-400 sticky top-0 z-10 border-b border-slate-800">
+         <tr>
+          <th class="px-3.5 py-2 font-bold whitespace-nowrap">Started</th>
+          <th class="px-3 py-2 font-bold whitespace-nowrap">Type</th>
+          <th class="px-3 py-2 font-bold whitespace-nowrap">Status</th>
+          <th class="px-3 py-2 font-bold text-right whitespace-nowrap">Duration</th>
+          <th class="px-3 py-2 font-bold text-right whitespace-nowrap">Cost</th>
+          <th class="px-3.5 py-2 font-bold">Caller / Preview</th>
+         </tr>
+        </thead>
+        <tbody id="vapi-calls-tbody" class="divide-y divide-slate-800/70 text-slate-200">
+         <tr>
+          <td colspan="6" class="px-4 py-8 text-center text-slate-400">
+           <i class="fas fa-circle-notch fa-spin mr-1.5 text-emerald-400"></i>Loading VAPI call logs...
+          </td>
+         </tr>
+        </tbody>
+       </table>
       </div>
      </div>
 
-     <!-- High-Density Call Logs Grid -->
-     <div class="flex-1 min-h-0 overflow-auto">
-      <table class="w-full text-left border-collapse text-xs">
-       <thead class="bg-slate-900/90 text-slate-400 sticky top-0 z-10 border-b border-slate-800">
-        <tr>
-         <th class="px-3.5 py-2 font-bold whitespace-nowrap">Started</th>
-         <th class="px-3 py-2 font-bold whitespace-nowrap">Type</th>
-         <th class="px-3 py-2 font-bold whitespace-nowrap">Status</th>
-         <th class="px-3 py-2 font-bold text-right whitespace-nowrap">Duration</th>
-         <th class="px-3 py-2 font-bold text-right whitespace-nowrap">Cost</th>
-         <th class="px-3.5 py-2 font-bold">Caller / Preview</th>
-        </tr>
-       </thead>
-       <tbody id="vapi-calls-tbody" class="divide-y divide-slate-800/70 text-slate-200">
-        <tr>
-         <td colspan="6" class="px-4 py-8 text-center text-slate-400">
-          <i class="fas fa-circle-notch fa-spin mr-1.5 text-emerald-400"></i>Loading VAPI call logs...
-         </td>
-        </tr>
-       </tbody>
-      </table>
+     <!-- Call Detail & Transcript Inspector Card -->
+     <div id="vapi-call-detail-panel" class="glass-panel rounded-2xl border border-slate-800 bg-[#050b16]/95 flex flex-col min-h-[260px] lg:flex-[1.28] lg:min-h-0 overflow-hidden">
+      <div class="px-4 py-2.5 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+       <div class="flex items-center gap-2 min-w-0">
+        <i class="fas fa-file-audio text-gb-cyan text-xs shrink-0"></i>
+        <h3 class="text-xs font-extrabold text-white truncate">Call Detail &amp; Transcript</h3>
+        <span id="vapi-detail-id-chip" class="hidden px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-slate-300"></span>
+       </div>
+       <div class="flex items-center gap-2">
+        <button type="button" id="vapi-copy-transcript-btn" onclick="copySelectedVapiTranscript()" class="hidden px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+         <i class="fas fa-copy text-[10px] text-gb-cyan"></i><span>Copy Transcript</span>
+        </button>
+       </div>
+      </div>
+
+      <div id="vapi-detail-body" class="flex-1 min-h-0 overflow-y-auto p-3.5 text-xs text-slate-300">
+       <div class="h-full flex flex-col items-center justify-center text-center text-slate-500 py-6">
+        <i class="fas fa-phone-alt text-lg text-slate-600 mb-2"></i>
+        <p class="text-xs text-slate-400 font-medium">Select a call from the log above</p>
+        <p class="text-[11px] text-slate-500 mt-0.5">Full transcript, AI summary, cost breakdown, and recording playback will appear here.</p>
+       </div>
+      </div>
      </div>
     </div>
 
-    <!-- Call Detail & Transcript Inspector Card -->
-    <div id="vapi-call-detail-panel" class="glass-panel rounded-2xl border border-slate-800 bg-[#050b16]/95 flex flex-col min-h-[280px] lg:flex-[1.28] lg:min-h-0 overflow-hidden">
-     <div class="px-4 py-2.5 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
-      <div class="flex items-center gap-2 min-w-0">
-       <i class="fas fa-file-audio text-gb-cyan text-xs shrink-0"></i>
-       <h3 class="text-xs font-extrabold text-white truncate">Call Detail &amp; Transcript</h3>
-       <span id="vapi-detail-id-chip" class="hidden px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-slate-300"></span>
+    <!-- SUB-PANEL 2: LIVE VAPI SYSTEM PROMPT EDITOR + SCRIPT.XLSX SYNC -->
+    <div id="vapi-subpanel-prompt" role="tabpanel" aria-labelledby="vapi-subtab-prompt" class="hidden flex-1 min-h-0 flex flex-col glass-panel rounded-2xl border border-slate-800 bg-[#050b16]/95 overflow-hidden">
+     <!-- Prompt Header with Primary Actions (Never obscured by bottom-right toast) -->
+     <div class="px-3.5 sm:px-4 py-2.5 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div class="flex flex-wrap items-center gap-2 min-w-0">
+       <i class="fas fa-sliders text-emerald-400 text-xs shrink-0"></i>
+       <h3 class="text-xs sm:text-sm font-extrabold text-white truncate">VAPI Assistant System Prompt</h3>
+       <span id="vapi-prompt-model-chip" class="hidden px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-slate-300 whitespace-nowrap"></span>
+       <span id="vapi-prompt-dirty-badge" class="hidden px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/45 text-[10px] font-bold text-amber-200 whitespace-nowrap">
+        Unsaved changes
+       </span>
       </div>
-      <div class="flex items-center gap-2">
-       <button type="button" id="vapi-copy-transcript-btn" onclick="copySelectedVapiTranscript()" class="hidden px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
-        <i class="fas fa-copy text-[10px] text-gb-cyan"></i><span>Copy Transcript</span>
+      <div class="flex flex-wrap items-center gap-1.5">
+       <button type="button" id="vapi-prompt-reload-btn" onclick="loadVapiAssistantPrompt(true)"
+        class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
+        title="Reload live prompt from VAPI">
+        <i id="vapi-prompt-reload-icon" class="fas fa-sync-alt text-[10px]"></i>
+        <span>Reload</span>
+       </button>
+       <button type="button" id="vapi-prompt-revert-btn" onclick="revertVapiPromptChanges()" disabled
+        class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed">
+        Revert
+       </button>
+       <button type="button" id="vapi-prompt-save-btn" onclick="saveVapiAssistantPrompt()"
+        class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed">
+        <i id="vapi-prompt-save-icon" class="fas fa-cloud-arrow-up text-[11px]"></i>
+        <span id="vapi-prompt-save-label">Save to VAPI</span>
        </button>
       </div>
      </div>
 
-     <div id="vapi-detail-body" class="flex-1 min-h-0 overflow-y-auto p-3.5 text-xs text-slate-300">
-      <div class="h-full flex flex-col items-center justify-center text-center text-slate-500 py-6">
-       <i class="fas fa-phone-alt text-lg text-slate-600 mb-2"></i>
-       <p class="text-xs text-slate-400 font-medium">Select a call from the log above</p>
-       <p class="text-[11px] text-slate-500 mt-0.5">Full transcript, AI summary, cost breakdown, and recording playback will appear here.</p>
+     <!-- Prompt Editor Body -->
+     <div class="flex-1 min-h-0 flex flex-col p-3.5 gap-3 overflow-y-auto lg:overflow-hidden">
+      <!-- First Message Input -->
+      <div class="shrink-0 space-y-1">
+       <div class="flex items-center justify-between gap-2">
+        <label for="vapi-prompt-first-message" class="text-[11px] font-bold uppercase tracking-wider text-slate-300">First Message (Opening Greeting)</label>
+        <span id="vapi-first-msg-count" class="text-[10px] font-mono tabular-nums text-slate-500">0 / 1,000</span>
+       </div>
+       <input id="vapi-prompt-first-message" type="text" maxlength="1000" oninput="onVapiPromptEditorInput()"
+        placeholder="e.g. Hello! Thanks for calling GlennBot Automations. How can I help you today?"
+        class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-400 text-xs text-white placeholder-slate-500 focus:outline-none">
+      </div>
+
+      <!-- Script.xlsx Hybrid Sync Toolbar -->
+      <div class="shrink-0 rounded-xl bg-slate-900/75 border border-slate-800 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+       <div class="flex items-center gap-2 min-w-0 flex-1">
+        <i class="fas fa-file-excel text-emerald-400 text-sm shrink-0"></i>
+        <div class="min-w-0">
+         <div class="text-xs font-bold text-white leading-tight">Script.xlsx Knowledge Sync</div>
+         <div id="vapi-script-rows-meta" class="text-[11px] text-slate-400 truncate">Pulls live Q&amp;A rows from your Spread Sheet without leaving Calls</div>
+        </div>
+       </div>
+       <div class="flex flex-wrap items-center gap-1.5 max-w-full">
+        <button type="button" id="vapi-sync-script-merge-btn" onclick="syncScriptXlsxIntoVapiPrompt('merge')"
+         class="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
+         title="Keep your custom voice rules and insert or refresh the Script.xlsx block">
+         <i class="fas fa-arrows-rotate text-[10px]"></i>
+         <span>Sync Script.xlsx into Prompt</span>
+        </button>
+        <button type="button" id="vapi-sync-script-template-btn" onclick="syncScriptXlsxIntoVapiPrompt('template')"
+         class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
+         title="Replace prompt with a voice-optimized Taglish/English receptionist template plus live Script.xlsx rows">
+         <i class="fas fa-wand-magic-sparkles text-[10px] text-gb-cyan"></i>
+         <span>Voice + Script Template</span>
+        </button>
+       </div>
+      </div>
+
+      <!-- System Prompt Textarea -->
+      <div class="flex-1 min-h-[200px] flex flex-col gap-1.5 overflow-hidden">
+       <div class="flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <label for="vapi-prompt-system" class="text-[11px] font-bold uppercase tracking-wider text-slate-300">System Prompt</label>
+        <span class="text-[10px] text-slate-500">Custom voice rules outside the <code class="font-mono text-slate-400">SCRIPT.XLSX KNOWLEDGE BASE</code> markers stay untouched on sync</span>
+       </div>
+       <textarea id="vapi-prompt-system" oninput="onVapiPromptEditorInput()" spellcheck="false"
+        placeholder="Click Reload or Sync Script.xlsx into Prompt to edit your live voice assistant instructions..."
+        class="flex-1 min-h-[180px] w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-400 p-3 text-xs font-mono text-slate-100 leading-relaxed placeholder-slate-500 focus:outline-none resize-none overflow-y-auto"></textarea>
+      </div>
+     </div>
+
+     <!-- Prompt Footer Status Strip -->
+     <div class="px-4 py-2 bg-slate-900/95 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div class="flex flex-wrap items-center gap-3 min-w-0">
+       <span id="vapi-prompt-char-count" class="text-[11px] font-mono tabular-nums text-slate-400 whitespace-nowrap">0 / 60,000 chars</span>
+       <span id="vapi-prompt-save-status" class="text-[11px] text-slate-400"></span>
       </div>
      </div>
     </div>

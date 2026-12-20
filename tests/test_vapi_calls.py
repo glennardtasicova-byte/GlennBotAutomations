@@ -221,9 +221,15 @@ class TestVapiCallsHub(unittest.TestCase):
         self.assertIn('id="calls-provider-tab-vapi"', view_html)
         self.assertIn('id="vapi-call-start-btn"', view_html)
         self.assertIn('id="vapi-calls-tbody"', view_html)
+        self.assertIn('id="vapi-subtab-prompt"', view_html)
+        self.assertIn('id="vapi-prompt-system"', view_html)
+        self.assertIn('id="vapi-sync-script-merge-btn"', view_html)
+        self.assertIn('id="vapi-prompt-save-btn"', view_html)
         self.assertIn("partials/view_calls.html", index_html)
         self.assertIn("/static/js/app_vapi_calls.js", index_html)
         self.assertIn("@vapi-ai/web", js_src)
+        self.assertIn("syncScriptXlsxIntoVapiPrompt", js_src)
+        self.assertIn("saveVapiAssistantPrompt", js_src)
 
         # Verify no hardcoded VAPI keys exist in source files
         for rel_path in (
@@ -237,6 +243,182 @@ class TestVapiCallsHub(unittest.TestCase):
             self.assertNotIn("9c62a40e-baa9-4032-aa2d-c57125ee8ea3", content)
             self.assertNotIn("b6989bbc-97dc-48eb-9bcd-0b711157e739", content)
             self.assertNotIn("0047607f-bdec-42f6-a14a-303adfdeb8ce", content)
+
+    def test_07_prompt_and_script_endpoints_admin_only_rbac(self):
+        for url in ("/api/vapi/assistant", "/api/vapi/script-prompt"):
+            self.assertEqual(self.client.get(url).status_code, 401, f"Unauth GET must be 401 for {url}")
+            self.assertEqual(self.client.get(url, headers=self.hdr_client).status_code, 403, f"Client GET must be 403 for {url}")
+            self.assertEqual(self.client.get(url, headers=self.hdr_user).status_code, 403, f"User GET must be 403 for {url}")
+
+        payload = {"system_prompt": "Test prompt"}
+        self.assertEqual(self.client.request("PATCH", "/api/vapi/assistant", json=payload).status_code, 401)
+        self.assertEqual(self.client.request("PATCH", "/api/vapi/assistant", headers=self.hdr_client, json=payload).status_code, 403)
+        self.assertEqual(self.client.request("PATCH", "/api/vapi/assistant", headers=self.hdr_user, json=payload).status_code, 403)
+
+    def test_08_get_assistant_prompt_and_script_xlsx_block(self):
+        fake_env = {
+            "VAPI_PRIVATE_KEY": "priv_prompt_secret_never_leak",
+            "VAPI_PUBLIC_KEY": "pub_key_prompt_test",
+            "VAPI_ASSISTANT_ID": "asst_prompt_9999",
+        }
+        fake_assistant = {
+            "id": "asst_prompt_9999",
+            "name": "GlennBot Voice Agent",
+            "firstMessage": "Kumusta! Welcome to GlennBot Automations.",
+            "model": {
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "temperature": 0.4,
+                "messages": [
+                    {"role": "system", "content": "You are GlennBot Voice Agent. Be concise."},
+                ],
+            },
+            "voice": {"provider": "11labs", "voiceId": "rachel"},
+        }
+        sample_rows = [
+            {"keywords": "pricing, packages", "answer": "Starter automation starts at PHP 15,000."},
+            {"keywords": "hours, availability", "answer": "Monday to Saturday, 9 AM to 6 PM PHT."},
+        ]
+
+        with (
+            patch.dict(os.environ, fake_env, clear=False),
+            patch.object(vapi_routes.HTTP_SESSION, "get", return_value=_mock_http_response(200, fake_assistant)),
+            patch.object(vapi_routes, "_load_live_script_xlsx_rows", return_value=sample_rows),
+        ):
+            r_asst = self.client.get("/api/vapi/assistant", headers=self.hdr_admin)
+            self.assertEqual(r_asst.status_code, 200)
+            self.assertNotIn("priv_prompt_secret_never_leak", r_asst.text)
+            body = r_asst.json()
+            self.assertEqual(body["status"], "success")
+            self.assertEqual(body["assistant"]["first_message"], "Kumusta! Welcome to GlennBot Automations.")
+            self.assertEqual(body["assistant"]["system_prompt"], "You are GlennBot Voice Agent. Be concise.")
+            self.assertEqual(body["script_rows_count"], 2)
+
+            r_script = self.client.get("/api/vapi/script-prompt", headers=self.hdr_admin)
+            self.assertEqual(r_script.status_code, 200)
+            sbody = r_script.json()
+            self.assertEqual(sbody["status"], "success")
+            self.assertEqual(sbody["rows_count"], 2)
+            self.assertIn(vapi_routes._SCRIPT_BLOCK_START, sbody["knowledge_block"])
+            self.assertIn(vapi_routes._SCRIPT_BLOCK_END, sbody["knowledge_block"])
+            self.assertIn("Starter automation starts at PHP 15,000.", sbody["knowledge_block"])
+            self.assertIn("Voice Call Rules:", sbody["template_prompt"])
+
+    def test_09_merge_script_block_hybrid_preserves_custom_rules(self):
+        block_v1 = vapi_routes._format_script_xlsx_knowledge_block([
+            {"keywords": "pricing", "answer": "Old price 10k"},
+        ])
+        block_v2 = vapi_routes._format_script_xlsx_knowledge_block([
+            {"keywords": "pricing", "answer": "New price 15k"},
+        ])
+
+        # 1. Append when markers are not present
+        custom_intro = "Custom Persona: Always greet warmly in Taglish."
+        merged_1 = vapi_routes._merge_script_block_into_prompt(custom_intro, block_v1, mode="merge")
+        self.assertTrue(merged_1.startswith(custom_intro))
+        self.assertIn("Old price 10k", merged_1)
+
+        # 2. In-place replace when markers exist without duplicating or losing custom suffix
+        with_suffix = f"{merged_1}\n\nClosing Rule: Always ask for the caller's name."
+        merged_2 = vapi_routes._merge_script_block_into_prompt(with_suffix, block_v2, mode="merge")
+        self.assertIn(custom_intro, merged_2)
+        self.assertIn("New price 15k", merged_2)
+        self.assertNotIn("Old price 10k", merged_2)
+        self.assertIn("Closing Rule: Always ask for the caller's name.", merged_2)
+        self.assertEqual(merged_2.count(vapi_routes._SCRIPT_BLOCK_START), 1)
+        self.assertEqual(merged_2.count(vapi_routes._SCRIPT_BLOCK_END), 1)
+
+        # 3. Template mode builds clean default voice persona + block
+        tmpl = vapi_routes._merge_script_block_into_prompt(with_suffix, block_v2, mode="template")
+        self.assertIn("Voice Call Rules:", tmpl)
+        self.assertIn("New price 15k", tmpl)
+        self.assertNotIn("Custom Persona:", tmpl)
+
+    def test_10_patch_assistant_preserves_model_config_and_validates_limits(self):
+        fake_env = {
+            "VAPI_PRIVATE_KEY": "priv_patch_secret_key",
+            "VAPI_ASSISTANT_ID": "asst_patch_5555",
+        }
+        existing_assistant = {
+            "id": "asst_patch_5555",
+            "name": "GlennBot Voice",
+            "firstMessage": "Old greeting",
+            "model": {
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "temperature": 0.35,
+                "maxTokens": 400,
+                "toolIds": ["tool_calendar_1"],
+                "messages": [
+                    {"role": "system", "content": "Old system prompt"},
+                    {"role": "user", "content": "Example preserved user turn"},
+                ],
+            },
+            "voice": {"provider": "11labs", "voiceId": "rachel"},
+        }
+        patched_response = {
+            "id": "asst_patch_5555",
+            "name": "GlennBot Voice",
+            "firstMessage": "Hi! This is GlennBot Voice.",
+            "model": {
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "temperature": 0.35,
+                "maxTokens": 400,
+                "toolIds": ["tool_calendar_1"],
+                "messages": [
+                    {"role": "system", "content": "Updated voice prompt with Script.xlsx"},
+                    {"role": "user", "content": "Example preserved user turn"},
+                ],
+            },
+            "voice": {"provider": "11labs", "voiceId": "rachel"},
+        }
+
+        with (
+            patch.dict(os.environ, fake_env, clear=False),
+            patch.object(vapi_routes.HTTP_SESSION, "get", return_value=_mock_http_response(200, existing_assistant)),
+            patch.object(vapi_routes.HTTP_SESSION, "patch", return_value=_mock_http_response(200, patched_response)) as mock_patch,
+        ):
+            # Validation: empty body -> 400
+            r_empty = self.client.request("PATCH", "/api/vapi/assistant", headers=self.hdr_admin, json={})
+            self.assertEqual(r_empty.status_code, 400)
+
+            # Validation: oversized prompt -> 400
+            r_big = self.client.request(
+                "PATCH",
+                "/api/vapi/assistant",
+                headers=self.hdr_admin,
+                json={"system_prompt": "x" * 60001},
+            )
+            self.assertEqual(r_big.status_code, 400)
+
+            # Valid update preserves provider, model, temperature, maxTokens, toolIds, and non-system messages
+            r_ok = self.client.request(
+                "PATCH",
+                "/api/vapi/assistant",
+                headers=self.hdr_admin,
+                json={
+                    "first_message": "Hi! This is GlennBot Voice.",
+                    "system_prompt": "Updated voice prompt with Script.xlsx",
+                },
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertNotIn("priv_patch_secret_key", r_ok.text)
+            body = r_ok.json()
+            self.assertEqual(body["status"], "success")
+            self.assertEqual(body["assistant"]["system_prompt"], "Updated voice prompt with Script.xlsx")
+            self.assertEqual(body["assistant"]["first_message"], "Hi! This is GlennBot Voice.")
+
+            sent_json = mock_patch.call_args.kwargs.get("json") or {}
+            self.assertEqual(sent_json["firstMessage"], "Hi! This is GlennBot Voice.")
+            sent_model = sent_json["model"]
+            self.assertEqual(sent_model["provider"], "openai")
+            self.assertEqual(sent_model["model"], "gpt-4o-mini")
+            self.assertEqual(sent_model["temperature"], 0.35)
+            self.assertEqual(sent_model["maxTokens"], 400)
+            self.assertEqual(sent_model["toolIds"], ["tool_calendar_1"])
+            self.assertEqual(sent_model["messages"][0], {"role": "system", "content": "Updated voice prompt with Script.xlsx"})
+            self.assertEqual(sent_model["messages"][1], {"role": "user", "content": "Example preserved user turn"})
 
 
 if __name__ == "__main__":

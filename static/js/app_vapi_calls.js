@@ -5,6 +5,7 @@
 const vapiCallsState = {
  initialized: false,
  activeProvider: 'vapi',
+ activeSubtab: 'logs', // 'logs' | 'prompt'
  loading: false,
  config: null,
  calls: [],
@@ -13,6 +14,14 @@ const vapiCallsState = {
  selectedCallId: '',
  selectedCallDetail: null,
  detailLoading: false,
+ // Assistant Prompt editor & Script.xlsx sync state
+ promptLoaded: false,
+ promptLoading: false,
+ promptSaving: false,
+ promptOriginal: { first_message: '', system_prompt: '', name: '' },
+ scriptRowsCount: 0,
+ markerStart: '--- SCRIPT.XLSX KNOWLEDGE BASE START ---',
+ markerEnd: '--- SCRIPT.XLSX KNOWLEDGE BASE END ---',
  // Live WebRTC test call state
  sdkModuleCtor: null,
  vapiClient: null,
@@ -540,6 +549,7 @@ async function refreshVapiCallsHub(forceRefresh = false) {
 
 function initCallsHubView() {
  switchCallsProviderTab(vapiCallsState.activeProvider || 'vapi');
+ switchVapiWorkspaceSubtab(vapiCallsState.activeSubtab || 'logs');
  if (!vapiCallsState.initialized) {
   vapiCallsState.initialized = true;
   refreshVapiCallsHub(true);
@@ -871,4 +881,328 @@ function toggleVapiCallMute() {
   vapiCallsState.isMuted = nextMuted;
   _updateVapiCallControlsUI();
  } catch (_) {}
+}
+
+// ============================================================================
+// VAPI ASSISTANT SYSTEM PROMPT EDITOR & 1-CLICK SCRIPT.XLSX HYBRID SYNC
+// ============================================================================
+
+function switchVapiWorkspaceSubtab(subtabKey) {
+ const key = String(subtabKey || 'logs').trim().toLowerCase() === 'prompt' ? 'prompt' : 'logs';
+ vapiCallsState.activeSubtab = key;
+
+ const tabs = [
+  { key: 'logs', btn: document.getElementById('vapi-subtab-logs'), panel: document.getElementById('vapi-subpanel-logs') },
+  { key: 'prompt', btn: document.getElementById('vapi-subtab-prompt'), panel: document.getElementById('vapi-subpanel-prompt') },
+ ];
+
+ tabs.forEach(item => {
+  const active = item.key === key;
+  if (item.btn) {
+   item.btn.setAttribute('aria-selected', active ? 'true' : 'false');
+   item.btn.classList.toggle('bg-emerald-500/20', active);
+   item.btn.classList.toggle('border-emerald-400/50', active);
+   item.btn.classList.toggle('text-emerald-200', active);
+   item.btn.classList.toggle('font-bold', active);
+   item.btn.classList.toggle('border-transparent', !active);
+   item.btn.classList.toggle('text-slate-400', !active);
+   item.btn.classList.toggle('font-semibold', !active);
+  }
+  if (item.panel) {
+   item.panel.classList.toggle('hidden', !active);
+  }
+ });
+
+ if (key === 'prompt' && !vapiCallsState.promptLoaded && !vapiCallsState.promptLoading) {
+  loadVapiAssistantPrompt(false);
+ }
+}
+
+function _setVapiPromptStatusMessage(msg, tone = 'slate') {
+ const el = document.getElementById('vapi-prompt-save-status');
+ if (!el) return;
+ el.textContent = String(msg || '');
+ el.classList.remove('text-slate-400', 'text-emerald-300', 'text-amber-300', 'text-rose-300');
+ if (tone === 'emerald') el.classList.add('text-emerald-300');
+ else if (tone === 'amber') el.classList.add('text-amber-300');
+ else if (tone === 'rose') el.classList.add('text-rose-300');
+ else el.classList.add('text-slate-400');
+}
+
+function _isVapiPromptDirty() {
+ const fmEl = document.getElementById('vapi-prompt-first-message');
+ const spEl = document.getElementById('vapi-prompt-system');
+ if (!fmEl || !spEl) return false;
+ return (
+  fmEl.value !== (vapiCallsState.promptOriginal.first_message || '') ||
+  spEl.value !== (vapiCallsState.promptOriginal.system_prompt || '')
+ );
+}
+
+function onVapiPromptEditorInput() {
+ const fmEl = document.getElementById('vapi-prompt-first-message');
+ const spEl = document.getElementById('vapi-prompt-system');
+ const fmCountEl = document.getElementById('vapi-first-msg-count');
+ const spCountEl = document.getElementById('vapi-prompt-char-count');
+ const dirtyBadge = document.getElementById('vapi-prompt-dirty-badge');
+ const dirtyDot = document.getElementById('vapi-subtab-dirty-dot');
+ const revertBtn = document.getElementById('vapi-prompt-revert-btn');
+
+ const fmLen = fmEl ? fmEl.value.length : 0;
+ const spLen = spEl ? spEl.value.length : 0;
+ const overLimit = spLen > 60000 || fmLen > 1000;
+
+ if (fmCountEl) {
+  fmCountEl.textContent = `${fmLen.toLocaleString()} / 1,000`;
+  fmCountEl.classList.toggle('text-rose-400', fmLen > 1000);
+  fmCountEl.classList.toggle('text-slate-500', fmLen <= 1000);
+ }
+ if (spCountEl) {
+  spCountEl.textContent = `${spLen.toLocaleString()} / 60,000 chars`;
+  spCountEl.classList.toggle('text-rose-400', spLen > 60000);
+  spCountEl.classList.toggle('text-slate-400', spLen <= 60000);
+ }
+
+ const dirty = _isVapiPromptDirty();
+ if (dirtyBadge) dirtyBadge.classList.toggle('hidden', !dirty);
+ if (dirtyDot) dirtyDot.classList.toggle('hidden', !dirty);
+ if (revertBtn) revertBtn.disabled = !dirty || vapiCallsState.promptSaving;
+
+ const saveBtn = document.getElementById('vapi-prompt-save-btn');
+ if (saveBtn && !vapiCallsState.promptSaving) {
+  saveBtn.disabled = overLimit;
+ }
+}
+
+function revertVapiPromptChanges() {
+ const fmEl = document.getElementById('vapi-prompt-first-message');
+ const spEl = document.getElementById('vapi-prompt-system');
+ if (fmEl) fmEl.value = vapiCallsState.promptOriginal.first_message || '';
+ if (spEl) spEl.value = vapiCallsState.promptOriginal.system_prompt || '';
+ onVapiPromptEditorInput();
+ _setVapiPromptStatusMessage('Reverted unsaved changes.', 'slate');
+}
+
+function _mergeScriptBlockIntoPromptText(existingPrompt, knowledgeBlock, templatePrompt, mode = 'merge') {
+ if (String(mode || 'merge').toLowerCase() === 'template') {
+  return String(templatePrompt || knowledgeBlock || '').trim();
+ }
+ const base = String(existingPrompt || '').trim();
+ if (!base) {
+  return String(templatePrompt || knowledgeBlock || '').trim();
+ }
+ const startMarker = vapiCallsState.markerStart || '--- SCRIPT.XLSX KNOWLEDGE BASE START ---';
+ const endMarker = vapiCallsState.markerEnd || '--- SCRIPT.XLSX KNOWLEDGE BASE END ---';
+ const startIdx = base.indexOf(startMarker);
+ const endIdx = base.indexOf(endMarker);
+ if (startIdx !== -1 && endIdx !== -1 && endIdx >= startIdx) {
+  const before = base.slice(0, startIdx).trimEnd();
+  const after = base.slice(endIdx + endMarker.length).trimStart();
+  return [before, knowledgeBlock, after].filter(Boolean).join('\n\n');
+ }
+ return `${base}\n\n${knowledgeBlock}`.trim();
+}
+
+async function loadVapiAssistantPrompt(forceReload = false) {
+ if (vapiCallsState.promptLoading && !forceReload) return;
+ vapiCallsState.promptLoading = true;
+
+ const reloadIcon = document.getElementById('vapi-prompt-reload-icon');
+ const fmEl = document.getElementById('vapi-prompt-first-message');
+ const spEl = document.getElementById('vapi-prompt-system');
+ const modelChip = document.getElementById('vapi-prompt-model-chip');
+ const rowsMeta = document.getElementById('vapi-script-rows-meta');
+ const saveBtn = document.getElementById('vapi-prompt-save-btn');
+
+ if (reloadIcon) reloadIcon.classList.add('fa-spin');
+ _setVapiPromptStatusMessage('Loading live prompt from VAPI...', 'slate');
+
+ try {
+  const resp = await fetch('/api/vapi/assistant');
+  const data = await resp.json();
+
+  if (data.status === 'unconfigured') {
+   vapiCallsState.promptLoaded = true;
+   _setVapiPromptStatusMessage(data.message || 'Configure VAPI_PRIVATE_KEY & VAPI_ASSISTANT_ID in .env first.', 'amber');
+   if (saveBtn) saveBtn.disabled = true;
+   return;
+  }
+
+  if (!resp.ok || data.status !== 'success' || !data.assistant) {
+   throw new Error((data && data.message) || `HTTP ${resp.status}`);
+  }
+
+  const asst = data.assistant;
+  if (data.marker_start) vapiCallsState.markerStart = data.marker_start;
+  if (data.marker_end) vapiCallsState.markerEnd = data.marker_end;
+  if (typeof data.script_rows_count === 'number') {
+   vapiCallsState.scriptRowsCount = data.script_rows_count;
+  }
+
+  vapiCallsState.promptOriginal = {
+   first_message: String(asst.first_message || ''),
+   system_prompt: String(asst.system_prompt || ''),
+   name: String(asst.name || ''),
+  };
+  vapiCallsState.promptLoaded = true;
+
+  if (fmEl) fmEl.value = vapiCallsState.promptOriginal.first_message;
+  if (spEl) spEl.value = vapiCallsState.promptOriginal.system_prompt;
+
+  if (modelChip) {
+   const label = [asst.model_provider, asst.model_name].filter(Boolean).join(' / ');
+   if (label) {
+    modelChip.textContent = label;
+    modelChip.classList.remove('hidden');
+   } else {
+    modelChip.classList.add('hidden');
+   }
+  }
+
+  if (rowsMeta) {
+   const cnt = vapiCallsState.scriptRowsCount;
+   rowsMeta.textContent = cnt > 0
+    ? `${cnt} live Q&A row${cnt === 1 ? '' : 's'} ready from Script.xlsx`
+    : 'Script.xlsx currently has 0 rows';
+  }
+
+  if (saveBtn) saveBtn.disabled = false;
+  onVapiPromptEditorInput();
+  _setVapiPromptStatusMessage('Loaded live prompt from VAPI.', 'emerald');
+ } catch (err) {
+  _setVapiPromptStatusMessage(`Failed to load VAPI prompt: ${err.message || String(err)}`, 'rose');
+ } finally {
+  vapiCallsState.promptLoading = false;
+  if (reloadIcon) reloadIcon.classList.remove('fa-spin');
+ }
+}
+
+async function syncScriptXlsxIntoVapiPrompt(mode = 'merge') {
+ const mergeBtn = document.getElementById('vapi-sync-script-merge-btn');
+ const tmplBtn = document.getElementById('vapi-sync-script-template-btn');
+ const spEl = document.getElementById('vapi-prompt-system');
+ const rowsMeta = document.getElementById('vapi-script-rows-meta');
+ if (!spEl) return;
+
+ if (mergeBtn) mergeBtn.disabled = true;
+ if (tmplBtn) tmplBtn.disabled = true;
+ _setVapiPromptStatusMessage('Pulling latest rows from Script.xlsx...', 'slate');
+
+ try {
+  const resp = await fetch('/api/vapi/script-prompt');
+  const data = await resp.json();
+  if (!resp.ok || data.status !== 'success') {
+   throw new Error((data && data.message) || `HTTP ${resp.status}`);
+  }
+
+  if (data.marker_start) vapiCallsState.markerStart = data.marker_start;
+  if (data.marker_end) vapiCallsState.markerEnd = data.marker_end;
+  const rowsCount = Number(data.rows_count || 0);
+  vapiCallsState.scriptRowsCount = rowsCount;
+
+  if (rowsMeta) {
+   rowsMeta.textContent = `${rowsCount} live Q&A row${rowsCount === 1 ? '' : 's'} synced from Script.xlsx`;
+  }
+
+  const nextPrompt = _mergeScriptBlockIntoPromptText(
+   spEl.value,
+   String(data.knowledge_block || ''),
+   String(data.template_prompt || ''),
+   mode
+  );
+  spEl.value = nextPrompt;
+  onVapiPromptEditorInput();
+
+  const label = mode === 'template'
+   ? `Loaded Voice Template + ${rowsCount} Script.xlsx rows — click Save to VAPI to publish live.`
+   : `Synced ${rowsCount} Script.xlsx rows into prompt — click Save to VAPI to publish live.`;
+  _setVapiPromptStatusMessage(label, 'amber');
+  if (typeof showToast === 'function') showToast(label);
+ } catch (err) {
+  const msg = `Script.xlsx sync failed: ${err.message || String(err)}`;
+  _setVapiPromptStatusMessage(msg, 'rose');
+  if (typeof showToast === 'function') showToast(msg);
+ } finally {
+  if (mergeBtn) mergeBtn.disabled = false;
+  if (tmplBtn) tmplBtn.disabled = false;
+ }
+}
+
+async function saveVapiAssistantPrompt() {
+ if (vapiCallsState.promptSaving) return;
+
+ const fmEl = document.getElementById('vapi-prompt-first-message');
+ const spEl = document.getElementById('vapi-prompt-system');
+ const saveBtn = document.getElementById('vapi-prompt-save-btn');
+ const saveIcon = document.getElementById('vapi-prompt-save-icon');
+ const saveLabel = document.getElementById('vapi-prompt-save-label');
+ if (!fmEl || !spEl) return;
+
+ const firstMessage = fmEl.value.trim();
+ const systemPrompt = spEl.value.trim();
+ if (systemPrompt.length > 60000) {
+  _setVapiPromptStatusMessage('System prompt exceeds 60,000 character limit.', 'rose');
+  return;
+ }
+ if (firstMessage.length > 1000) {
+  _setVapiPromptStatusMessage('First message exceeds 1,000 character limit.', 'rose');
+  return;
+ }
+
+ vapiCallsState.promptSaving = true;
+ if (saveBtn) saveBtn.disabled = true;
+ if (saveIcon) saveIcon.className = 'fas fa-circle-notch fa-spin text-[11px]';
+ if (saveLabel) saveLabel.textContent = 'Saving...';
+ _setVapiPromptStatusMessage('Pushing updated prompt to VAPI...', 'slate');
+
+ try {
+  const resp = await fetch('/api/vapi/assistant', {
+   method: 'PATCH',
+   headers: { 'Content-Type': 'application/json' },
+   body: JSON.stringify({
+    first_message: firstMessage,
+    system_prompt: systemPrompt,
+   }),
+  });
+  const data = await resp.json();
+  if (!resp.ok || data.status !== 'success' || !data.assistant) {
+   throw new Error((data && data.message) || `HTTP ${resp.status}`);
+  }
+
+  const savedAsst = data.assistant;
+  vapiCallsState.promptOriginal = {
+   first_message: String(savedAsst.first_message || firstMessage),
+   system_prompt: String(savedAsst.system_prompt || systemPrompt),
+   name: String(savedAsst.name || vapiCallsState.promptOriginal.name || ''),
+  };
+  fmEl.value = vapiCallsState.promptOriginal.first_message;
+  spEl.value = vapiCallsState.promptOriginal.system_prompt;
+
+  if (vapiCallsState.config) {
+   vapiCallsState.config.assistant = Object.assign({}, vapiCallsState.config.assistant || {}, {
+    name: savedAsst.name,
+    first_message: savedAsst.first_message,
+    model_provider: savedAsst.model_provider,
+    model_name: savedAsst.model_name,
+    voice_provider: savedAsst.voice_provider,
+    voice_id: savedAsst.voice_id,
+   });
+   _renderVapiAssistantCard(vapiCallsState.config);
+  }
+
+  onVapiPromptEditorInput();
+  _setVapiPromptStatusMessage('Saved live to VAPI — click Call VAPI Agent on the left to test!', 'emerald');
+  if (typeof showToast === 'function') {
+   showToast('VAPI Assistant System Prompt saved live!');
+  }
+ } catch (err) {
+  const msg = `Failed to save to VAPI: ${err.message || String(err)}`;
+  _setVapiPromptStatusMessage(msg, 'rose');
+  if (typeof showToast === 'function') showToast(msg);
+ } finally {
+  vapiCallsState.promptSaving = false;
+  if (saveIcon) saveIcon.className = 'fas fa-cloud-arrow-up text-[11px]';
+  if (saveLabel) saveLabel.textContent = 'Save to VAPI';
+  onVapiPromptEditorInput();
+ }
 }
