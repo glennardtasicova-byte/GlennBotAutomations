@@ -753,6 +753,140 @@ def _sync_files_vault_with_gdrive(force: bool = False, owner_scope: str = "") ->
   if lfid and lfid not in synced_fids:
    synced_files.insert(0, l_entry)
    synced_fids.add(lfid)
+ # Reconcile duplicate same-scope spreadsheet filenames (e.g. an orphaned older Conversations.xlsx copy
+ # alongside the live active Conversations.xlsx tracked by Spread Sheet Modal) so Files Modal and
+ # Spread Sheet Modal ALWAYS point to the exact same Google Drive file!
+ try:
+  sp_store_canon = _load_spreadsheets_store(force_cloud=False)
+  canon_wb_by_name: Dict[str, Dict[str, Any]] = {}
+  for wb_c in (sp_store_canon.get("workbooks") or []):
+   if not isinstance(wb_c, dict) or _record_owner_scope(wb_c) != clean_scope:
+    continue
+   wb_title_low = str(wb_c.get("title") or "").strip().lower()
+   wb_gd_c = str(wb_c.get("gdrive_file_id") or "").strip()
+   if wb_title_low.endswith((".xlsx", ".xls")) and wb_gd_c:
+    wb_cells_c = sum(len((s or {}).get("cells") or {}) for s in (wb_c.get("sheets") or []) if isinstance(s, dict))
+    prev_c = canon_wb_by_name.get(wb_title_low)
+    prev_cells_c = (
+    sum(len((s or {}).get("cells") or {}) for s in (prev_c.get("sheets") or []) if isinstance(s, dict))
+    if isinstance(prev_c, dict) else -1
+    )
+    if prev_c is None or wb_cells_c > prev_cells_c:
+     canon_wb_by_name[wb_title_low] = wb_c
+  drive_mod_by_id: Dict[str, str] = {
+  str(d.get("id") or "").strip(): str(d.get("modifiedTime") or "")
+  for d in drive_items if isinstance(d, dict) and d.get("id")
+  }
+  sheet_groups: Dict[str, List[Dict[str, Any]]] = {}
+  for sf in synced_files:
+   sf_name_low = str(sf.get("filename") or "").strip().lower()
+   if sf_name_low.endswith((".xlsx", ".xls")):
+    sheet_groups.setdefault(sf_name_low, []).append(sf)
+  stale_dup_gd_ids: set = set()
+  for sf_name_low, grp in sheet_groups.items():
+   c_wb = canon_wb_by_name.get(sf_name_low)
+   canon_gd_id = str(c_wb.get("gdrive_file_id") or "").strip() if isinstance(c_wb, dict) else ""
+   if len(grp) <= 1:
+    if c_wb and len(grp) == 1:
+     only_item = grp[0]
+     only_gd = str(only_item.get("gdrive_file_id") or "").strip()
+     if only_gd == canon_gd_id:
+      if c_wb.get("workbook_id") and not only_item.get("workbook_id"):
+       only_item["workbook_id"] = str(c_wb.get("workbook_id"))
+       vault_changed = True
+      if c_wb.get("file_id") and str(only_item.get("file_id") or "") != str(c_wb.get("file_id")):
+       only_item["file_id"] = str(c_wb.get("file_id"))
+       only_item["download_url"] = f"/api/files/{only_item['file_id']}/stream"
+       only_item["preview_url"] = f"/api/files/{only_item['file_id']}/stream"
+       vault_changed = True
+     elif canon_gd_id and "/" not in canon_gd_id:
+      # Files Modal folder had a stale copy with a DIFFERENT gdrive_file_id than the live Spread Sheet Modal workbook!
+      # Verify the canonical workbook is alive on Google Drive; if so, repoint Files Modal to it!
+      try:
+       c_meta_r = HTTP_SESSION.get(
+       f"https://www.googleapis.com/drive/v3/files/{urllib.parse.quote(canon_gd_id, safe='')}",
+       headers=headers,
+       params={"fields": "id,name,size,mimeType,modifiedTime,webViewLink,trashed"},
+       timeout=12
+       )
+       if c_meta_r.status_code == 200:
+        cm = c_meta_r.json() or {}
+        if not cm.get("trashed"):
+         active_gdrive_ids.add(canon_gd_id)
+         c_size = int(cm.get("size") or c_wb.get("size_bytes") or only_item.get("size_bytes") or 0)
+         c_link = str(cm.get("webViewLink") or c_wb.get("web_view_link") or f"https://drive.google.com/file/d/{canon_gd_id}/view")
+         c_fid = str(c_wb.get("file_id") or only_item.get("file_id") or "").strip()
+         only_item.update({
+         "file_id": c_fid or only_item.get("file_id"),
+         "workbook_id": str(c_wb.get("workbook_id") or ""),
+         "gdrive_file_id": canon_gd_id,
+         "gdrive_file_name": str(cm.get("name") or c_wb.get("title") or only_item.get("filename")),
+         "size_bytes": c_size,
+         "size_formatted": _format_file_size_human(c_size),
+         "web_view_link": c_link,
+         "download_url": f"/api/files/{c_fid or only_item.get('file_id')}/stream",
+         "preview_url": f"/api/files/{c_fid or only_item.get('file_id')}/stream"
+         })
+         vault_changed = True
+         if only_gd and only_gd != canon_gd_id:
+          # Soft-trash the stale duplicate sitting in the Drive folder so both modals stay 100% identical
+          stale_dup_gd_ids.add(only_gd)
+      except Exception:
+       pass
+    continue
+   winner = None
+   if canon_gd_id:
+    winner = next((g for g in grp if str(g.get("gdrive_file_id") or "").strip() == canon_gd_id), None)
+   if winner is None:
+    grp_sorted = sorted(
+    grp,
+    key=lambda g: (
+    drive_mod_by_id.get(str(g.get("gdrive_file_id") or "").strip(), ""),
+    int(g.get("size_bytes") or 0)
+    ),
+    reverse=True
+    )
+    winner = grp_sorted[0]
+   winner_gd = str(winner.get("gdrive_file_id") or "").strip()
+   if isinstance(c_wb, dict) and winner_gd == canon_gd_id:
+    if c_wb.get("workbook_id"):
+     winner["workbook_id"] = str(c_wb.get("workbook_id"))
+    if c_wb.get("file_id") and str(winner.get("file_id") or "") != str(c_wb.get("file_id")):
+     winner["file_id"] = str(c_wb.get("file_id"))
+     winner["download_url"] = f"/api/files/{winner['file_id']}/stream"
+     winner["preview_url"] = f"/api/files/{winner['file_id']}/stream"
+   for g in grp:
+    g_gd = str(g.get("gdrive_file_id") or "").strip()
+    if g is winner or (winner_gd and g_gd == winner_gd):
+     continue
+    if g_gd:
+     stale_dup_gd_ids.add(g_gd)
+  if stale_dup_gd_ids:
+   synced_files = [
+   sf for sf in synced_files
+   if str(sf.get("gdrive_file_id") or "").strip() not in stale_dup_gd_ids
+   ]
+   vault_changed = True
+   # Safely soft-trash confirmed orphaned older duplicate .xlsx copies in Google Drive (recoverable in Drive Trash)
+   def _soft_trash_stale_dups(dup_ids: List[str], tok: str):
+    for did in dup_ids:
+     try:
+      HTTP_SESSION.patch(
+      f"https://www.googleapis.com/drive/v3/files/{urllib.parse.quote(did, safe='')}",
+      headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+      json={"trashed": True},
+      timeout=15
+      )
+      print(f"[🧹 AUTO-DEDUPED STALE SPREADSHEET COPY IN DRIVE TRASH] gdrive_file_id={did}")
+     except Exception as tr_err:
+      print(f"[⚠️ STALE SPREADSHEET TRASH WARNING] ({did}): {tr_err}")
+   threading.Thread(
+   target=_soft_trash_stale_dups,
+   args=(sorted(stale_dup_gd_ids), acc_tok),
+   daemon=True
+   ).start()
+ except Exception as dedup_err:
+  print(f"[⚠️ SPREADSHEET VAULT DEDUP WARNING]: {dedup_err}")
  if len(synced_files) != len(existing_files):
   vault_changed = True
  if vault_changed:

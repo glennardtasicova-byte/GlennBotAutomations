@@ -2558,52 +2558,132 @@ parent_folder_id: str = ""
  safe_orig = clean_orig
  gdrive_fname = clean_orig
  # 1. If we already have a Google Drive File ID, update its binary content in-place via HTTP_SESSION.patch (keep-alive pool)
+ # IMPORTANT: Only fall through to creating a brand-new file if Google Drive explicitly says 404 (file deleted).
+ # On transient 5xx/429/network errors, retry once and raise instead of spawning duplicate Conversations.xlsx copies!
  if clean_gd_id and "/" not in clean_gd_id:
-  try:
-   patch_url = (
-   f"https://www.googleapis.com/upload/drive/v3/files/{urllib.parse.quote(clean_gd_id, safe='')}"
-   f"?uploadType=media&supportsAllDrives=true&fields=id,name,mimeType,modifiedTime,md5Checksum,size,webViewLink"
-   )
-   patch_headers = {
-   "Authorization": f"Bearer {acc_tok}",
-   "Content-Type": XLSX_MIME_TYPE,
-   "Content-Length": str(len(xlsx_bytes)),
-   "Cache-Control": "no-cache"
-   }
-   patch_resp = HTTP_SESSION.patch(
-   patch_url,
-   headers=patch_headers,
-   data=xlsx_bytes,
-   timeout=45
-   )
-   if patch_resp.status_code == 401:
-    acc_tok = gdrive_get_access_token(force_refresh=True)
-    patch_headers["Authorization"] = f"Bearer {acc_tok}"
+  patch_not_found = False
+  last_patch_err = ""
+  patch_url = (
+  f"https://www.googleapis.com/upload/drive/v3/files/{urllib.parse.quote(clean_gd_id, safe='')}"
+  f"?uploadType=media&supportsAllDrives=true&fields=id,name,mimeType,modifiedTime,md5Checksum,size,webViewLink"
+  )
+  for attempt in range(2):
+   try:
+    patch_headers = {
+    "Authorization": f"Bearer {acc_tok}",
+    "Content-Type": XLSX_MIME_TYPE,
+    "Content-Length": str(len(xlsx_bytes)),
+    "Cache-Control": "no-cache"
+    }
     patch_resp = HTTP_SESSION.patch(
     patch_url,
     headers=patch_headers,
     data=xlsx_bytes,
     timeout=45
     )
-   if patch_resp.status_code in (200, 201):
-    meta = patch_resp.json() or {}
-    gd_id = str(meta.get("id") or clean_gd_id).strip()
-    if sheets:
-     threading.Thread(
-     target=_push_live_cells_to_google_sheets_api,
-     args=(gd_id, sheets, wb_ref),
-     daemon=True
-     ).start()
-    return {
-    "gdrive_file_id": gd_id,
-    "gdrive_file_name": str(meta.get("name") or gdrive_fname),
-    "gdrive_modified_time": str(meta.get("modifiedTime") or ""),
-    "gdrive_md5": str(meta.get("md5Checksum") or ""),
-    "web_view_link": str(meta.get("webViewLink") or f"https://drive.google.com/file/d/{gd_id}/view"),
-    "mime_type": str(meta.get("mimeType") or XLSX_MIME_TYPE)
-    }
-  except Exception as patch_err:
-   print(f"[⚠️ GDRIVE SPREADSHEET IN-PLACE PATCH WARNING] ({clean_gd_id}): {patch_err}")
+    if patch_resp.status_code == 401:
+     acc_tok = gdrive_get_access_token(force_refresh=True)
+     patch_headers["Authorization"] = f"Bearer {acc_tok}"
+     patch_resp = HTTP_SESSION.patch(
+     patch_url,
+     headers=patch_headers,
+     data=xlsx_bytes,
+     timeout=45
+     )
+    if patch_resp.status_code in (200, 201):
+     meta = patch_resp.json() or {}
+     gd_id = str(meta.get("id") or clean_gd_id).strip()
+     if sheets:
+      threading.Thread(
+      target=_push_live_cells_to_google_sheets_api,
+      args=(gd_id, sheets, wb_ref),
+      daemon=True
+      ).start()
+     return {
+     "gdrive_file_id": gd_id,
+     "gdrive_file_name": str(meta.get("name") or gdrive_fname),
+     "gdrive_modified_time": str(meta.get("modifiedTime") or ""),
+     "gdrive_md5": str(meta.get("md5Checksum") or ""),
+     "web_view_link": str(meta.get("webViewLink") or f"https://drive.google.com/file/d/{gd_id}/view"),
+     "mime_type": str(meta.get("mimeType") or XLSX_MIME_TYPE)
+     }
+    if patch_resp.status_code == 404:
+     patch_not_found = True
+     break
+    last_patch_err = f"HTTP {patch_resp.status_code}: {(patch_resp.text or '')[:180]}"
+    if attempt == 0 and patch_resp.status_code in (429, 500, 502, 503, 504):
+     time.sleep(0.5)
+     continue
+    break
+   except Exception as patch_err:
+    last_patch_err = str(patch_err)
+    print(f"[⚠️ GDRIVE SPREADSHEET IN-PLACE PATCH WARNING] ({clean_gd_id}, attempt {attempt + 1}): {patch_err}")
+    if attempt == 0:
+     time.sleep(0.4)
+     continue
+  if not patch_not_found:
+   raise RuntimeError(
+   f"In-place Google Drive PATCH failed for '{gdrive_fname}' ({clean_gd_id}): {last_patch_err or 'transient error'}. "
+   "Refusing to upload a duplicate copy."
+   )
+ # 1b. Before creating a brand-new .xlsx file, check if the target folder already has an active file with this exact name
+ try:
+  lookup_parent = (parent_folder_id or "").strip() or _ensure_drive_folder_for_scope("")
+  if lookup_parent:
+   escaped_name = safe_orig.replace("'", "\\'")
+   q_find = (
+   f"'{lookup_parent}' in parents and trashed=false "
+   f"and mimeType != 'application/vnd.google-apps.folder' and name = '{escaped_name}'"
+   )
+   find_resp = HTTP_SESSION.get(
+   "https://www.googleapis.com/drive/v3/files",
+   headers={"Authorization": f"Bearer {acc_tok}"},
+   params={
+   "q": q_find,
+   "fields": "files(id,name,modifiedTime,size,webViewLink)",
+   "orderBy": "modifiedTime desc",
+   "pageSize": 5
+   },
+   timeout=15
+   )
+   if find_resp.status_code == 200:
+    found_files = (find_resp.json() or {}).get("files") or []
+    existing_same_name_id = str((found_files[0] or {}).get("id") or "").strip() if found_files else ""
+    if existing_same_name_id and existing_same_name_id != clean_gd_id:
+     patch_url_reuse = (
+     f"https://www.googleapis.com/upload/drive/v3/files/{urllib.parse.quote(existing_same_name_id, safe='')}"
+     f"?uploadType=media&supportsAllDrives=true&fields=id,name,mimeType,modifiedTime,md5Checksum,size,webViewLink"
+     )
+     p_reuse = HTTP_SESSION.patch(
+     patch_url_reuse,
+     headers={
+     "Authorization": f"Bearer {acc_tok}",
+     "Content-Type": XLSX_MIME_TYPE,
+     "Content-Length": str(len(xlsx_bytes)),
+     "Cache-Control": "no-cache"
+     },
+     data=xlsx_bytes,
+     timeout=45
+     )
+     if p_reuse.status_code in (200, 201):
+      meta = p_reuse.json() or {}
+      gd_id = str(meta.get("id") or existing_same_name_id).strip()
+      if sheets:
+       threading.Thread(
+       target=_push_live_cells_to_google_sheets_api,
+       args=(gd_id, sheets, wb_ref),
+       daemon=True
+       ).start()
+      return {
+      "gdrive_file_id": gd_id,
+      "gdrive_file_name": str(meta.get("name") or gdrive_fname),
+      "gdrive_modified_time": str(meta.get("modifiedTime") or ""),
+      "gdrive_md5": str(meta.get("md5Checksum") or ""),
+      "web_view_link": str(meta.get("webViewLink") or f"https://drive.google.com/file/d/{gd_id}/view"),
+      "mime_type": str(meta.get("mimeType") or XLSX_MIME_TYPE)
+      }
+ except Exception:
+  pass
  # 2. Otherwise upload a new .xlsx file into the target Google Drive Vault folder (root or user subfolder)
  up_res = upload_media_to_gdrive(
  file_bytes=xlsx_bytes,
@@ -2666,22 +2746,35 @@ owner_scope: str = ""
  existing_ids = {str(x.get("file_id") or "") for x in existing_files}
  clean_fid = (py_file_id or "").strip()
  gd_id = str(gdrive_info.get("gdrive_file_id") or "").strip()
+ lower_fn = str(filename or "Spreadsheet.xlsx").strip().lower()
  target_idx = -1
+ duplicate_same_name_indices: List[int] = []
  for idx, f_entry in enumerate(existing_files):
   if _record_owner_scope(f_entry) != clean_scope:
    continue
-  if clean_fid and str(f_entry.get("file_id") or "") == clean_fid:
-   target_idx = idx
-   break
-  if gd_id and str(f_entry.get("gdrive_file_id") or "") == gd_id:
-   target_idx = idx
-   clean_fid = str(f_entry.get("file_id") or clean_fid)
-   break
+  entry_fid = str(f_entry.get("file_id") or "").strip()
+  entry_gd = str(f_entry.get("gdrive_file_id") or "").strip()
+  entry_fn = str(f_entry.get("filename") or "").strip().lower()
+  is_id_match = (clean_fid and entry_fid == clean_fid) or (gd_id and entry_gd == gd_id)
+  is_same_sheet_name = bool(lower_fn and entry_fn == lower_fn and lower_fn.endswith((".xlsx", ".xls")))
+  if is_id_match:
+   if target_idx < 0:
+    target_idx = idx
+    if not clean_fid and entry_fid:
+     clean_fid = entry_fid
+   else:
+    duplicate_same_name_indices.append(idx)
+  elif is_same_sheet_name:
+   if target_idx < 0:
+    target_idx = idx
+    if not clean_fid and entry_fid:
+     clean_fid = entry_fid
+   else:
+    duplicate_same_name_indices.append(idx)
  if not clean_fid:
   clean_fid = _generate_python_automation_file_id(existing_ids)
  stream_u = f"/api/files/{clean_fid}/stream"
  now_manila = datetime.now(manila_tz)
- lower_fn = str(filename or "Spreadsheet.xlsx").lower()
  mime_str = XLS_MIME_TYPE if lower_fn.endswith(".xls") else XLSX_MIME_TYPE
  record = {
  "file_id": clean_fid,
@@ -2711,6 +2804,9 @@ owner_scope: str = ""
   if prev_notes:
    record["notes"] = prev_notes
   existing_files[target_idx] = record
+  for dup_i in sorted(set(duplicate_same_name_indices), reverse=True):
+   if dup_i != target_idx and 0 <= dup_i < len(existing_files):
+    existing_files.pop(dup_i)
  else:
   existing_files.insert(0, record)
  with FILES_VAULT_LOCK:
