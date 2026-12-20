@@ -7,14 +7,7 @@
     "comment.received": false,
     "email.received": false,
     "sms.received": false,
-    "sms.sent": false,
-    "calendar.scheduled": false,
-    "calendar.rescheduled": false,
-    "calendar.cancelled": false,
-    "contact.saved": false,
-    "post.scheduled": false,
-    "email.batch": false,
-    "payment.completed": false
+    "sms.sent": false
   },
   "nodes": [
     {

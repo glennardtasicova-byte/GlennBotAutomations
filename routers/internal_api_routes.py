@@ -1396,17 +1396,19 @@ override_secret: Optional[str] = None
    is_batch_email_evt = (event_type == "email.batch")
    is_payment_evt = (event_type == "payment.completed")
    is_voice_evt = (event_type == "voice.received")
+   wf_j_raw = wf.get("workflow_json") if isinstance(wf.get("workflow_json"), dict) else {}
+   wf_j_no_evts = {k: v for k, v in wf_j_raw.items() if k != "events"}
    wf_raw_low = (
-   f"{wf.get('name', '')} {wf_path} {wf_url} {json.dumps(wf.get('workflow_json') or {}, ensure_ascii=False)}"
+   f"{wf.get('name', '')} {wf_path} {wf_url} {json.dumps(wf_j_no_evts, ensure_ascii=False)}"
    ).lower()
-   is_batch_email_wf = any(
-   k in wf_raw_low for k in ("compose.xlsx", "portfolio_sys03", "portfolio-sys03", "save_custom_message", "queue_batch_waiting", "send_and_mark_done", "batchrowkey", "email.batch")
-   )
-   is_payment_wf = any(
-   k in wf_raw_low for k in ("paid customer.xlsx", "portfolio_sys04", "paypal-paid-customer", "paypal_paid_customer")
-   )
    is_voice_wf = any(
    k in wf_raw_low for k in ("voice-call-ai-agent", "/api/v1/voice/transcribe", "/api/v1/voice/synthesize", "auto reply to voice")
+   )
+   is_batch_email_wf = (not is_voice_wf) and any(
+   k in wf_raw_low for k in ("compose.xlsx", "portfolio_sys03", "portfolio-sys03", "save_custom_message", "queue_batch_waiting", "send_and_mark_done", "batchrowkey", "email.batch")
+   )
+   is_payment_wf = (not is_voice_wf) and any(
+   k in wf_raw_low for k in ("paid customer.xlsx", "portfolio_sys04", "paypal-paid-customer", "paypal_paid_customer")
    )
    has_batch_evt_flag = bool(wf_evts.get("email.batch", False) or wf_evts.get("portfolio.batch_email", False))
    has_payment_evt_flag = bool(wf_evts.get("payment.completed", False))

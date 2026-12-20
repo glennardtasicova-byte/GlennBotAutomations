@@ -2939,12 +2939,22 @@ wait_for_completion: bool = False
    evts = wf.get("events") if isinstance(wf.get("events"), dict) else {}
    has_explicit_evts = any(bool(v) for v in evts.values())
    is_sms_evt = event_type in ("sms.sent", "sms.received")
-   raw_wf_low = json.dumps(wf_json, ensure_ascii=False).lower()
+   wf_no_evts = {k: v for k, v in wf_json.items() if k != "events"}
+   raw_wf_low = json.dumps(wf_no_evts, ensure_ascii=False).lower()
+   is_voice_wf = (
+   _canonical_automation_slot(wf) == "glennbot_voice_auto_reply"
+   or "voice-call-ai-agent" in raw_wf_low
+   or "/api/v1/voice/transcribe" in raw_wf_low
+   or "/api/v1/voice/synthesize" in raw_wf_low
+   )
    is_batch_email_wf = (
+   not is_voice_wf
+   and (
    _canonical_automation_slot(wf) == "glennbot_portfolio_batch_email"
    or "compose.xlsx" in raw_wf_low
    or "portfolio-sys03" in raw_wf_low
    or "email.batch" in raw_wf_low
+   )
    )
    if is_batch_email_wf and event_type not in ("email.batch", "n8n.test"):
     continue
@@ -2952,21 +2962,18 @@ wait_for_completion: bool = False
    if event_type == "email.batch" and not is_batch_email_wf and not has_batch_evt:
     continue
    is_paid_customer_wf = (
+   not is_voice_wf
+   and (
    _canonical_automation_slot(wf) == "glennbot_portfolio_paid_customer"
    or "paid customer.xlsx" in raw_wf_low
    or "paypal-paid-customer" in raw_wf_low
    or "portfolio_sys04_paypal_paid_customer" in raw_wf_low
    )
+   )
    if is_paid_customer_wf and event_type not in ("payment.completed", "n8n.test"):
     continue
    if event_type == "payment.completed" and not is_paid_customer_wf and not evts.get("payment.completed", False):
     continue
-   is_voice_wf = (
-   _canonical_automation_slot(wf) == "glennbot_voice_auto_reply"
-   or "voice-call-ai-agent" in raw_wf_low
-   or "/api/v1/voice/transcribe" in raw_wf_low
-   or "/api/v1/voice/synthesize" in raw_wf_low
-   )
    if is_voice_wf and event_type not in ("voice.received", "n8n.test"):
     continue
    if event_type == "voice.received" and not is_voice_wf and not evts.get("voice.received", False):

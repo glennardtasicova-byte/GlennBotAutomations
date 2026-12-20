@@ -397,6 +397,86 @@ class TestVoiceAgentServiceAndRoutes(unittest.TestCase):
         self.assertEqual(body_c["status"], "workflow_inactive")
         self.assertEqual(body_c["orchestrator"], "none")
 
+    def test_07_real_dispatch_ignores_false_email_batch_key_in_voice_workflow_events(self):
+        wf_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "Portfolio_SYS02_Auto_Reply_Voice_Call_Workflow.json",
+        )
+        with open(wf_path, "r", encoding="utf-8") as f:
+            wf_json = json.load(f)
+
+        # Simulate the exact DB-saved JSON that had `"email.batch": false` inside workflow_json["events"]
+        wf_with_false_batch = json.loads(json.dumps(wf_json))
+        wf_with_false_batch["events"]["email.batch"] = False
+        wf_with_false_batch["events"]["payment.completed"] = False
+
+        saved_canvas_state = {
+            "loaded": True,
+            "workflows": [
+                {
+                    "id": "auto_wf_voice_live_01",
+                    "name": "Auto reply to Voice Calls (GlennBot Automations)",
+                    "active": True,
+                    "events": {"voice.received": True, "email.batch": False},
+                    "workflow_json": wf_with_false_batch,
+                }
+            ],
+            "execution_history": [],
+        }
+
+        fake_wav_b64 = base64.b64encode(b"RIFF" + (b"\x00" * 4) + b"WAVE" + (b"\x00" * 32)).decode("ascii")
+
+        with (
+            patch("routers.automations_routes._load_automations_canvas_state", return_value=saved_canvas_state),
+            patch("routers.automations_routes._read_spreadsheet_cells_sync", return_value={"status": "success", "rows": [], "cells": {}, "next_empty_row": 2}),
+            patch("routers.automations_routes._append_spreadsheet_row_sync", return_value={"status": "success", "appended_row_number": 2}),
+            patch("services.rag_vector_service.run_rag_search_payload", return_value={"status": "success", "count": 1, "matches": [{"rowNumber": 2, "keywordsRaw": "n8n", "answerGuide": "We build n8n workflows.", "similarity": 0.9}], "rows": []}),
+            patch("routers.automations_routes._execute_glennbot_ask_ai_core", return_value={"status": "success", "reply": "Hi! I build custom n8n workflows.", "model": "gemini-3.5-flash"}),
+            patch("services.voice_agent_service.execute_voice_synthesize_tool", return_value={"status": "success", "reply_text": "Hi! I build custom n8n workflows.", "audio_base64": fake_wav_b64, "audio_mime_type": "audio/wav", "tts_provider": "gemini-3.8-flash-lite-tts", "voice_name": "Kore", "wants_booking": False}),
+        ):
+            status_code, out = dispatch_voice_turn_via_workflow(
+                {"transcript": "What do you build?", "session_id": "real_e2e_01", "caller_name": "Glenn"}
+            )
+        self.assertEqual(status_code, 200, f"Expected 200 from real Automations Modal dispatch, got {status_code}: {out}")
+        self.assertEqual(out.get("orchestrator"), "automations_modal")
+        self.assertEqual(out.get("session_id"), "real_e2e_01")
+        self.assertEqual(out.get("audio_base64"), fake_wav_b64)
+
+        # Also verify real n8n dispatcher fires on voice.received even when workflow_json.events has email.batch: False!
+        class _MockN8nResp:
+            status_code = 200
+            text = '{"status":"success","reply_text":"Hi from n8n!","wants_booking":false}'
+
+            def json(self):
+                return json.loads(self.text)
+
+        orig_n8n_wfs = list(internal_routes.INTERNAL_API_STATE.get("n8n_workflows") or [])
+        try:
+            internal_routes.INTERNAL_API_STATE["n8n_workflows"] = [
+                {
+                    "id": "n8n_voice_01",
+                    "name": "Auto reply to Voice Calls (GlennBot Automations)",
+                    "enabled": True,
+                    "webhook_url": "https://n8n.example.test/webhook/glennbot-automations-voice-call-ai-agent",
+                    "webhook_path": "glennbot-automations-voice-call-ai-agent",
+                    "events": {"voice.received": True, "email.batch": False},
+                    "workflow_json": wf_with_false_batch,
+                }
+            ]
+            with (
+                patch("routers.internal_api_routes._load_internal_api_state", return_value=internal_routes.INTERNAL_API_STATE),
+                patch("routers.internal_api_routes.N8N_HTTP_SESSION.post", return_value=_MockN8nResp()),
+                patch("routers.automations_routes._load_automations_canvas_state", return_value={"loaded": True, "workflows": [], "execution_history": []}),
+            ):
+                code_n8n, out_n8n = dispatch_voice_turn_via_workflow(
+                    {"transcript": "Test n8n voice!", "session_id": "real_n8n_01"}
+                )
+            self.assertEqual(code_n8n, 200, f"Expected 200 from real n8n dispatch, got {code_n8n}: {out_n8n}")
+            self.assertEqual(out_n8n.get("orchestrator"), "n8n")
+            self.assertEqual(out_n8n.get("reply_text"), "Hi from n8n!")
+        finally:
+            internal_routes.INTERNAL_API_STATE["n8n_workflows"] = orig_n8n_wfs
+
 
 if __name__ == "__main__":
     unittest.main()

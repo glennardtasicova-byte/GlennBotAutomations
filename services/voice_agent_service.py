@@ -778,7 +778,7 @@ def get_voice_agent_status() -> Dict[str, Any]:
             rag_info = {
                 "pgvector_enabled": bool(st.get("pgvector_enabled")),
                 "search_engine": st.get("search_engine") or "pgvector_hnsw",
-                "chunk_count": int(st.get("chunk_count") or st.get("total_chunks") or 0),
+                "chunk_count": int(st.get("indexed_chunks") or st.get("chunk_count") or st.get("total_chunks") or 0),
             }
     except Exception:
         pass
