@@ -213,6 +213,267 @@ def _normalize_vapi_call_summary(raw_call: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+_STD_EMAIL_RE = re.compile(r"\b([a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,12})\b")
+_STRICT_EMAIL_RE = re.compile(r"^[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,12}$")
+_PHONE_CANDIDATE_RE = re.compile(r"(?:\+?\d[\d\s().-]{7,18}\d)")
+
+_COMMON_EMAIL_DOMAIN_FIXES = {
+    "gmail": "gmail.com",
+    "g mail": "gmail.com",
+    "g-mail": "gmail.com",
+    "gee mail": "gmail.com",
+    "jimail": "gmail.com",
+    "gmail com": "gmail.com",
+    "gmail.con": "gmail.com",
+    "gmail.co": "gmail.com",
+    "yahoo": "yahoo.com",
+    "yahoo com": "yahoo.com",
+    "yahoo.con": "yahoo.com",
+    "outlook": "outlook.com",
+    "outlook com": "outlook.com",
+    "hotmail": "hotmail.com",
+    "hotmail com": "hotmail.com",
+    "icloud": "icloud.com",
+    "icloud com": "icloud.com",
+    "protonmail": "protonmail.com",
+    "proton": "proton.me",
+}
+
+_SPOKEN_DIGIT_WORDS = {
+    "zero": "0",
+    "oh": "0",
+    "one": "1",
+    "two": "2",
+    "three": "3",
+    "four": "4",
+    "five": "5",
+    "six": "6",
+    "seven": "7",
+    "eight": "8",
+    "nine": "9",
+}
+
+_SPOKEN_EMAIL_LOCAL_STOPWORDS = {
+    "is", "my", "email", "address", "it", "its", "thats", "that", "to", "for", "send",
+    "the", "use", "like", "as", "in", "at", "yes", "yeah", "yep", "ok", "okay", "sure",
+    "correct", "right", "tama", "po", "yung", "ung", "ang", "ko", "akin", "sige", "confirm",
+    "spelled", "spell", "letter", "letters", "number", "numbers", "with", "on", "of",
+}
+
+
+def _clean_spoken_email_candidate(raw_local: str, raw_domain: str) -> str:
+    local = str(raw_local or "").lower().strip()
+    domain = str(raw_domain or "").lower().strip()
+    if not local or not domain:
+        return ""
+
+    # Normalize spoken punctuation inside local part
+    local = re.sub(r"\b(underscore|under score)\b", "_", local)
+    local = re.sub(r"\b(dash|hyphen|minus)\b", "-", local)
+    local = re.sub(r"\b(dot|period|point)\b", ".", local)
+
+    # Convert spoken digit words (e.g., "four three two one") into digits when part of email local
+    tokens = [t for t in re.split(r"[\s,;/]+", local) if t]
+    # Keep trailing relevant tokens (drop leading conversational filler words)
+    trimmed_tokens: List[str] = []
+    for tok in reversed(tokens):
+        if tok in (".", "_", "-"):
+            trimmed_tokens.append(tok)
+            continue
+        clean_tok = tok.strip(",!?;:\"'()[]")
+        if not clean_tok:
+            continue
+        if clean_tok in _SPOKEN_EMAIL_LOCAL_STOPWORDS and trimmed_tokens:
+            break
+        if clean_tok in _SPOKEN_EMAIL_LOCAL_STOPWORDS and not trimmed_tokens:
+            continue
+        mapped = _SPOKEN_DIGIT_WORDS.get(clean_tok, clean_tok)
+        trimmed_tokens.append(mapped)
+        if len(trimmed_tokens) >= 24:
+            break
+    trimmed_tokens.reverse()
+    if not trimmed_tokens:
+        return ""
+
+    # Collapse hyphenated/spaced spelled-out letters like "d-a-r-r-e-n" -> "darren"
+    joined_local = ""
+    for idx, tok in enumerate(trimmed_tokens):
+        # Turn "a-b-c-d" (single-letter hyphenated spelling) into "abcd"
+        if re.fullmatch(r"[a-z0-9](?:-[a-z0-9]){2,}", tok):
+            tok = tok.replace("-", "")
+        joined_local += tok
+
+    joined_local = re.sub(r"[^a-z0-9._%+-]", "", joined_local)
+    joined_local = re.sub(r"\.{2,}", ".", joined_local).strip(".")
+    if not joined_local or len(joined_local) > 64:
+        return ""
+
+    # Normalize spoken domain part
+    domain = re.sub(r"\b(dot|period|point)\b", ".", domain)
+    domain = re.sub(r"\s*\.\s*", ".", domain)
+    domain = re.sub(r"[,!?;:\"'()\[\]]+", " ", domain).strip()
+    # Keep only the first 1-3 domain tokens (stop at conversational words after TLD)
+    domain_compact = re.sub(r"\s+", " ", domain).strip()
+    # Try known provider fixes first
+    first_two = " ".join(domain_compact.split()[:2])
+    first_one = domain_compact.split()[0] if domain_compact.split() else ""
+    if first_two in _COMMON_EMAIL_DOMAIN_FIXES:
+        clean_domain = _COMMON_EMAIL_DOMAIN_FIXES[first_two]
+    elif first_one in _COMMON_EMAIL_DOMAIN_FIXES:
+        clean_domain = _COMMON_EMAIL_DOMAIN_FIXES[first_one]
+    else:
+        # Handle "g mail.com" or "example.com"
+        d_no_space = re.sub(r"\bg\s*mail\b", "gmail", domain_compact)
+        m_dom = re.search(r"([a-z0-9-]+(?:\.[a-z0-9-]+)+)", d_no_space)
+        clean_domain = m_dom.group(1) if m_dom else ""
+
+    if clean_domain.endswith(".con"):
+        clean_domain = clean_domain[:-4] + ".com"
+
+    candidate = f"{joined_local}@{clean_domain}".lower()
+    if _STRICT_EMAIL_RE.match(candidate):
+        return candidate
+    return ""
+
+
+def _extract_normalized_emails_from_text(text: str) -> List[Dict[str, Any]]:
+    """
+    Extracts both literal emails and STT-garbled spoken emails (e.g.
+    'd a r r e n 4 3 2 1 at g mail dot com') from call transcripts.
+    """
+    raw = str(text or "")
+    if not raw.strip():
+        return []
+
+    found: Dict[str, Dict[str, Any]] = {}
+
+    def _add(email_val: str, source_snippet: str, was_reconstructed: bool) -> None:
+        em = str(email_val or "").strip().lower()
+        if not _STRICT_EMAIL_RE.match(em):
+            return
+        if em not in found:
+            found[em] = {
+                "email": em,
+                "raw_match": source_snippet.strip()[:140],
+                "reconstructed": bool(was_reconstructed),
+            }
+        elif not was_reconstructed:
+            found[em]["reconstructed"] = False
+
+    # 1. Standard literal email addresses (with common .con typo fix)
+    for m in _STD_EMAIL_RE.finditer(raw):
+        matched = m.group(1)
+        fixed = matched.lower()
+        was_fixed = False
+        if fixed.endswith(".con"):
+            fixed = fixed[:-4] + ".com"
+            was_fixed = True
+        _add(fixed, matched, was_fixed)
+
+    # 2. Spoken / spelled-out emails using "at" or "@" with spaced/garbled STT text
+    spoken_re = re.compile(
+        r"([a-zA-Z0-9._%+ -]{2,90}?)\s*(?:@|\bat\b|\bat sign\b)\s*"
+        r"((?:g\s*mail|gmail|yahoo|outlook|hotmail|icloud|proton(?:mail)?|[a-zA-Z0-9-]{2,30})\s*(?:\.|dot|period|point)?\s*(?:com|con|net|org|edu|gov|ph|co|io|me)?\b(?:\s*(?:\.|dot)\s*(?:ph|uk|au|sg)\b)?)",
+        re.IGNORECASE,
+    )
+    for m in spoken_re.finditer(raw):
+        cand = _clean_spoken_email_candidate(m.group(1), m.group(2))
+        if cand:
+            literal_same = cand in raw.lower()
+            _add(cand, m.group(0), not literal_same)
+
+    return list(found.values())
+
+
+def _extract_call_automation_data(
+    raw_call: Dict[str, Any],
+    messages: List[Dict[str, Any]],
+    transcript: str,
+    summary: str,
+) -> Dict[str, Any]:
+    analysis = raw_call.get("analysis") if isinstance(raw_call.get("analysis"), dict) else {}
+    structured = analysis.get("structuredData") if isinstance(analysis.get("structuredData"), dict) else {}
+    customer = raw_call.get("customer") if isinstance(raw_call.get("customer"), dict) else {}
+
+    # Gather text chunks in priority order (structuredData -> messages -> transcript -> summary)
+    all_candidates: List[Dict[str, Any]] = []
+    seen_emails = set()
+
+    def _collect_from(text_val: str, from_structured: bool = False) -> None:
+        for item in _extract_normalized_emails_from_text(text_val):
+            em = item["email"]
+            if em not in seen_emails:
+                seen_emails.add(em)
+                all_candidates.append({
+                    "email": em,
+                    "raw_match": item["raw_match"],
+                    "reconstructed": False if from_structured else item["reconstructed"],
+                    "source": "structured_data" if from_structured else "transcript",
+                })
+
+    for k in ("email", "caller_email", "customer_email", "contact_email"):
+        val = structured.get(k)
+        if isinstance(val, str) and val.strip():
+            _collect_from(val, from_structured=True)
+
+    # Scan messages from latest to earliest so a corrected/confirmed email at the end wins
+    for msg in reversed(messages or []):
+        _collect_from(str(msg.get("message") or ""))
+    _collect_from(transcript)
+    _collect_from(summary)
+
+    combined_text = " ".join([
+        transcript,
+        summary,
+        " ".join(str(m.get("message") or "") for m in (messages or [])),
+    ])
+    mentions_email = bool(
+        re.search(r"\b(email|e-mail|gmail|yahoo|outlook|hotmail|icloud)\b|@", combined_text, re.IGNORECASE)
+    )
+
+    primary_email = all_candidates[0]["email"] if all_candidates else ""
+    any_reconstructed = any(c.get("reconstructed") for c in all_candidates)
+    multiple_emails = len(all_candidates) > 1
+    structured_confirmed = structured.get("email_confirmed")
+
+    email_warning = ""
+    if mentions_email and not primary_email:
+        email_warning = "Email was mentioned in the call, but STT transcription did not form a valid email address. Verify recording before triggering n8n."
+    elif multiple_emails:
+        email_warning = f"Multiple email spellings detected ({len(all_candidates)}). Verify the right one before using in automations."
+    elif primary_email and any_reconstructed and structured_confirmed is not True:
+        email_warning = "Email was normalized from spoken STT transcript — double-check spelling before sending automated emails."
+
+    # Phone extraction
+    phone = str(structured.get("phone") or structured.get("caller_phone") or customer.get("number") or "").strip()
+    if not phone:
+        m_phone = _PHONE_CANDIDATE_RE.search(combined_text)
+        if m_phone:
+            digits = re.sub(r"\D", "", m_phone.group(0))
+            if 10 <= len(digits) <= 15:
+                phone = m_phone.group(0).strip()
+
+    caller_name = str(
+        structured.get("caller_name")
+        or structured.get("name")
+        or structured.get("customer_name")
+        or customer.get("name")
+        or ""
+    ).strip()
+
+    return {
+        "caller_name": caller_name,
+        "email": primary_email,
+        "email_candidates": all_candidates,
+        "email_confirmed": structured_confirmed if isinstance(structured_confirmed, bool) else None,
+        "email_needs_verification": bool(email_warning),
+        "email_warning": email_warning,
+        "mentions_email": mentions_email,
+        "phone": phone,
+        "intent": str(structured.get("intent") or "").strip(),
+    }
+
+
 def _normalize_vapi_call_detail(raw_call: Dict[str, Any]) -> Dict[str, Any]:
     base = _normalize_vapi_call_summary(raw_call)
     artifact = raw_call.get("artifact") if isinstance(raw_call.get("artifact"), dict) else {}
@@ -225,12 +486,16 @@ def _normalize_vapi_call_detail(raw_call: Dict[str, Any]) -> Dict[str, Any]:
         if val is not None:
             safe_cost_breakdown[key] = val
 
+    transcript_text = str(artifact.get("transcript") or raw_call.get("transcript") or "").strip()
+    messages = _normalize_vapi_messages(raw_call)
+
     base.update({
-        "transcript": str(artifact.get("transcript") or raw_call.get("transcript") or "").strip(),
-        "messages": _normalize_vapi_messages(raw_call),
+        "transcript": transcript_text,
+        "messages": messages,
         "cost_breakdown": safe_cost_breakdown,
         "success_evaluation": str(analysis.get("successEvaluation") or "").strip(),
         "structured_data": analysis.get("structuredData") if isinstance(analysis.get("structuredData"), dict) else None,
+        "extracted_data": _extract_call_automation_data(raw_call, messages, transcript_text, base.get("summary") or ""),
     })
     return base
 
@@ -580,6 +845,45 @@ class VapiAssistantUpdatePayload(BaseModel):
     system_prompt: Optional[str] = None
     first_message: Optional[str] = None
     name: Optional[str] = None
+    enable_lead_structured_data: Optional[bool] = None
+
+
+def _build_lead_structured_data_plan() -> Dict[str, Any]:
+    """
+    VAPI native analysisPlan.structuredDataPlan schema so VAPI's post-call LLM
+    reconstructs & outputs clean, automation-ready JSON (email, phone, caller_name)
+    for n8n and GlennBot Automations Modal.
+    """
+    return {
+        "enabled": True,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Extract verified caller contact details from the call transcript into strict JSON. "
+                    "For email addresses: carefully reconstruct spelled-out letters, digits, 'at', 'dot', 'underscore', and 'dash' "
+                    "(for example, 'd a r r e n 4 3 2 1 at g mail dot com' -> 'darren4321@gmail.com'), fix obvious STT spacing/typos, "
+                    "and prefer the final spelling confirmed by the caller. Output empty string if not provided."
+                ),
+            },
+            {
+                "role": "user",
+                "content": "Here is the transcript:\n\n{{transcript}}",
+            },
+        ],
+        "schema": {
+            "type": "object",
+            "properties": {
+                "caller_name": {"type": "string", "description": "Full name of the caller if mentioned."},
+                "email": {"type": "string", "description": "Clean lowercase verified email address (no spaces)."},
+                "email_confirmed": {"type": "boolean", "description": "True only if the assistant read back the email and the caller confirmed it."},
+                "phone": {"type": "string", "description": "Caller phone number if provided."},
+                "intent": {"type": "string", "description": "Short summary of what the caller wants (e.g., booking, inquiry, quotation)."},
+                "notes": {"type": "string", "description": "Key automation details (preferred date/time, service requested)."},
+            },
+            "required": ["caller_name", "email", "email_confirmed", "phone", "intent"],
+        },
+    }
 
 
 def _extract_assistant_system_prompt(raw_assistant: Dict[str, Any]) -> str:
@@ -711,7 +1015,13 @@ def _build_default_voice_script_template(knowledge_block: str) -> str:
         "- Speak naturally, warmly, and concisely (1 to 3 short spoken sentences per turn).\n"
         "- Match the caller's language automatically (English, Tagalog, or Taglish).\n"
         "- Never read raw URLs, markdown symbols, bullet points, or code punctuation aloud.\n"
-        "- Stay strictly grounded in the Script.xlsx Knowledge Base below. If a caller asks something not covered below, politely say you will pass their note to Glennard and ask for their name and best contact detail."
+        "- Stay strictly grounded in the Script.xlsx Knowledge Base below. If a caller asks something not covered below, politely say you will pass their note to Glennard and ask for their name and best contact detail.\n"
+        "\n"
+        "Strict Email & Contact Accuracy Rules (Critical for Automations):\n"
+        "- Whenever you ask for or receive an email address, ALWAYS ask the caller to spell the username letter-by-letter (and say numbers digit-by-digit) so there are zero spelling mistakes.\n"
+        "- After hearing an email address, ALWAYS repeat it back clearly letter-by-letter (e.g. 'Let me double-check: g-l-e-n-n-4-3-2-1 at gmail dot com — tama po ba?') and wait for explicit Yes/Tama confirmation.\n"
+        "- If a letter sounds unclear (like B/V, M/N, S/F, P/T), clarify immediately using simple words (e.g. 'B as in Boy or V as in Victor?').\n"
+        "- Also read back phone numbers, full names, and preferred booking dates/times for confirmation before ending the call."
     )
     return f"{persona}\n\n{knowledge_block}".strip()
 
@@ -813,6 +1123,9 @@ async def api_get_vapi_assistant_prompt(request: Request):
 
     model_obj = raw.get("model") if isinstance(raw.get("model"), dict) else {}
     voice_obj = raw.get("voice") if isinstance(raw.get("voice"), dict) else {}
+    analysis_plan = raw.get("analysisPlan") if isinstance(raw.get("analysisPlan"), dict) else {}
+    structured_plan = analysis_plan.get("structuredDataPlan") if isinstance(analysis_plan.get("structuredDataPlan"), dict) else {}
+    has_structured_plan = bool(structured_plan.get("enabled") and isinstance(structured_plan.get("schema"), dict))
     script_rows = _load_live_script_xlsx_rows()
 
     return {
@@ -826,6 +1139,7 @@ async def api_get_vapi_assistant_prompt(request: Request):
             "model_name": str(model_obj.get("model") or "").strip(),
             "voice_provider": str(voice_obj.get("provider") or "").strip(),
             "voice_id": str(voice_obj.get("voiceId") or "").strip(),
+            "lead_structured_data_enabled": has_structured_plan,
         },
         "script_rows_count": len(script_rows),
         "marker_start": _SCRIPT_BLOCK_START,
@@ -851,10 +1165,15 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
             content={"status": "error", "message": "Invalid VAPI_ASSISTANT_ID format in .env."},
         )
 
-    if payload.system_prompt is None and payload.first_message is None and payload.name is None:
+    if (
+        payload.system_prompt is None
+        and payload.first_message is None
+        and payload.name is None
+        and payload.enable_lead_structured_data is None
+    ):
         return JSONResponse(
             status_code=400,
-            content={"status": "error", "message": "Provide system_prompt, first_message, or name to update."},
+            content={"status": "error", "message": "Provide system_prompt, first_message, name, or enable_lead_structured_data to update."},
         )
 
     if payload.system_prompt is not None and len(payload.system_prompt) > _MAX_SYSTEM_PROMPT_CHARS:
@@ -880,8 +1199,8 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
     if payload.name is not None and payload.name.strip():
         patch_body["name"] = payload.name.strip()[:120]
 
-    # Fetch existing assistant model before PATCHing system prompt so provider/model/tools are strictly preserved
-    if payload.system_prompt is not None:
+    # Fetch existing assistant before PATCHing model or analysisPlan so unrelated fields stay strictly preserved
+    if payload.system_prompt is not None or payload.enable_lead_structured_data is not None:
         try:
             cur_resp = HTTP_SESSION.get(
                 f"{cfg['base_url']}/assistant/{cfg['assistant_id']}",
@@ -902,8 +1221,20 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
             cur_raw = cur_resp.json()
         except Exception:
             cur_raw = {}
-        existing_model = cur_raw.get("model") if isinstance(cur_raw, dict) and isinstance(cur_raw.get("model"), dict) else {}
-        patch_body["model"] = _build_updated_model_payload(existing_model, payload.system_prompt.strip())
+
+        if payload.system_prompt is not None:
+            existing_model = cur_raw.get("model") if isinstance(cur_raw, dict) and isinstance(cur_raw.get("model"), dict) else {}
+            patch_body["model"] = _build_updated_model_payload(existing_model, payload.system_prompt.strip())
+
+        if payload.enable_lead_structured_data is not None:
+            existing_analysis = dict(cur_raw.get("analysisPlan")) if isinstance(cur_raw, dict) and isinstance(cur_raw.get("analysisPlan"), dict) else {}
+            if payload.enable_lead_structured_data:
+                existing_analysis["structuredDataPlan"] = _build_lead_structured_data_plan()
+            else:
+                cur_sdp = dict(existing_analysis.get("structuredDataPlan")) if isinstance(existing_analysis.get("structuredDataPlan"), dict) else {}
+                cur_sdp["enabled"] = False
+                existing_analysis["structuredDataPlan"] = cur_sdp
+            patch_body["analysisPlan"] = existing_analysis
 
     try:
         patch_resp = HTTP_SESSION.patch(
@@ -942,6 +1273,10 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
 
     model_obj = updated_raw.get("model") if isinstance(updated_raw, dict) and isinstance(updated_raw.get("model"), dict) else {}
     voice_obj = updated_raw.get("voice") if isinstance(updated_raw, dict) and isinstance(updated_raw.get("voice"), dict) else {}
+    updated_analysis = updated_raw.get("analysisPlan") if isinstance(updated_raw, dict) and isinstance(updated_raw.get("analysisPlan"), dict) else {}
+    updated_sdp = updated_analysis.get("structuredDataPlan") if isinstance(updated_analysis.get("structuredDataPlan"), dict) else {}
+    has_structured_plan = bool(updated_sdp.get("enabled") and isinstance(updated_sdp.get("schema"), dict))
+
     return {
         "status": "success",
         "message": "VAPI Assistant prompt saved live.",
@@ -954,6 +1289,7 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
             "model_name": str(model_obj.get("model") or "").strip(),
             "voice_provider": str(voice_obj.get("provider") or "").strip(),
             "voice_id": str(voice_obj.get("voiceId") or "").strip(),
+            "lead_structured_data_enabled": has_structured_plan,
         },
     }
 

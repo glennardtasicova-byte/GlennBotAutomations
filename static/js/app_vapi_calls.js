@@ -18,7 +18,7 @@ const vapiCallsState = {
  promptLoaded: false,
  promptLoading: false,
  promptSaving: false,
- promptOriginal: { first_message: '', system_prompt: '', name: '' },
+ promptOriginal: { first_message: '', system_prompt: '', name: '', lead_structured_data_enabled: false },
  scriptRowsCount: 0,
  markerStart: '--- SCRIPT.XLSX KNOWLEDGE BASE START ---',
  markerEnd: '--- SCRIPT.XLSX KNOWLEDGE BASE END ---',
@@ -391,6 +391,86 @@ function renderVapiCallDetail(call) {
   `
   : '';
 
+ const ext = (call && typeof call.extracted_data === 'object' && call.extracted_data) ? call.extracted_data : null;
+ const hasExtracted = Boolean(
+  ext && (ext.email || ext.phone || ext.caller_name || ext.intent || ext.email_warning || (call.structured_data && Object.keys(call.structured_data).length))
+ );
+ let extractedHtml = '';
+ if (hasExtracted) {
+  const emailBadge = ext.email
+   ? (ext.email_confirmed === true
+    ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/45 text-[10px] font-bold text-emerald-200 whitespace-nowrap">Confirmed</span>'
+    : (ext.email_needs_verification
+     ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/45 text-[10px] font-bold text-amber-200 whitespace-nowrap">Check Spelling</span>'
+     : '<span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-semibold text-slate-300 whitespace-nowrap">Detected</span>'))
+   : '';
+  const altEmails = Array.isArray(ext.email_candidates) && ext.email_candidates.length > 1
+   ? `<div class="text-[10px] text-amber-200/90 mt-1">Other spellings heard: ${ext.email_candidates.slice(1).map(c => `<code class="font-mono bg-slate-950 px-1 py-0.5 rounded border border-slate-800">${_vapiEscape(c.email)}</code>`).join(' ')}</div>`
+   : '';
+  const warningHtml = ext.email_warning
+   ? `<div class="rounded-lg border border-amber-500/40 bg-amber-950/35 px-2.5 py-1.5 text-[11px] text-amber-200 flex items-start gap-2"><i class="fas fa-triangle-exclamation mt-0.5 text-amber-300 shrink-0"></i><span>${_vapiEscape(ext.email_warning)}</span></div>`
+   : '';
+
+  const fieldCards = [];
+  if (ext.email) {
+   fieldCards.push(`
+    <div class="rounded-lg bg-slate-950/90 border border-slate-800 px-2.5 py-1.5 min-w-0">
+     <div class="flex items-center justify-between gap-1.5 mb-0.5">
+      <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Normalized Email</span>
+      ${emailBadge}
+     </div>
+     <div class="flex items-center justify-between gap-2">
+      <span class="text-xs font-mono font-bold text-gb-cyan truncate" title="${_vapiEscape(ext.email)}">${_vapiEscape(ext.email)}</span>
+      <button type="button" onclick="copySelectedVapiEmail()" class="text-[10px] font-semibold text-slate-400 hover:text-white cursor-pointer shrink-0" title="Copy normalized email">
+       <i class="fas fa-copy"></i>
+      </button>
+     </div>
+     ${altEmails}
+    </div>
+   `);
+  }
+  if (ext.phone) {
+   fieldCards.push(`
+    <div class="rounded-lg bg-slate-950/90 border border-slate-800 px-2.5 py-1.5 min-w-0">
+     <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-0.5">Phone</div>
+     <div class="text-xs font-mono font-bold text-white truncate">${_vapiEscape(ext.phone)}</div>
+    </div>
+   `);
+  }
+  if (ext.caller_name) {
+   fieldCards.push(`
+    <div class="rounded-lg bg-slate-950/90 border border-slate-800 px-2.5 py-1.5 min-w-0">
+     <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-0.5">Caller Name</div>
+     <div class="text-xs font-bold text-white truncate">${_vapiEscape(ext.caller_name)}</div>
+    </div>
+   `);
+  }
+  if (ext.intent) {
+   fieldCards.push(`
+    <div class="rounded-lg bg-slate-950/90 border border-slate-800 px-2.5 py-1.5 min-w-0">
+     <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-0.5">Intent</div>
+     <div class="text-xs font-semibold text-slate-200 truncate">${_vapiEscape(ext.intent)}</div>
+    </div>
+   `);
+  }
+
+  extractedHtml = `
+   <div id="vapi-extracted-automation-card" class="rounded-xl bg-slate-900/80 border border-emerald-500/30 px-3 py-2.5 space-y-2">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+     <div class="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+      <i class="fas fa-bolt"></i>
+      <span>Automation-Ready Contact Data (n8n)</span>
+     </div>
+     <button type="button" id="vapi-copy-n8n-json-btn" onclick="copySelectedVapiAutomationJson()" class="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap">
+      <i class="fas fa-code text-[9px] text-emerald-300"></i><span>Copy n8n JSON</span>
+     </button>
+    </div>
+    ${warningHtml}
+    ${fieldCards.length ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">${fieldCards.join('')}</div>` : ''}
+   </div>
+  `;
+ }
+
  const breakdownEntries = Object.entries(call.cost_breakdown || {}).filter(([, v]) => typeof v === 'number' && v > 0);
  const breakdownHtml = breakdownEntries.length
   ? `<div class="flex flex-wrap gap-1.5">${breakdownEntries.map(([k, v]) => `<span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] font-mono tabular-nums text-slate-300">${_vapiEscape(k)}: ${_vapiEscape(_formatVapiCost(v))}</span>`).join('')}</div>`
@@ -459,10 +539,41 @@ function renderVapiCallDetail(call) {
    </div>
    ${breakdownHtml}
    ${recordingHtml}
+   ${extractedHtml}
    ${summaryHtml}
    ${messagesHtml}
   </div>
  `;
+}
+
+function copySelectedVapiEmail() {
+ const ext = vapiCallsState.selectedCallDetail && vapiCallsState.selectedCallDetail.extracted_data;
+ const email = ext && ext.email ? String(ext.email).trim() : '';
+ if (!email) return;
+ navigator.clipboard.writeText(email).then(() => {
+  if (typeof showToast === 'function') showToast(`Copied email: ${email}`);
+ }).catch(() => {});
+}
+
+function copySelectedVapiAutomationJson() {
+ const detail = vapiCallsState.selectedCallDetail;
+ if (!detail) return;
+ const ext = detail.extracted_data || {};
+ const payload = {
+  call_id: detail.id || '',
+  started_at: detail.started_at || '',
+  caller_name: ext.caller_name || '',
+  email: ext.email || '',
+  email_confirmed: ext.email_confirmed,
+  email_needs_verification: Boolean(ext.email_needs_verification),
+  phone: ext.phone || '',
+  intent: ext.intent || '',
+  summary: detail.summary || '',
+  structured_data: detail.structured_data || null,
+ };
+ navigator.clipboard.writeText(JSON.stringify(payload, null, 2)).then(() => {
+  if (typeof showToast === 'function') showToast('Copied n8n-ready JSON to clipboard.');
+ }).catch(() => {});
 }
 
 function copySelectedVapiTranscript() {
@@ -932,10 +1043,15 @@ function _setVapiPromptStatusMessage(msg, tone = 'slate') {
 function _isVapiPromptDirty() {
  const fmEl = document.getElementById('vapi-prompt-first-message');
  const spEl = document.getElementById('vapi-prompt-system');
+ const leadToggle = document.getElementById('vapi-prompt-lead-json-toggle');
  if (!fmEl || !spEl) return false;
+ const leadDirty = leadToggle
+  ? Boolean(leadToggle.checked) !== Boolean(vapiCallsState.promptOriginal.lead_structured_data_enabled)
+  : false;
  return (
   fmEl.value !== (vapiCallsState.promptOriginal.first_message || '') ||
-  spEl.value !== (vapiCallsState.promptOriginal.system_prompt || '')
+  spEl.value !== (vapiCallsState.promptOriginal.system_prompt || '') ||
+  leadDirty
  );
 }
 
@@ -977,8 +1093,10 @@ function onVapiPromptEditorInput() {
 function revertVapiPromptChanges() {
  const fmEl = document.getElementById('vapi-prompt-first-message');
  const spEl = document.getElementById('vapi-prompt-system');
+ const leadToggle = document.getElementById('vapi-prompt-lead-json-toggle');
  if (fmEl) fmEl.value = vapiCallsState.promptOriginal.first_message || '';
  if (spEl) spEl.value = vapiCallsState.promptOriginal.system_prompt || '';
+ if (leadToggle) leadToggle.checked = Boolean(vapiCallsState.promptOriginal.lead_structured_data_enabled);
  onVapiPromptEditorInput();
  _setVapiPromptStatusMessage('Reverted unsaved changes.', 'slate');
 }
@@ -1043,11 +1161,14 @@ async function loadVapiAssistantPrompt(forceReload = false) {
    first_message: String(asst.first_message || ''),
    system_prompt: String(asst.system_prompt || ''),
    name: String(asst.name || ''),
+   lead_structured_data_enabled: Boolean(asst.lead_structured_data_enabled),
   };
   vapiCallsState.promptLoaded = true;
 
   if (fmEl) fmEl.value = vapiCallsState.promptOriginal.first_message;
   if (spEl) spEl.value = vapiCallsState.promptOriginal.system_prompt;
+  const leadToggle = document.getElementById('vapi-prompt-lead-json-toggle');
+  if (leadToggle) leadToggle.checked = Boolean(vapiCallsState.promptOriginal.lead_structured_data_enabled);
 
   if (modelChip) {
    const label = [asst.model_provider, asst.model_name].filter(Boolean).join(' / ');
@@ -1156,13 +1277,18 @@ async function saveVapiAssistantPrompt() {
  _setVapiPromptStatusMessage('Pushing updated prompt to VAPI...', 'slate');
 
  try {
+  const leadToggle = document.getElementById('vapi-prompt-lead-json-toggle');
+  const patchPayload = {
+   first_message: firstMessage,
+   system_prompt: systemPrompt,
+  };
+  if (leadToggle) {
+   patchPayload.enable_lead_structured_data = Boolean(leadToggle.checked);
+  }
   const resp = await fetch('/api/vapi/assistant', {
    method: 'PATCH',
    headers: { 'Content-Type': 'application/json' },
-   body: JSON.stringify({
-    first_message: firstMessage,
-    system_prompt: systemPrompt,
-   }),
+   body: JSON.stringify(patchPayload),
   });
   const data = await resp.json();
   if (!resp.ok || data.status !== 'success' || !data.assistant) {
@@ -1174,9 +1300,11 @@ async function saveVapiAssistantPrompt() {
    first_message: String(savedAsst.first_message || firstMessage),
    system_prompt: String(savedAsst.system_prompt || systemPrompt),
    name: String(savedAsst.name || vapiCallsState.promptOriginal.name || ''),
+   lead_structured_data_enabled: Boolean(savedAsst.lead_structured_data_enabled),
   };
   fmEl.value = vapiCallsState.promptOriginal.first_message;
   spEl.value = vapiCallsState.promptOriginal.system_prompt;
+  if (leadToggle) leadToggle.checked = Boolean(vapiCallsState.promptOriginal.lead_structured_data_enabled);
 
   if (vapiCallsState.config) {
    vapiCallsState.config.assistant = Object.assign({}, vapiCallsState.config.assistant || {}, {

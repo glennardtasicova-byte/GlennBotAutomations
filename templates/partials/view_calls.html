@@ -303,48 +303,56 @@
         class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-400 text-xs text-white placeholder-slate-500 focus:outline-none">
       </div>
 
-      <!-- Script.xlsx Hybrid Sync Toolbar -->
-      <div class="shrink-0 rounded-xl bg-slate-900/75 border border-slate-800 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
-       <div class="flex items-center gap-2 min-w-0 flex-1">
-        <i class="fas fa-file-excel text-emerald-400 text-sm shrink-0"></i>
-        <div class="min-w-0">
-         <div class="text-xs font-bold text-white leading-tight">Script.xlsx Knowledge Sync</div>
-         <div id="vapi-script-rows-meta" class="text-[11px] text-slate-400 truncate">Pulls live Q&amp;A rows from your Spread Sheet without leaving Calls</div>
+      <!-- Script.xlsx Hybrid Sync & n8n Accuracy Bar -->
+      <div class="shrink-0 rounded-xl bg-slate-900/75 border border-slate-800 px-3 py-2.5 space-y-2">
+       <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0 flex-1">
+         <i class="fas fa-file-excel text-emerald-400 text-sm shrink-0"></i>
+         <div class="min-w-0">
+          <div class="text-xs font-bold text-white leading-tight">Script.xlsx Knowledge Sync</div>
+          <div id="vapi-script-rows-meta" class="text-[11px] text-slate-400 truncate">Pulls live Q&amp;A rows from your Spread Sheet without leaving Calls</div>
+         </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 max-w-full">
+         <button type="button" id="vapi-sync-script-merge-btn" onclick="syncScriptXlsxIntoVapiPrompt('merge')"
+          class="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
+          title="Keep your custom voice rules and insert or refresh the Script.xlsx block">
+          <i class="fas fa-arrows-rotate text-[10px]"></i>
+          <span>Sync Script.xlsx into Prompt</span>
+         </button>
+         <button type="button" id="vapi-sync-script-template-btn" onclick="syncScriptXlsxIntoVapiPrompt('template')"
+          class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
+          title="Replace prompt with a voice-optimized Taglish/English receptionist template plus live Script.xlsx rows and strict email spelling confirmation rules">
+          <i class="fas fa-wand-magic-sparkles text-[10px] text-gb-cyan"></i>
+          <span>Voice + Script Template</span>
+         </button>
         </div>
        </div>
-       <div class="flex flex-wrap items-center gap-1.5 max-w-full">
-        <button type="button" id="vapi-sync-script-merge-btn" onclick="syncScriptXlsxIntoVapiPrompt('merge')"
-         class="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
-         title="Keep your custom voice rules and insert or refresh the Script.xlsx block">
-         <i class="fas fa-arrows-rotate text-[10px]"></i>
-         <span>Sync Script.xlsx into Prompt</span>
-        </button>
-        <button type="button" id="vapi-sync-script-template-btn" onclick="syncScriptXlsxIntoVapiPrompt('template')"
-         class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
-         title="Replace prompt with a voice-optimized Taglish/English receptionist template plus live Script.xlsx rows">
-         <i class="fas fa-wand-magic-sparkles text-[10px] text-gb-cyan"></i>
-         <span>Voice + Script Template</span>
-        </button>
+       <div class="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+        <label class="inline-flex items-center gap-2 text-[11px] text-slate-200 font-medium cursor-pointer select-none" title="Configures VAPI analysisPlan.structuredDataPlan to auto-extract clean lowercase email, phone, and caller name JSON after every call for n8n / Automations">
+         <input id="vapi-prompt-lead-json-toggle" type="checkbox" onchange="onVapiPromptEditorInput()" class="w-3.5 h-3.5 rounded border-slate-600 bg-slate-950 text-emerald-500 focus:ring-emerald-400 cursor-pointer">
+         <span>Auto-extract verified Email &amp; Lead JSON via VAPI Analysis <span class="text-emerald-300 font-semibold">(for n8n / Automations)</span></span>
+        </label>
        </div>
       </div>
 
       <!-- System Prompt Textarea -->
-      <div class="flex-1 min-h-[200px] flex flex-col gap-1.5 overflow-hidden">
+      <div class="flex-1 min-h-[190px] flex flex-col gap-1.5 overflow-hidden">
        <div class="flex flex-wrap items-center justify-between gap-2 shrink-0">
         <label for="vapi-prompt-system" class="text-[11px] font-bold uppercase tracking-wider text-slate-300">System Prompt</label>
         <span class="text-[10px] text-slate-500">Custom voice rules outside the <code class="font-mono text-slate-400">SCRIPT.XLSX KNOWLEDGE BASE</code> markers stay untouched on sync</span>
        </div>
        <textarea id="vapi-prompt-system" oninput="onVapiPromptEditorInput()" spellcheck="false"
         placeholder="Click Reload or Sync Script.xlsx into Prompt to edit your live voice assistant instructions..."
-        class="flex-1 min-h-[180px] w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-400 p-3 text-xs font-mono text-slate-100 leading-relaxed placeholder-slate-500 focus:outline-none resize-none overflow-y-auto"></textarea>
+        class="flex-1 min-h-[170px] w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-400 p-3 text-xs font-mono text-slate-100 leading-relaxed placeholder-slate-500 focus:outline-none resize-none overflow-y-auto"></textarea>
       </div>
      </div>
 
      <!-- Prompt Footer Status Strip -->
-     <div class="px-4 py-2 bg-slate-900/95 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+     <div class="px-3.5 sm:px-4 py-2 bg-slate-900/95 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
       <div class="flex flex-wrap items-center gap-3 min-w-0">
        <span id="vapi-prompt-char-count" class="text-[11px] font-mono tabular-nums text-slate-400 whitespace-nowrap">0 / 60,000 chars</span>
-       <span id="vapi-prompt-save-status" class="text-[11px] text-slate-400"></span>
+       <span id="vapi-prompt-save-status" class="text-[11px] text-slate-400 truncate"></span>
       </div>
      </div>
     </div>

@@ -420,6 +420,111 @@ class TestVapiCallsHub(unittest.TestCase):
             self.assertEqual(sent_model["messages"][0], {"role": "system", "content": "Updated voice prompt with Script.xlsx"})
             self.assertEqual(sent_model["messages"][1], {"role": "user", "content": "Example preserved user turn"})
 
+    def test_11_spoken_email_normalizer_and_verification_warnings(self):
+        # 1. Reconstructs spelled-out & STT-garbled spoken email accurately
+        transcript_spelled = (
+            "User: My email is d a r r e n e s p a n g a y 4 3 2 1 at g mail dot com.\n"
+            "AI: Let me double-check: d-a-r-r-e-n-e-s-p-a-n-g-a-y-4-3-2-1 at gmail dot com, tama po ba?"
+        )
+        extracted_list = vapi_routes._extract_normalized_emails_from_text(transcript_spelled)
+        self.assertTrue(any(item["email"] == "darrenespangay4321@gmail.com" for item in extracted_list))
+
+        # 2. Spoken punctuation + digit words + .con typo
+        spoken_punct = "Please send it to glennard underscore tasico dot one two at yahoo dot con"
+        extracted_2 = vapi_routes._extract_normalized_emails_from_text(spoken_punct)
+        self.assertEqual(extracted_2[0]["email"], "glennard_tasico.12@yahoo.com")
+        self.assertTrue(extracted_2[0]["reconstructed"])
+
+        # 3. Call detail normalizer flags verification warning when STT email was reconstructed without structuredData confirmation
+        raw_call_garbled = {
+            "id": "call_email_stt_1",
+            "type": "webCall",
+            "status": "ended",
+            "artifact": {
+                "transcript": "User: Send quote to juan dot cruz at g mail dot com",
+                "messages": [
+                    {"role": "user", "message": "Send quote to juan dot cruz at g mail dot com"},
+                ],
+            },
+        }
+        detail = vapi_routes._normalize_vapi_call_detail(raw_call_garbled)
+        ext = detail["extracted_data"]
+        self.assertEqual(ext["email"], "juan.cruz@gmail.com")
+        self.assertTrue(ext["email_needs_verification"])
+        self.assertIn("double-check", ext["email_warning"].lower())
+
+        # 4. Call detail with VAPI structuredData confirmed=True clears verification warning
+        raw_call_confirmed = {
+            "id": "call_email_ok_2",
+            "type": "webCall",
+            "status": "ended",
+            "analysis": {
+                "structuredData": {
+                    "caller_name": "Darren Espangay",
+                    "email": "darrenespangay4321@gmail.com",
+                    "email_confirmed": True,
+                    "phone": "+639171234567",
+                    "intent": "n8n booking automation",
+                }
+            },
+            "artifact": {
+                "transcript": "User: darrenespangay4321@gmail.com\nAI: Confirmed!",
+            },
+        }
+        detail_ok = vapi_routes._normalize_vapi_call_detail(raw_call_confirmed)
+        ext_ok = detail_ok["extracted_data"]
+        self.assertEqual(ext_ok["email"], "darrenespangay4321@gmail.com")
+        self.assertEqual(ext_ok["caller_name"], "Darren Espangay")
+        self.assertTrue(ext_ok["email_confirmed"])
+        self.assertFalse(ext_ok["email_needs_verification"])
+
+    def test_12_patch_assistant_enables_vapi_lead_structured_data_plan_and_template_has_spelling_rules(self):
+        # Verify default voice template enforces letter-by-letter email spelling & read-back confirmation
+        tmpl = vapi_routes._build_default_voice_script_template("--- SCRIPT.XLSX KNOWLEDGE BASE START ---\n--- SCRIPT.XLSX KNOWLEDGE BASE END ---")
+        self.assertIn("letter-by-letter", tmpl)
+        self.assertIn("Strict Email & Contact Accuracy Rules", tmpl)
+
+        fake_env = {
+            "VAPI_PRIVATE_KEY": "priv_sdp_secret",
+            "VAPI_ASSISTANT_ID": "asst_sdp_7777",
+        }
+        existing_asst = {
+            "id": "asst_sdp_7777",
+            "name": "GlennBot Voice",
+            "model": {"provider": "openai", "model": "gpt-4o-mini", "messages": [{"role": "system", "content": "Hi"}]},
+            "analysisPlan": {"summaryPlan": {"enabled": True}},
+        }
+        patched_asst = {
+            "id": "asst_sdp_7777",
+            "name": "GlennBot Voice",
+            "model": {"provider": "openai", "model": "gpt-4o-mini", "messages": [{"role": "system", "content": "Hi"}]},
+            "analysisPlan": {
+                "summaryPlan": {"enabled": True},
+                "structuredDataPlan": vapi_routes._build_lead_structured_data_plan(),
+            },
+        }
+        with (
+            patch.dict(os.environ, fake_env, clear=False),
+            patch.object(vapi_routes.HTTP_SESSION, "get", return_value=_mock_http_response(200, existing_asst)),
+            patch.object(vapi_routes.HTTP_SESSION, "patch", return_value=_mock_http_response(200, patched_asst)) as mock_patch,
+        ):
+            r = self.client.request(
+                "PATCH",
+                "/api/vapi/assistant",
+                headers=self.hdr_admin,
+                json={"enable_lead_structured_data": True},
+            )
+            self.assertEqual(r.status_code, 200)
+            body = r.json()
+            self.assertTrue(body["assistant"]["lead_structured_data_enabled"])
+            sent_json = mock_patch.call_args.kwargs.get("json") or {}
+            # Must preserve existing summaryPlan inside analysisPlan
+            self.assertEqual(sent_json["analysisPlan"]["summaryPlan"], {"enabled": True})
+            self.assertTrue(sent_json["analysisPlan"]["structuredDataPlan"]["enabled"])
+            props = sent_json["analysisPlan"]["structuredDataPlan"]["schema"]["properties"]
+            self.assertIn("email", props)
+            self.assertIn("email_confirmed", props)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
