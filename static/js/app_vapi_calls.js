@@ -397,34 +397,45 @@ function renderVapiCallDetail(call) {
  );
  let extractedHtml = '';
  if (hasExtracted) {
-  const emailBadge = ext.email
-   ? (ext.email_confirmed === true
-    ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/45 text-[10px] font-bold text-emerald-200 whitespace-nowrap">Confirmed</span>'
-    : (ext.email_needs_verification
-     ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/45 text-[10px] font-bold text-amber-200 whitespace-nowrap">Check Spelling</span>'
-     : '<span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-semibold text-slate-300 whitespace-nowrap">Detected</span>'))
+  let emailBadge = '';
+  if (ext.email) {
+   if (ext.email_matched_known) {
+    const srcLabel = ext.email_known_source ? `Matched ${ext.email_known_source}` : 'Verified';
+    emailBadge = `<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/45 text-[10px] font-bold text-emerald-200 whitespace-nowrap">${_vapiEscape(srcLabel)}</span>`;
+   } else if (ext.email_confirmed === true) {
+    emailBadge = '<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/45 text-[10px] font-bold text-emerald-200 whitespace-nowrap">Confirmed</span>';
+   } else if (ext.email_needs_verification) {
+    emailBadge = '<span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/45 text-[10px] font-bold text-amber-200 whitespace-nowrap">Check Spelling</span>';
+   } else {
+    emailBadge = '<span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-semibold text-slate-300 whitespace-nowrap">Detected</span>';
+   }
+  }
+  const correctedNote = ext.email_corrected_from
+   ? `<div class="text-[10px] text-emerald-300/90 mt-1">Auto-corrected from STT: <code class="font-mono text-slate-400 line-through">${_vapiEscape(ext.email_corrected_from)}</code></div>`
    : '';
   const altEmails = Array.isArray(ext.email_candidates) && ext.email_candidates.length > 1
-   ? `<div class="text-[10px] text-amber-200/90 mt-1">Other spellings heard: ${ext.email_candidates.slice(1).map(c => `<code class="font-mono bg-slate-950 px-1 py-0.5 rounded border border-slate-800">${_vapiEscape(c.email)}</code>`).join(' ')}</div>`
+   ? `<div class="text-[10px] text-amber-200/90 mt-1 flex flex-wrap items-center gap-1"><span>Other emails heard:</span>${ext.email_candidates.slice(1).map(c => `<button type="button" onclick="selectVapiEmailCandidate('${_vapiEscape(c.email)}')" class="font-mono bg-slate-950 hover:bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700 hover:border-gb-cyan text-slate-200 cursor-pointer" title="Use this email">${_vapiEscape(c.email)}</button>`).join('')}</div>`
    : '';
   const warningHtml = ext.email_warning
    ? `<div class="rounded-lg border border-amber-500/40 bg-amber-950/35 px-2.5 py-1.5 text-[11px] text-amber-200 flex items-start gap-2"><i class="fas fa-triangle-exclamation mt-0.5 text-amber-300 shrink-0"></i><span>${_vapiEscape(ext.email_warning)}</span></div>`
    : '';
 
   const fieldCards = [];
-  if (ext.email) {
+  if (ext.email || ext.mentions_email) {
    fieldCards.push(`
-    <div class="rounded-lg bg-slate-950/90 border border-slate-800 px-2.5 py-1.5 min-w-0">
-     <div class="flex items-center justify-between gap-1.5 mb-0.5">
-      <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Normalized Email</span>
+    <div class="rounded-lg bg-slate-950/90 border border-slate-800 px-2.5 py-1.5 min-w-0 sm:col-span-2">
+     <div class="flex items-center justify-between gap-1.5 mb-1">
+      <label for="vapi-extracted-email-input" class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Normalized Email (Editable for n8n)</label>
       ${emailBadge}
      </div>
-     <div class="flex items-center justify-between gap-2">
-      <span class="text-xs font-mono font-bold text-gb-cyan truncate" title="${_vapiEscape(ext.email)}">${_vapiEscape(ext.email)}</span>
-      <button type="button" onclick="copySelectedVapiEmail()" class="text-[10px] font-semibold text-slate-400 hover:text-white cursor-pointer shrink-0" title="Copy normalized email">
+     <div class="flex items-center gap-1.5">
+      <input id="vapi-extracted-email-input" type="email" value="${_vapiEscape(ext.email || '')}" oninput="onVapiExtractedEmailEdit(this.value)" placeholder="Type or verify email..."
+       class="flex-1 min-w-0 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 focus:border-gb-cyan text-xs font-mono font-bold text-gb-cyan focus:outline-none">
+      <button type="button" onclick="copySelectedVapiEmail()" class="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-semibold text-slate-200 cursor-pointer shrink-0" title="Copy email">
        <i class="fas fa-copy"></i>
       </button>
      </div>
+     ${correctedNote}
      ${altEmails}
     </div>
    `);
@@ -546,9 +557,25 @@ function renderVapiCallDetail(call) {
  `;
 }
 
+function onVapiExtractedEmailEdit(val) {
+ if (vapiCallsState.selectedCallDetail && vapiCallsState.selectedCallDetail.extracted_data) {
+  vapiCallsState.selectedCallDetail.extracted_data.email = String(val || '').trim();
+ }
+}
+
+function selectVapiEmailCandidate(emailVal) {
+ const clean = String(emailVal || '').trim();
+ if (!clean) return;
+ const inputEl = document.getElementById('vapi-extracted-email-input');
+ if (inputEl) inputEl.value = clean;
+ onVapiExtractedEmailEdit(clean);
+ if (typeof showToast === 'function') showToast(`Selected email: ${clean}`);
+}
+
 function copySelectedVapiEmail() {
+ const inputEl = document.getElementById('vapi-extracted-email-input');
  const ext = vapiCallsState.selectedCallDetail && vapiCallsState.selectedCallDetail.extracted_data;
- const email = ext && ext.email ? String(ext.email).trim() : '';
+ const email = String((inputEl && inputEl.value) || (ext && ext.email) || '').trim();
  if (!email) return;
  navigator.clipboard.writeText(email).then(() => {
   if (typeof showToast === 'function') showToast(`Copied email: ${email}`);
@@ -559,11 +586,13 @@ function copySelectedVapiAutomationJson() {
  const detail = vapiCallsState.selectedCallDetail;
  if (!detail) return;
  const ext = detail.extracted_data || {};
+ const inputEl = document.getElementById('vapi-extracted-email-input');
+ const emailVal = String((inputEl && inputEl.value) || ext.email || '').trim();
  const payload = {
   call_id: detail.id || '',
   started_at: detail.started_at || '',
   caller_name: ext.caller_name || '',
-  email: ext.email || '',
+  email: emailVal,
   email_confirmed: ext.email_confirmed,
   email_needs_verification: Boolean(ext.email_needs_verification),
   phone: ext.phone || '',

@@ -2,6 +2,7 @@ import os
 import re
 import time
 from datetime import datetime
+from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -254,11 +255,123 @@ _SPOKEN_DIGIT_WORDS = {
 }
 
 _SPOKEN_EMAIL_LOCAL_STOPWORDS = {
-    "is", "my", "email", "address", "it", "its", "thats", "that", "to", "for", "send",
-    "the", "use", "like", "as", "in", "at", "yes", "yeah", "yep", "ok", "okay", "sure",
-    "correct", "right", "tama", "po", "yung", "ung", "ang", "ko", "akin", "sige", "confirm",
-    "spelled", "spell", "letter", "letters", "number", "numbers", "with", "on", "of",
+    # English conversational words
+    "is", "are", "was", "were", "my", "our", "your", "his", "her", "their", "email", "e-mail",
+    "mail", "address", "contact", "it", "its", "thats", "that", "this", "here", "to", "for",
+    "send", "via", "from", "into", "the", "a", "an", "use", "like", "as", "in", "at", "or", "and",
+    "yes", "yeah", "yep", "ok", "okay", "sure", "correct", "right", "please", "pls", "kindly",
+    "just", "confirm", "spelled", "spell", "letter", "letters", "number", "numbers", "with", "on", "of",
+    # Tagalog / Taglish particles & connectors commonly spoken right before an email
+    "ay", "na", "sa", "ng", "ni", "si", "ang", "mga", "yung", "ung", "yong", "iyon", "yun",
+    "ito", "eto", "iyan", "yan", "po", "ho", "ba", "nga", "lang", "lamang", "daw", "raw",
+    "naman", "kasi", "tapos", "saka", "para", "tama", "sige", "oo", "opo", "ko", "akin",
+    "mo", "iyo", "niya", "siya", "namin", "natin", "kayo", "ka", "ako", "din", "rin", "pa",
+    "gamitin", "ipadala", "i-send", "mag-email", "pwede", "puwede", "may", "meron",
 }
+
+_TAGALOG_PREFIX_PARTICLES = ("na", "ay", "sa", "ng", "ni", "si", "po", "ko", "mo")
+
+
+def _phonetic_email_key(email_addr: str) -> str:
+    """
+    Phonetic normalization key tailored for English & Filipino/Tagalog STT confusions
+    (e.g. double letters nn/n, ll/l, c/k, f/p, v/b, z/s -> 'glenardtasiko' == 'glennardtasico').
+    """
+    em = str(email_addr or "").strip().lower()
+    if "@" not in em:
+        return ""
+    local, domain = em.split("@", 1)
+    # Collapse common phonetic equivalents in local part
+    key = re.sub(r"[^a-z0-9]", "", local)
+    key = key.replace("ph", "p").replace("ck", "k").replace("qu", "k")
+    key = key.replace("c", "k").replace("q", "k").replace("f", "p").replace("v", "b").replace("z", "s")
+    # Collapse repeated adjacent letters (nn -> n, ll -> l, tt -> t, ss -> s)
+    key = re.sub(r"([a-z])\1+", r"\1", key)
+    return f"{key}@{domain}"
+
+
+def _collect_known_canonical_emails() -> Dict[str, str]:
+    """
+    Collects known authoritative email addresses from Script.xlsx, Admin env config,
+    and Contacts CRM (read-only, fast, never raises) so STT typos like
+    'glenardtasiko@gmail.com' auto-correct to 'glennardtasico@gmail.com'.
+    Returns mapping: lowercase_email -> source_label.
+    """
+    known: Dict[str, str] = {}
+
+    def _register(text_val: str, source_label: str) -> None:
+        for m in _STD_EMAIL_RE.finditer(str(text_val or "")):
+            em = m.group(1).strip().lower()
+            if _STRICT_EMAIL_RE.match(em) and em not in known:
+                known[em] = source_label
+
+    # 1. Live Script.xlsx rows (primary business knowledge base)
+    try:
+        for row in _load_live_script_xlsx_rows():
+            _register(row.get("keywords") or "", "Script.xlsx")
+            _register(row.get("answer") or "", "Script.xlsx")
+    except Exception:
+        pass
+
+    # 2. Admin / SMTP configured emails from environment
+    for env_key in ("ADMIN_EMAIL", "SMTP_USER", "SMTP_FROM", "BUSINESS_EMAIL"):
+        val = str(os.getenv(env_key) or "").strip()
+        if val:
+            _register(val, "Workspace")
+
+    # 3. Contacts CRM (read-only)
+    try:
+        from routers.contacts_routes import _load_contacts_store
+
+        cstore = _load_contacts_store() or {}
+        for item in (cstore.get("contacts") or []):
+            if isinstance(item, dict) and item.get("email"):
+                _register(str(item.get("email")), "Contacts")
+    except Exception:
+        pass
+
+    return known
+
+
+def _match_canonical_email(candidate: str, known_emails: Dict[str, str]) -> Optional[Dict[str, str]]:
+    """
+    Matches an extracted email against known canonical emails using exact match,
+    phonetic key match, or high-similarity same-domain fuzzy match.
+    """
+    cand = str(candidate or "").strip().lower()
+    if not cand or "@" not in cand or not known_emails:
+        return None
+    if cand in known_emails:
+        return {"email": cand, "source": known_emails[cand], "corrected": False}
+
+    cand_local, cand_dom = cand.split("@", 1)
+    cand_phon = _phonetic_email_key(cand)
+
+    best_match = None
+    best_score = 0.0
+    for known_em, src in known_emails.items():
+        if "@" not in known_em:
+            continue
+        k_local, k_dom = known_em.split("@", 1)
+        if k_dom != cand_dom:
+            continue
+        # 1. Exact phonetic match (e.g. glenardtasiko == glennardtasico)
+        if cand_phon and _phonetic_email_key(known_em) == cand_phon:
+            return {"email": known_em, "source": src, "corrected": True}
+        # 2. Strip accidental Tagalog particle prefix ("naglenardtasiko" / "ayglennardtasiko")
+        for pref in _TAGALOG_PREFIX_PARTICLES:
+            if cand_local.startswith(pref) and len(cand_local) - len(pref) >= 5:
+                stripped = f"{cand_local[len(pref):]}@{cand_dom}"
+                if stripped == known_em or _phonetic_email_key(stripped) == _phonetic_email_key(known_em):
+                    return {"email": known_em, "source": src, "corrected": True}
+        # 3. High edit-similarity on same domain (only for reasonably long usernames >= 7 chars)
+        if len(cand_local) >= 7 and len(k_local) >= 7:
+            ratio = SequenceMatcher(None, cand_local, k_local).ratio()
+            if ratio >= 0.85 and ratio > best_score:
+                best_score = ratio
+                best_match = {"email": known_em, "source": src, "corrected": True}
+
+    return best_match
 
 
 def _clean_spoken_email_candidate(raw_local: str, raw_domain: str) -> str:
@@ -297,8 +410,7 @@ def _clean_spoken_email_candidate(raw_local: str, raw_domain: str) -> str:
 
     # Collapse hyphenated/spaced spelled-out letters like "d-a-r-r-e-n" -> "darren"
     joined_local = ""
-    for idx, tok in enumerate(trimmed_tokens):
-        # Turn "a-b-c-d" (single-letter hyphenated spelling) into "abcd"
+    for tok in trimmed_tokens:
         if re.fullmatch(r"[a-z0-9](?:-[a-z0-9]){2,}", tok):
             tok = tok.replace("-", "")
         joined_local += tok
@@ -312,9 +424,7 @@ def _clean_spoken_email_candidate(raw_local: str, raw_domain: str) -> str:
     domain = re.sub(r"\b(dot|period|point)\b", ".", domain)
     domain = re.sub(r"\s*\.\s*", ".", domain)
     domain = re.sub(r"[,!?;:\"'()\[\]]+", " ", domain).strip()
-    # Keep only the first 1-3 domain tokens (stop at conversational words after TLD)
     domain_compact = re.sub(r"\s+", " ", domain).strip()
-    # Try known provider fixes first
     first_two = " ".join(domain_compact.split()[:2])
     first_one = domain_compact.split()[0] if domain_compact.split() else ""
     if first_two in _COMMON_EMAIL_DOMAIN_FIXES:
@@ -322,7 +432,6 @@ def _clean_spoken_email_candidate(raw_local: str, raw_domain: str) -> str:
     elif first_one in _COMMON_EMAIL_DOMAIN_FIXES:
         clean_domain = _COMMON_EMAIL_DOMAIN_FIXES[first_one]
     else:
-        # Handle "g mail.com" or "example.com"
         d_no_space = re.sub(r"\bg\s*mail\b", "gmail", domain_compact)
         m_dom = re.search(r"([a-z0-9-]+(?:\.[a-z0-9-]+)+)", d_no_space)
         clean_domain = m_dom.group(1) if m_dom else ""
@@ -339,7 +448,8 @@ def _clean_spoken_email_candidate(raw_local: str, raw_domain: str) -> str:
 def _extract_normalized_emails_from_text(text: str) -> List[Dict[str, Any]]:
     """
     Extracts both literal emails and STT-garbled spoken emails (e.g.
-    'd a r r e n 4 3 2 1 at g mail dot com') from call transcripts.
+    'd a r r e n 4 3 2 1 at g mail dot com') from call transcripts
+    without gluing preceding Tagalog/English words onto already-valid emails.
     """
     raw = str(text or "")
     if not raw.strip():
@@ -361,7 +471,9 @@ def _extract_normalized_emails_from_text(text: str) -> List[Dict[str, Any]]:
             found[em]["reconstructed"] = False
 
     # 1. Standard literal email addresses (with common .con typo fix)
+    literal_spans: List[tuple] = []
     for m in _STD_EMAIL_RE.finditer(raw):
+        literal_spans.append((m.start(), m.end()))
         matched = m.group(1)
         fixed = matched.lower()
         was_fixed = False
@@ -370,13 +482,21 @@ def _extract_normalized_emails_from_text(text: str) -> List[Dict[str, Any]]:
             was_fixed = True
         _add(fixed, matched, was_fixed)
 
-    # 2. Spoken / spelled-out emails using "at" or "@" with spaced/garbled STT text
+    # 2. Spoken / spelled-out emails using "at" or spaced "@"
+    # Replace already-captured literal emails with spaces so spoken_re NEVER glues
+    # preceding words like "na" or "ay" onto a clean literal email!
+    scrubbed_chars = list(raw)
+    for st, en in literal_spans:
+        for i in range(st, en):
+            scrubbed_chars[i] = " "
+    scrubbed = "".join(scrubbed_chars)
+
     spoken_re = re.compile(
         r"([a-zA-Z0-9._%+ -]{2,90}?)\s*(?:@|\bat\b|\bat sign\b)\s*"
         r"((?:g\s*mail|gmail|yahoo|outlook|hotmail|icloud|proton(?:mail)?|[a-zA-Z0-9-]{2,30})\s*(?:\.|dot|period|point)?\s*(?:com|con|net|org|edu|gov|ph|co|io|me)?\b(?:\s*(?:\.|dot)\s*(?:ph|uk|au|sg)\b)?)",
         re.IGNORECASE,
     )
-    for m in spoken_re.finditer(raw):
+    for m in spoken_re.finditer(scrubbed):
         cand = _clean_spoken_email_candidate(m.group(1), m.group(2))
         if cand:
             literal_same = cand in raw.lower()
@@ -394,33 +514,101 @@ def _extract_call_automation_data(
     analysis = raw_call.get("analysis") if isinstance(raw_call.get("analysis"), dict) else {}
     structured = analysis.get("structuredData") if isinstance(analysis.get("structuredData"), dict) else {}
     customer = raw_call.get("customer") if isinstance(raw_call.get("customer"), dict) else {}
+    known_emails = _collect_known_canonical_emails()
 
-    # Gather text chunks in priority order (structuredData -> messages -> transcript -> summary)
-    all_candidates: List[Dict[str, Any]] = []
-    seen_emails = set()
+    # Collect candidates with source priority weights so clean canonical/assistant/structured emails
+    # beat garbled STT spellings and near-duplicate phonetic variants collapse cleanly.
+    merged_by_email: Dict[str, Dict[str, Any]] = {}
 
-    def _collect_from(text_val: str, from_structured: bool = False) -> None:
+    def _collect_from(text_val: str, source_tag: str, priority: int) -> None:
         for item in _extract_normalized_emails_from_text(text_val):
-            em = item["email"]
-            if em not in seen_emails:
-                seen_emails.add(em)
-                all_candidates.append({
-                    "email": em,
-                    "raw_match": item["raw_match"],
-                    "reconstructed": False if from_structured else item["reconstructed"],
-                    "source": "structured_data" if from_structured else "transcript",
-                })
+            raw_em = item["email"]
+            matched_known = _match_canonical_email(raw_em, known_emails)
+            final_em = matched_known["email"] if matched_known else raw_em
+            was_corrected = bool(matched_known and matched_known.get("corrected"))
+            known_src = matched_known["source"] if matched_known else ""
 
+            # Also check if final_em is a phonetic twin of an already-collected cleaner email
+            final_phon = _phonetic_email_key(final_em)
+            if not matched_known and final_phon:
+                for existing_em, existing_obj in merged_by_email.items():
+                    if _phonetic_email_key(existing_em) == final_phon and existing_obj["priority"] >= priority:
+                        # Record variant without creating a duplicate spelling entry
+                        if raw_em != existing_em and raw_em not in existing_obj["heard_variants"]:
+                            existing_obj["heard_variants"].append(raw_em)
+                        return
+
+            effective_priority = priority + (30 if matched_known else 0) + (0 if item["reconstructed"] else 10)
+            existing = merged_by_email.get(final_em)
+            if existing is None:
+                merged_by_email[final_em] = {
+                    "email": final_em,
+                    "raw_match": item["raw_match"],
+                    "reconstructed": False if (source_tag == "structured_data" or matched_known) else item["reconstructed"],
+                    "source": known_src or source_tag,
+                    "matched_known": bool(matched_known),
+                    "corrected_from": raw_em if was_corrected else "",
+                    "heard_variants": [raw_em] if was_corrected else [],
+                    "priority": effective_priority,
+                }
+            else:
+                if effective_priority > existing["priority"]:
+                    existing["priority"] = effective_priority
+                    existing["source"] = known_src or existing["source"]
+                if matched_known:
+                    existing["matched_known"] = True
+                    existing["reconstructed"] = False
+                if raw_em != final_em and raw_em not in existing["heard_variants"]:
+                    existing["heard_variants"].append(raw_em)
+                    if not existing["corrected_from"]:
+                        existing["corrected_from"] = raw_em
+
+    # 1. VAPI structuredData (highest priority)
     for k in ("email", "caller_email", "customer_email", "contact_email"):
         val = structured.get(k)
         if isinstance(val, str) and val.strip():
-            _collect_from(val, from_structured=True)
+            _collect_from(val, "structured_data", priority=100)
 
-    # Scan messages from latest to earliest so a corrected/confirmed email at the end wins
+    # 2. Assistant messages first (LLM text is accurately spelled, not STT-garbled), then user messages (latest first)
     for msg in reversed(messages or []):
-        _collect_from(str(msg.get("message") or ""))
-    _collect_from(transcript)
-    _collect_from(summary)
+        role = str(msg.get("role") or "").lower()
+        txt = str(msg.get("message") or "")
+        if role == "assistant":
+            _collect_from(txt, "assistant", priority=60)
+    for msg in reversed(messages or []):
+        role = str(msg.get("role") or "").lower()
+        txt = str(msg.get("message") or "")
+        if role != "assistant":
+            _collect_from(txt, "transcript", priority=40)
+
+    _collect_from(transcript, "transcript", priority=30)
+    _collect_from(summary, "summary", priority=50)
+
+    # Drop prefix-polluted variants (e.g. "naglenardtasiko@..." if "glenardtasiko@..." exists)
+    clean_candidates: List[Dict[str, Any]] = []
+    sorted_items = sorted(merged_by_email.values(), key=lambda x: (-x["priority"], len(x["email"])))
+    for cand in sorted_items:
+        c_local, c_dom = cand["email"].split("@", 1)
+        is_polluted_dup = False
+        for kept in clean_candidates:
+            k_local, k_dom = kept["email"].split("@", 1)
+            if c_dom == k_dom and len(c_local) > len(k_local):
+                for pref in _TAGALOG_PREFIX_PARTICLES:
+                    if c_local == f"{pref}{k_local}":
+                        is_polluted_dup = True
+                        break
+            if is_polluted_dup:
+                break
+        if not is_polluted_dup:
+            clean_candidates.append({
+                "email": cand["email"],
+                "raw_match": cand["raw_match"],
+                "reconstructed": cand["reconstructed"],
+                "source": cand["source"],
+                "matched_known": cand["matched_known"],
+                "corrected_from": cand["corrected_from"],
+                "heard_variants": cand["heard_variants"],
+            })
 
     combined_text = " ".join([
         transcript,
@@ -431,18 +619,20 @@ def _extract_call_automation_data(
         re.search(r"\b(email|e-mail|gmail|yahoo|outlook|hotmail|icloud)\b|@", combined_text, re.IGNORECASE)
     )
 
-    primary_email = all_candidates[0]["email"] if all_candidates else ""
-    any_reconstructed = any(c.get("reconstructed") for c in all_candidates)
-    multiple_emails = len(all_candidates) > 1
+    primary_obj = clean_candidates[0] if clean_candidates else None
+    primary_email = primary_obj["email"] if primary_obj else ""
+    primary_matched_known = bool(primary_obj and primary_obj.get("matched_known"))
+    any_reconstructed = any(c.get("reconstructed") for c in clean_candidates)
+    multiple_emails = len(clean_candidates) > 1
     structured_confirmed = structured.get("email_confirmed")
 
     email_warning = ""
     if mentions_email and not primary_email:
         email_warning = "Email was mentioned in the call, but STT transcription did not form a valid email address. Verify recording before triggering n8n."
     elif multiple_emails:
-        email_warning = f"Multiple email spellings detected ({len(all_candidates)}). Verify the right one before using in automations."
-    elif primary_email and any_reconstructed and structured_confirmed is not True:
-        email_warning = "Email was normalized from spoken STT transcript — double-check spelling before sending automated emails."
+        email_warning = f"Multiple distinct email addresses detected ({len(clean_candidates)}). Click the right one or edit before using in automations."
+    elif primary_email and any_reconstructed and structured_confirmed is not True and not primary_matched_known:
+        email_warning = "Email was reconstructed from spoken STT transcript — verify spelling (or edit inline) before sending automated emails."
 
     # Phone extraction
     phone = str(structured.get("phone") or structured.get("caller_phone") or customer.get("number") or "").strip()
@@ -464,7 +654,10 @@ def _extract_call_automation_data(
     return {
         "caller_name": caller_name,
         "email": primary_email,
-        "email_candidates": all_candidates,
+        "email_matched_known": primary_matched_known,
+        "email_known_source": primary_obj.get("source", "") if primary_matched_known else "",
+        "email_corrected_from": primary_obj.get("corrected_from", "") if primary_obj else "",
+        "email_candidates": clean_candidates,
         "email_confirmed": structured_confirmed if isinstance(structured_confirmed, bool) else None,
         "email_needs_verification": bool(email_warning),
         "email_warning": email_warning,

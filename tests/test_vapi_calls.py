@@ -451,7 +451,7 @@ class TestVapiCallsHub(unittest.TestCase):
         ext = detail["extracted_data"]
         self.assertEqual(ext["email"], "juan.cruz@gmail.com")
         self.assertTrue(ext["email_needs_verification"])
-        self.assertIn("double-check", ext["email_warning"].lower())
+        self.assertIn("verify spelling", ext["email_warning"].lower())
 
         # 4. Call detail with VAPI structuredData confirmed=True clears verification warning
         raw_call_confirmed = {
@@ -524,6 +524,50 @@ class TestVapiCallsHub(unittest.TestCase):
             props = sent_json["analysisPlan"]["structuredDataPlan"]["schema"]["properties"]
             self.assertIn("email", props)
             self.assertIn("email_confirmed", props)
+
+    def test_13_tagalog_prefix_cleanup_and_phonetic_matching_against_known_emails(self):
+        # Reproduces exact real-world Taglish STT transcript from user's screenshot:
+        # "email na glenardtasiko@gmail.com" + "ang email ay glennardtasiko@gmail.com" + assistant's "glennardtasico@gmail.com"
+        raw_call = {
+            "id": "call_taglish_stt_fix",
+            "type": "webCall",
+            "status": "ended",
+            "artifact": {
+                "transcript": (
+                    "User: Pwede mo bang isend sa email na glenardtasiko@gmail.com?\n"
+                    "AI: Sure, ang email ko ay glennardtasico@gmail.com.\n"
+                    "User: Sige yung email ko ay glennardtasiko at gmail dot com."
+                ),
+                "messages": [
+                    {"role": "user", "message": "Pwede mo bang isend sa email na glenardtasiko@gmail.com?"},
+                    {"role": "assistant", "message": "Sure, ang email ko ay glennardtasico@gmail.com."},
+                    {"role": "user", "message": "Sige yung email ko ay glennardtasiko at gmail dot com."},
+                ],
+            },
+        }
+        with patch.object(
+            vapi_routes,
+            "_collect_known_canonical_emails",
+            return_value={"glennardtasico@gmail.com": "Script.xlsx"},
+        ):
+            detail = vapi_routes._normalize_vapi_call_detail(raw_call)
+            ext = detail["extracted_data"]
+            self.assertEqual(ext["email"], "glennardtasico@gmail.com")
+            self.assertTrue(ext["email_matched_known"])
+            self.assertEqual(ext["email_known_source"], "Script.xlsx")
+            # Must collapse all 4 noisy STT/Tagalog variants into 1 clean canonical email
+            self.assertEqual(len(ext["email_candidates"]), 1)
+            self.assertFalse(ext["email_needs_verification"])
+
+        # Also verify brand-new (unknown) email with Tagalog particles NEVER gets "na"/"ay" glued onto it
+        unknown_text = "Ang email ko ay darrenespangay4321 at gmail dot com, at yung backup na juan.delacruz@gmail.com"
+        extracted_unknown = vapi_routes._extract_normalized_emails_from_text(unknown_text)
+        emails_only = [e["email"] for e in extracted_unknown]
+        self.assertIn("darrenespangay4321@gmail.com", emails_only)
+        self.assertIn("juan.delacruz@gmail.com", emails_only)
+        for em in emails_only:
+            self.assertFalse(em.startswith("ay"), f"Tagalog 'ay' leaked into {em}")
+            self.assertFalse(em.startswith("na"), f"Tagalog 'na' leaked into {em}")
 
 
 if __name__ == "__main__":
