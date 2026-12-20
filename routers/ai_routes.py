@@ -157,3 +157,77 @@ async def api_rag_search(request: Request):
  )
 
 
+@router.get("/api/voice/status")
+@router.get("/api/v1/voice/status")
+async def api_voice_status(request: Request):
+ """Returns SYS-02 Live Voice AI Receptionist readiness, RAG status, and available Gemini neural voices."""
+ deny = _require_rag_admin_or_api_key(request)
+ if deny is not None:
+  return deny
+ from services.voice_agent_service import get_voice_agent_status
+ return await run_in_threadpool(get_voice_agent_status)
+
+
+@router.post("/api/voice/turn")
+@router.post("/api/v1/voice/turn")
+async def api_voice_turn(request: Request):
+ """Processes one SYS-02 Live Voice AI turn: Audio/Transcript -> pgvector Script.xlsx RAG -> Spoken Reply -> Gemini WAV TTS -> Conversations.xlsx log."""
+ from fastapi.responses import JSONResponse
+ deny = _require_rag_admin_or_api_key(request)
+ if deny is not None:
+  return deny
+ try:
+  body = await request.json()
+ except Exception:
+  body = {}
+ if not isinstance(body, dict):
+  body = {}
+
+ transcript = str(
+  body.get("transcript")
+  or body.get("message")
+  or body.get("text")
+  or body.get("query")
+  or ""
+ ).strip()
+ audio_base64 = str(body.get("audio_base64") or body.get("audio") or "").strip()
+ audio_mime_type = str(body.get("audio_mime_type") or body.get("mime_type") or "audio/webm").strip()
+ session_id = str(body.get("session_id") or body.get("call_id") or "").strip()
+ caller_name = str(body.get("caller_name") or body.get("visitor_name") or "Portfolio Visitor").strip()
+ history = body.get("history") if isinstance(body.get("history"), list) else []
+ voice_name = str(body.get("voice_name") or body.get("voice") or "Kore").strip()
+ enable_tts = bool(body.get("enable_tts", True))
+ log_to_conversations = bool(body.get("log_to_conversations", True))
+
+ if not transcript and not audio_base64:
+  return JSONResponse(
+   status_code=400,
+   content={"status": "error", "message": "Provide either 'audio_base64' or 'transcript' for the voice turn."},
+  )
+
+ from services.voice_agent_service import execute_voice_agent_turn
+ try:
+  result = await run_in_threadpool(
+   lambda: execute_voice_agent_turn(
+    transcript=transcript,
+    audio_base64=audio_base64,
+    audio_mime_type=audio_mime_type,
+    session_id=session_id,
+    caller_name=caller_name,
+    history=history,
+    voice_name=voice_name,
+    enable_tts=enable_tts,
+    log_to_conversations=log_to_conversations,
+   )
+  )
+ except ValueError as exc:
+  return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+ except Exception as exc:
+  return JSONResponse(status_code=502, content={"status": "error", "message": str(exc)})
+
+ if result.get("status") != "success":
+  return JSONResponse(status_code=400, content=result)
+ return result
+
+
+
