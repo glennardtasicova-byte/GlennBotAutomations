@@ -532,6 +532,240 @@ def _log_voice_turn_to_conversations_xlsx(
         return False
 
 
+def get_voice_workflow_orchestration_status() -> Dict[str, Any]:
+    """Inspects whether a `voice.received` JSON workflow is currently Active in Automations Modal or Enabled in n8n."""
+    automations_active = False
+    automations_wf_name = ""
+    n8n_active = False
+    n8n_wf_name = ""
+
+    try:
+        from routers.automations_routes import _canonical_automation_slot, _load_automations_canvas_state
+
+        c_state = _load_automations_canvas_state(force_cloud=False)
+        for wf in (c_state.get("workflows") or []):
+            if not isinstance(wf, dict) or not bool(wf.get("active", False)):
+                continue
+            evts = wf.get("events") if isinstance(wf.get("events"), dict) else {}
+            if bool(evts.get("voice.received", False)) or _canonical_automation_slot(wf) == "glennbot_voice_auto_reply":
+                automations_active = True
+                automations_wf_name = str(wf.get("name") or "Auto reply to Voice Calls (GlennBot Automations)")
+                break
+    except Exception:
+        pass
+
+    try:
+        from routers.internal_api_routes import _load_internal_api_state
+
+        api_state = _load_internal_api_state(force_cloud=False)
+        for wf in (api_state.get("n8n_workflows") or []):
+            if not isinstance(wf, dict) or not bool(wf.get("enabled", True)):
+                continue
+            evts = wf.get("events") if isinstance(wf.get("events"), dict) else {}
+            raw_low = f"{wf.get('name', '')} {wf.get('webhook_path', '')} {wf.get('webhook_url', '')}".lower()
+            is_voice = bool(evts.get("voice.received", False)) or any(
+                k in raw_low for k in ("voice-call-ai-agent", "voice.received", "auto reply to voice")
+            )
+            if is_voice and (str(wf.get("webhook_url") or "").strip() or str(wf.get("webhook_path") or "").strip()):
+                n8n_active = True
+                n8n_wf_name = str(wf.get("name") or "Auto reply to Voice Calls (n8n)")
+                break
+    except Exception:
+        pass
+
+    if automations_active:
+        active_orch = "automations_modal"
+    elif n8n_active:
+        active_orch = "n8n"
+    else:
+        active_orch = "none"
+
+    return {
+        "automations_modal_active": automations_active,
+        "automations_modal_workflow": automations_wf_name,
+        "n8n_active": n8n_active,
+        "n8n_workflow": n8n_wf_name,
+        "active_orchestrator": active_orch,
+    }
+
+
+def execute_voice_transcribe_tool(
+    transcript: str = "",
+    audio_base64: str = "",
+    audio_mime_type: str = "audio/webm",
+    api_key: Optional[str] = None,
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> Dict[str, Any]:
+    """Atomic STT tool invoked by `Portfolio_SYS02_Auto_Reply_Voice_Call_Workflow.json` (Automations Modal or n8n)."""
+    clean_transcript = re.sub(r"\s+", " ", str(transcript or "")).strip()[:MAX_TRANSCRIPT_CHARS]
+    if clean_transcript:
+        return {
+            "status": "success",
+            "transcript": clean_transcript,
+            "stt_model": "client_transcript",
+            "has_transcript": True,
+        }
+    if not str(audio_base64 or "").strip():
+        return {
+            "status": "error",
+            "transcript": "",
+            "stt_model": "none",
+            "has_transcript": False,
+            "message": "Provide either 'audio_base64' or 'transcript'.",
+        }
+    text_out, stt_model = transcribe_voice_audio(
+        audio_base64=audio_base64,
+        audio_mime_type=audio_mime_type,
+        api_key=api_key,
+        post_fn=post_fn,
+    )
+    return {
+        "status": "success" if text_out else "error",
+        "transcript": text_out,
+        "stt_model": stt_model,
+        "has_transcript": bool(text_out),
+    }
+
+
+def execute_voice_synthesize_tool(
+    reply_text: str = "",
+    transcript: str = "",
+    voice_name: str = DEFAULT_VOICE_NAME,
+    enable_tts: bool = True,
+    api_key: Optional[str] = None,
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> Dict[str, Any]:
+    """Atomic TTS + speech-cleanup tool invoked by `Portfolio_SYS02_Auto_Reply_Voice_Call_Workflow.json`."""
+    cleaned_reply = strip_markdown_for_speech(reply_text)
+    chosen_voice = normalize_voice_name(voice_name)
+    wants_booking = detect_booking_intent(transcript, cleaned_reply)
+    if not cleaned_reply:
+        return {
+            "status": "error",
+            "reply_text": "",
+            "audio_base64": None,
+            "audio_mime_type": "audio/wav",
+            "tts_provider": "disabled",
+            "voice_name": chosen_voice,
+            "wants_booking": wants_booking,
+            "message": "No reply_text supplied to synthesize.",
+        }
+    audio_b64: Optional[str] = None
+    audio_mime = "audio/wav"
+    tts_provider = "disabled"
+    if enable_tts:
+        audio_b64, audio_mime, tts_provider = synthesize_voice_speech(
+            text=cleaned_reply,
+            voice_name=chosen_voice,
+            api_key=api_key,
+            post_fn=post_fn,
+        )
+    return {
+        "status": "success",
+        "reply_text": cleaned_reply,
+        "audio_base64": audio_b64,
+        "audio_mime_type": audio_mime,
+        "tts_provider": tts_provider,
+        "voice_name": chosen_voice,
+        "wants_booking": wants_booking,
+    }
+
+
+def dispatch_voice_turn_via_workflow(
+    event_data: Dict[str, Any],
+    automations_exec_fn: Optional[Callable[..., List[Dict[str, Any]]]] = None,
+    n8n_dispatch_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Pure-JSON Voice Call Orchestrator:
+    1) Executes Active `voice.received` workflow in GlennBot Automations Modal if active.
+    2) Otherwise dispatches `voice.received` to Enabled external n8n webhook (`Respond to Webhook`).
+    3) If neither is active, returns HTTP 503 `workflow_inactive` (strictly respecting Active/Paused state).
+    """
+    t0 = time.monotonic()
+    clean_session = re.sub(r"[^a-zA-Z0-9_-]", "", str(event_data.get("session_id") or "").strip())[:48] or f"v_{uuid.uuid4().hex[:10]}"
+    clean_caller = str(event_data.get("caller_name") or "Portfolio Visitor").strip()[:80] or "Portfolio Visitor"
+    chosen_voice = normalize_voice_name(event_data.get("voice_name"))
+
+    payload_for_wf = {
+        **event_data,
+        "event": "voice.received",
+        "session_id": clean_session,
+        "call_id": clean_session,
+        "caller_name": clean_caller,
+        "voice_name": chosen_voice,
+        "enable_tts": bool(event_data.get("enable_tts", True)),
+        "log_to_conversations": bool(event_data.get("log_to_conversations", True)),
+    }
+
+    # 1. Try Active Automations Modal native JSON workflow FIRST
+    if automations_exec_fn is None:
+        from routers.automations_routes import _execute_active_dashboard_automations_for_event
+        automations_exec_fn = _execute_active_dashboard_automations_for_event
+
+    auto_results = automations_exec_fn("voice.received", payload_for_wf, wait_for_completion=True) or []
+    if auto_results:
+        first_auto = auto_results[0] if isinstance(auto_results[0], dict) else {}
+        wh_resp = first_auto.get("webhook_response")
+        if isinstance(wh_resp, dict) and (wh_resp.get("reply_text") or wh_resp.get("status") == "success"):
+            out = dict(wh_resp)
+            out.setdefault("status", "success")
+            out.setdefault("session_id", clean_session)
+            out.setdefault("caller_name", clean_caller)
+            out.setdefault("voice_name", chosen_voice)
+            out["orchestrator"] = "automations_modal"
+            out["workflow_name"] = first_auto.get("workflow_name") or "Auto reply to Voice Calls (GlennBot Automations)"
+            out["execution_id"] = first_auto.get("execution_id") or ""
+            out.setdefault("latency_ms", int(round((time.monotonic() - t0) * 1000)))
+            return 200, out
+        return 502, {
+            "status": "error",
+            "orchestrator": "automations_modal",
+            "workflow_name": first_auto.get("workflow_name") or "",
+            "message": first_auto.get("error") or "Active Automations Modal voice workflow finished without returning a webhook response.",
+        }
+
+    # 2. Try Enabled external n8n `voice.received` workflow SECOND
+    if n8n_dispatch_fn is None:
+        from routers.internal_api_routes import _dispatch_outbound_n8n_webhook_sync
+        n8n_dispatch_fn = _dispatch_outbound_n8n_webhook_sync
+
+    n8n_res = n8n_dispatch_fn("voice.received", payload_for_wf) or {}
+    if n8n_res.get("dispatched"):
+        resp_json = n8n_res.get("response_json")
+        if not isinstance(resp_json, dict):
+            for r_item in (n8n_res.get("results") or []):
+                if isinstance(r_item, dict) and isinstance(r_item.get("response_json"), dict):
+                    resp_json = r_item["response_json"]
+                    break
+        if isinstance(resp_json, dict) and (resp_json.get("reply_text") or resp_json.get("status") == "success"):
+            out = dict(resp_json)
+            out.setdefault("status", "success")
+            out.setdefault("session_id", clean_session)
+            out.setdefault("caller_name", clean_caller)
+            out.setdefault("voice_name", chosen_voice)
+            out["orchestrator"] = "n8n"
+            out["webhook_url"] = n8n_res.get("webhook_url") or ""
+            out.setdefault("latency_ms", int(round((time.monotonic() - t0) * 1000)))
+            return 200, out
+        return 502, {
+            "status": "error",
+            "orchestrator": "n8n",
+            "webhook_url": n8n_res.get("webhook_url") or "",
+            "message": "n8n voice workflow executed but did not return a JSON body via 'Respond to Webhook'. Ensure your n8n Webhook node has Response Mode = 'Using Respond to Webhook Node'.",
+        }
+
+    # 3. Strictly report inactive when workflow is paused/uninstalled in both Automations Modal and n8n
+    return 503, {
+        "status": "workflow_inactive",
+        "orchestrator": "none",
+        "message": (
+            "No active 'voice.received' workflow found in Automations Modal or n8n. "
+            "Upload & activate 'Portfolio_SYS02_Auto_Reply_Voice_Call_Workflow.json' in Automations Modal "
+            "or enable its webhook in Internal API & n8n."
+        ),
+    }
+
+
 def get_voice_agent_status() -> Dict[str, Any]:
     api_key_ready = bool(get_gemini_api_key())
     preferred_model = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
@@ -549,10 +783,15 @@ def get_voice_agent_status() -> Dict[str, Any]:
     except Exception:
         pass
 
+    orch = get_voice_workflow_orchestration_status()
+
     return {
         "status": "success",
-        "ready": api_key_ready,
+        "ready": api_key_ready and orch["active_orchestrator"] != "none",
         "gemini_configured": api_key_ready,
+        "orchestration": orch,
+        "active_orchestrator": orch["active_orchestrator"],
+        "event_type": "voice.received",
         "reasoning_model": preferred_model,
         "stt_model": "gemini-3.5-transcribe",
         "tts_model": "gemini-3.8-flash-lite-tts",
@@ -560,6 +799,8 @@ def get_voice_agent_status() -> Dict[str, Any]:
         "available_voices": list(ALLOWED_VOICE_NAMES),
         "rag": rag_info,
         "capabilities": [
+            "pure_json_workflow_orchestration",
+            "automations_modal_and_n8n_compatible",
             "multilingual_voice_stt",
             "pgvector_hybrid_rag_script_xlsx",
             "gemini_neural_wav_tts",

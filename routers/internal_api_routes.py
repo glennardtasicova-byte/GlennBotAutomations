@@ -129,7 +129,8 @@ INTERNAL_API_STATE: Dict[str, Any] = {
 "contact.saved": True,
 "post.scheduled": True,
 "email.batch": True,
-"payment.completed": True
+"payment.completed": True,
+"voice.received": True
 },
 "n8n_workflows": [],
 "deleted_workflow_ids": [],
@@ -150,7 +151,8 @@ def _default_n8n_events_dict(default_val: bool = False) -> Dict[str, bool]:
  "contact.saved": bool(default_val),
  "post.scheduled": bool(default_val),
  "email.batch": bool(default_val),
- "payment.completed": bool(default_val)
+ "payment.completed": bool(default_val),
+ "voice.received": bool(default_val)
  }
 def _get_active_internal_api_key_token() -> str:
  with INTERNAL_API_LOCK:
@@ -658,11 +660,13 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
   n_name = str(node.get("name") or "")
   params = node.get("parameters") if isinstance(node.get("parameters"), dict) else {}
   # 1. Detect Webhook Node path & explicit trigger hints from webhook path
-  if "webhook" in n_type:
+  if "webhook" in n_type and "respondtowebhook" not in n_type:
    p_val = str(params.get("path") or node.get("webhookId") or "").strip().strip("/")
    if p_val and not webhook_path:
     webhook_path = p_val
    p_low = p_val.lower()
+   if any(w in p_low for w in ("voice-call", "voice_call", "voice-agent", "voice_agent", "voice-ai", "voice.received")):
+    explicit_trigger_events["voice.received"] = True
    if "cancel" in p_low and any(w in p_low for w in ("cal", "meet", "appoint", "zoom", "team")):
     explicit_trigger_events["calendar.cancelled"] = True
    if "resched" in p_low:
@@ -679,9 +683,9 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
     explicit_trigger_events["email.batch"] = True
    if any(w in p_low for w in ("paypal", "paid-customer", "paid_customer", "payment", "sys04")):
     explicit_trigger_events["payment.completed"] = True
-   if any(w in p_low for w in ("email", "gmail")) and not explicit_trigger_events["email.batch"] and not explicit_trigger_events["payment.completed"] and "calendar" not in p_low and "appoint" not in p_low and "portfolio" not in p_low and "sys03" not in p_low and "compose" not in p_low and "paypal" not in p_low and "paid" not in p_low:
+   if any(w in p_low for w in ("email", "gmail")) and not explicit_trigger_events["email.batch"] and not explicit_trigger_events["payment.completed"] and not explicit_trigger_events["voice.received"] and "calendar" not in p_low and "appoint" not in p_low and "portfolio" not in p_low and "sys03" not in p_low and "compose" not in p_low and "paypal" not in p_low and "paid" not in p_low:
     explicit_trigger_events["email.received"] = True
-   if any(w in p_low for w in ("message", "dm", "inbox")):
+   if any(w in p_low for w in ("message", "dm", "inbox")) and not explicit_trigger_events["voice.received"]:
     explicit_trigger_events["message.received"] = True
    if any(w in p_low for w in ("contact", "crm")):
     explicit_trigger_events["contact.saved"] = True
@@ -787,9 +791,11 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
    explicit_trigger_events["email.batch"] = True
   if any(k in raw_dump_low for k in ("paid customer.xlsx", "portfolio_sys04_paypal_paid_customer", "paypal-paid-customer", "body.order_id", "body.capture_id", "paypal_order_id")):
    explicit_trigger_events["payment.completed"] = True
-  if not explicit_trigger_events["payment.completed"] and not explicit_trigger_events["email.batch"] and any(f"body.{k}" in raw_dump_low for k in ("thread_id", "account_email", "sender_email")):
+  if any(k in raw_dump_low for k in ("voice-call-ai-agent", "/api/v1/voice/transcribe", "/api/v1/voice/synthesize", "voice.received", "body.audio_base64", "body.caller_name")):
+   explicit_trigger_events["voice.received"] = True
+  if not explicit_trigger_events["payment.completed"] and not explicit_trigger_events["email.batch"] and not explicit_trigger_events["voice.received"] and any(f"body.{k}" in raw_dump_low for k in ("thread_id", "account_email", "sender_email")):
    explicit_trigger_events["email.received"] = True
-  if any(f"body.{k}" in raw_dump_low for k in ("conversation_id", "participant_id")) and not explicit_trigger_events["sms.sent"] and not explicit_trigger_events["sms.received"]:
+  if any(f"body.{k}" in raw_dump_low for k in ("conversation_id", "participant_id")) and not explicit_trigger_events["sms.sent"] and not explicit_trigger_events["sms.received"] and not explicit_trigger_events["voice.received"]:
    explicit_trigger_events["message.received"] = True
   if "body.contact" in raw_dump_low:
    explicit_trigger_events["contact.saved"] = True
@@ -798,6 +804,8 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
  if any(explicit_trigger_events.values()):
   detected_events.update(explicit_trigger_events)
  else:
+  if any(k in raw_dump_low for k in ("voice-call-ai-agent", "/api/v1/voice/transcribe", "/api/v1/voice/synthesize", "voice.received")):
+   detected_events["voice.received"] = True
   if any(k in raw_dump_low for k in ("compose.xlsx", "portfolio_sys03", "portfolio-sys03", "save_custom_message", "queue_batch_waiting", "send_and_mark_done", "portfolio.batch_email", "email.batch")):
    detected_events["email.batch"] = True
   if any(k in raw_dump_low for k in ("paid customer.xlsx", "portfolio_sys04", "paypal-paid-customer", "payment.completed")):
@@ -847,6 +855,8 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
    detected_events["message.received"] = True
   elif "contact" in name_low or "crm" in name_low:
    detected_events["contact.saved"] = True
+  elif "voice" in name_low:
+   detected_events["voice.received"] = True
   elif "post" in name_low or "schedule" in name_low:
    detected_events["post.scheduled"] = True
   else:
@@ -1385,6 +1395,7 @@ override_secret: Optional[str] = None
    is_cal_evt = event_type in ("calendar.scheduled", "calendar.rescheduled", "calendar.cancelled")
    is_batch_email_evt = (event_type == "email.batch")
    is_payment_evt = (event_type == "payment.completed")
+   is_voice_evt = (event_type == "voice.received")
    wf_raw_low = (
    f"{wf.get('name', '')} {wf_path} {wf_url} {json.dumps(wf.get('workflow_json') or {}, ensure_ascii=False)}"
    ).lower()
@@ -1394,12 +1405,20 @@ override_secret: Optional[str] = None
    is_payment_wf = any(
    k in wf_raw_low for k in ("paid customer.xlsx", "portfolio_sys04", "paypal-paid-customer", "paypal_paid_customer")
    )
+   is_voice_wf = any(
+   k in wf_raw_low for k in ("voice-call-ai-agent", "/api/v1/voice/transcribe", "/api/v1/voice/synthesize", "auto reply to voice")
+   )
    has_batch_evt_flag = bool(wf_evts.get("email.batch", False) or wf_evts.get("portfolio.batch_email", False))
    has_payment_evt_flag = bool(wf_evts.get("payment.completed", False))
-   # Guard against mis-tagged batch email or payment workflows firing on unrelated events (like email.received)
+   has_voice_evt_flag = bool(wf_evts.get("voice.received", False))
+   # Guard against mis-tagged batch email, payment, or voice workflows firing on unrelated events
    if is_batch_email_wf and event_type not in ("email.batch", "n8n.test"):
     continue
    if is_payment_wf and event_type not in ("payment.completed", "n8n.test"):
+    continue
+   if is_voice_wf and event_type not in ("voice.received", "n8n.test"):
+    continue
+   if is_voice_evt and not (is_voice_wf or has_voice_evt_flag):
     continue
    has_sms_signature = is_sms_evt and any(
    k in wf_raw_low for k in ("sms.sent", "sms.received", "/sms/send", "/sms/thread-status", "textbee", "recipient_phone", "sender_phone")
@@ -1409,6 +1428,7 @@ override_secret: Optional[str] = None
    )
    has_batch_email_signature = is_batch_email_evt and (is_batch_email_wf or has_batch_evt_flag)
    has_payment_signature = is_payment_evt and (is_payment_wf or has_payment_evt_flag)
+   has_voice_signature = is_voice_evt and (is_voice_wf or has_voice_evt_flag)
    if (
    event_type == "n8n.test"
    or wf_evts.get(event_type, False)
@@ -1417,6 +1437,7 @@ override_secret: Optional[str] = None
    or has_cal_signature
    or has_batch_email_signature
    or has_payment_signature
+   or has_voice_signature
    ):
     if wf_url not in seen_urls:
      seen_urls.add(wf_url)
@@ -1492,7 +1513,8 @@ override_secret: Optional[str] = None
     if attempt_idx > 0:
      time.sleep(retry_delays[min(attempt_idx, len(retry_delays) - 1)])
     try:
-     r_try = N8N_HTTP_SESSION.post(try_u, data=raw_bytes, headers=headers, timeout=(4.5, 18.0))
+     read_timeout = 65.0 if event_type == "voice.received" else 18.0
+     r_try = N8N_HTTP_SESSION.post(try_u, data=raw_bytes, headers=headers, timeout=(4.5, read_timeout))
      resp = r_try
      t_url = try_u
      if 200 <= r_try.status_code < 300:
@@ -1509,6 +1531,13 @@ override_secret: Optional[str] = None
    if resp is not None and (200 <= resp.status_code < 300 or resp.status_code not in (404, 502, 503, 504)):
     break
   if resp is not None:
+   parsed_resp_json = None
+   try:
+    cand_j = resp.json()
+    if isinstance(cand_j, dict):
+     parsed_resp_json = cand_j
+   except Exception:
+    parsed_resp_json = None
    with INTERNAL_API_LOCK:
     logs = list(INTERNAL_API_STATE.get("recent_logs") or [])
     logs.insert(0, {
@@ -1526,7 +1555,8 @@ override_secret: Optional[str] = None
    "execution_event_id": exec_event_id,
    "dispatched": 200 <= resp.status_code < 300,
    "status_code": resp.status_code,
-   "response_preview": (resp.text or "")[:300]
+   "response_preview": (resp.text or "")[:300],
+   "response_json": parsed_resp_json,
    }
   else:
    with INTERNAL_API_LOCK:
@@ -1559,6 +1589,7 @@ override_secret: Optional[str] = None
  "execution_event_id": exec_event_id,
  "status_code": first_res.get("status_code", 0),
  "response_preview": first_res.get("response_preview", ""),
+ "response_json": first_res.get("response_json"),
  "webhook_url": first_res.get("webhook_url", ""),
  "error": first_res.get("error"),
  "results": dispatch_results,
@@ -1808,6 +1839,22 @@ def _build_dynamic_test_payload_for_workflow(event_type: str, wf_obj: Optional[D
   "receipt_from_email": "glennard.tasico.va@gmail.com",
   "receipt_subject": "Payment Confirmed — GlennBot Automation Blueprint Pack",
   "receipt_body": "Thank you for your payment! Your digital download is ready.",
+  "simulated_test": True
+  }
+ if event_type == "voice.received":
+  ts_now = int(time.time())
+  return {
+  "event": "voice.received",
+  "session_id": f"voice_test_{ts_now}",
+  "call_id": f"voice_test_{ts_now}",
+  "caller_name": "Alex Client (Voice Test)",
+  "voice_name": "Kore",
+  "transcript": "Hi Glennard, what automation stack do you use and can I book a quick demo call?",
+  "audio_base64": "",
+  "audio_mime_type": "audio/webm",
+  "history": [],
+  "enable_tts": True,
+  "log_to_conversations": True,
   "simulated_test": True
   }
  # Default: comment.received (uses a real FB/IG comment from store if available, injecting any IF-condition keyword)

@@ -1,0 +1,435 @@
+{
+  "name": "Auto reply to Voice Calls (GlennBot Automations)",
+  "active": true,
+  "events": {
+    "voice.received": true,
+    "message.received": false,
+    "comment.received": false,
+    "email.received": false,
+    "sms.received": false,
+    "sms.sent": false,
+    "calendar.scheduled": false,
+    "calendar.rescheduled": false,
+    "calendar.cancelled": false,
+    "contact.saved": false,
+    "post.scheduled": false,
+    "email.batch": false,
+    "payment.completed": false
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "glennbot-automations-voice-call-ai-agent",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook-trigger-voice",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        60,
+        300
+      ],
+      "webhookId": "glennbot-automations-voice-call-ai-agent"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/voice/transcribe",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ transcript: $('Webhook Trigger').first().json.body.transcript || $('Webhook Trigger').first().json.transcript || '', audio_base64: $('Webhook Trigger').first().json.body.audio_base64 || $('Webhook Trigger').first().json.audio_base64 || '', audio_mime_type: $('Webhook Trigger').first().json.body.audio_mime_type || $('Webhook Trigger').first().json.audio_mime_type || 'audio/webm' }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "node-voice-transcribe-stt",
+      "name": "Transcribe Voice Audio (Gemini STT)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 800,
+      "position": [
+        320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/read?workbook_id=Conversations.xlsx&sheet_name=Sheet2&sync_gdrive=false",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "node-voice-read-conversations-sheet2",
+      "name": "Read Conversations.xlsx Sheet2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 800,
+      "onError": "continueRegularOutput",
+      "position": [
+        580,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/rag/search",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: $('Transcribe Voice Audio (Gemini STT)').first().json.transcript || $('Webhook Trigger').first().json.body.transcript || '', source_name: 'Script.xlsx', top_k: 5, min_similarity: 0.42, include_rows: true }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "node-voice-search-script-rag",
+      "name": "Search Script.xlsx (PostgreSQL pgvector RAG)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 800,
+      "onError": "continueRegularOutput",
+      "position": [
+        840,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const whNode = $('Webhook Trigger').first().json || {};\nconst rootBody = (whNode.body && typeof whNode.body === 'object') ? whNode.body : whNode;\nconst wb = (rootBody.data && typeof rootBody.data === 'object') ? { ...rootBody, ...rootBody.data } : rootBody;\nconst sttNode = $('Transcribe Voice Audio (Gemini STT)').first().json || {};\nconst convResp = $('Read Conversations.xlsx Sheet2').first().json || {};\nconst ragResp = $('Search Script.xlsx (PostgreSQL pgvector RAG)').first().json || $input.first().json || {};\n\nconst rawSession = String(wb.session_id || wb.call_id || `voice_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || `voice_${Date.now()}`;\nconst colAThreadId = rawSession.startsWith('voice_') ? rawSession : `voice_${rawSession}`;\nconst callerName = String(wb.caller_name || wb.visitor_name || 'Portfolio Visitor').trim().slice(0, 80) || 'Portfolio Visitor';\nconst voiceName = String(wb.voice_name || wb.voice || 'Kore').trim() || 'Kore';\nconst enableTts = wb.enable_tts === undefined ? true : Boolean(wb.enable_tts);\nconst logToConversations = wb.log_to_conversations === undefined ? true : Boolean(wb.log_to_conversations);\nconst sttModel = String(sttNode.stt_model || 'client_transcript').trim();\nconst transcript = String(sttNode.transcript || wb.transcript || wb.text || wb.message || '').replace(/\\s+/g, ' ').trim();\n\n// --- FIND OR ALLOCATE CALL ROW IN CONVERSATIONS.XLSX SHEET2 ---\nconst existingRows = Array.isArray(convResp.rows) ? convResp.rows : [];\nconst cellsMap = convResp.cells || {};\nlet foundRowIdx = null;\nlet existingColB = '';\n\nfor (const r of existingRows) {\n  if (!r) continue;\n  const rNum = Number(r._row_number || r.row_number || 0);\n  if (rNum < 2) continue;\n  const vals = r.values || r;\n  const colA = String(vals.A || vals['Thread ID'] || vals['Conversation ID'] || '').trim();\n  if (colA === colAThreadId) {\n    foundRowIdx = rNum;\n    existingColB = String(vals.B || vals['Conversations'] || '').trim();\n    break;\n  }\n}\nif (foundRowIdx === null) {\n  for (const [coord, cellVal] of Object.entries(cellsMap)) {\n    if (coord.length >= 2 && (coord[0] === 'A' || coord[0] === 'a')) {\n      const rNum = Number(coord.slice(1));\n      if (!Number.isNaN(rNum) && rNum >= 2 && String(cellVal || '').trim() === colAThreadId) {\n        foundRowIdx = rNum;\n        existingColB = String(cellsMap['B' + rNum] || '').trim();\n        break;\n      }\n    }\n  }\n}\nlet nextRowIdx = Number(convResp.next_empty_row || 0);\nif (!nextRowIdx || nextRowIdx < 2) {\n  let maxR = 1;\n  for (const r of existingRows) {\n    const rn = Number(r._row_number || r.row_number || 0);\n    if (rn > maxR) maxR = rn;\n  }\n  nextRowIdx = maxR + 1;\n}\nconst sheetRowIdx = foundRowIdx !== null ? foundRowIdx : nextRowIdx;\n\nconst segments = [];\nconst addSeg = (seg) => {\n  const clean = String(seg || '').replace(/\\r?\\n+/g, ' ').trim();\n  if (!clean) return;\n  if (segments.length > 0 && segments[segments.length - 1].toLowerCase() === clean.toLowerCase()) return;\n  segments.push(clean);\n};\nif (existingColB) {\n  for (const part of existingColB.split('|')) addSeg(part);\n}\nif (Array.isArray(wb.history)) {\n  for (const h of wb.history.slice(-6)) {\n    if (!h || typeof h !== 'object') continue;\n    const hRole = String(h.role || 'user').toLowerCase();\n    const hTxt = String(h.text || h.content || '').trim();\n    if (!hTxt) continue;\n    const hSpeaker = ['user', 'caller', 'human'].includes(hRole) ? `${callerName} (Voice)` : 'GlennBot Voice';\n    addSeg(`${hSpeaker}: ${hTxt}`);\n  }\n}\nif (transcript) {\n  addSeg(`${callerName} (Voice): ${transcript}`);\n}\nconst colBConversation = segments.join(' | ');\nconst recentCallHistory = segments.slice(-6).join(' | ') || '(Start of voice call)';\n\n// --- EXTRACT PGVECTOR RAG MATCHES FROM SCRIPT.XLSX ---\nconst rawMatches = Array.isArray(ragResp.matches) ? ragResp.matches : [];\nconst ragMatches = rawMatches.slice(0, 4).map((m) => ({\n  row_number: Number(m.rowNumber || m.row_number || 0),\n  keywords: String(m.keywordsRaw || m.keywords || m.col_a || '').trim(),\n  answer: String(m.answerGuide || m.answer || m.col_b || '').trim(),\n  similarity: Number(m.similarity || m.score || 0)\n})).filter((m) => m.answer);\n\nconst ragBlock = ragMatches.length > 0\n  ? ragMatches.map((m, idx) => `[${idx + 1}] Row ${m.row_number} (${(m.similarity * 100).toFixed(0)}% match) | Keywords: \"${m.keywords}\" -> Core Answer: \"${m.answer}\"`).join('\\n')\n  : 'NONE — No direct match in Script.xlsx. Warmly answer and ask how Glennard can help with their n8n automation, AI chatbot/voice agent, or custom web application project.';\n\n// --- DETECT CALLER SPOKEN LANGUAGE ---\nconst detectLang = (text) => {\n  const raw = String(text || '').trim();\n  if (!raw) return 'English (Pure English ONLY)';\n  if (/[\\u3040-\\u30ff]/.test(raw)) return 'Japanese';\n  if (/[\\uac00-\\ud7af]/.test(raw)) return 'Korean';\n  if (/[\\u4e00-\\u9fff]/.test(raw)) return 'Chinese';\n  if (/[\\u0600-\\u06ff]/.test(raw)) return 'Arabic';\n  const words = raw.toLowerCase().replace(/[^a-z0-9\\u00c0-\\u024f]+/gi, ' ').trim().split(/\\s+/).filter(Boolean);\n  const tlSet = new Set(['ang', 'ng', 'mga', 'sa', 'na', 'pa', 'po', 'opo', 'ba', 'kasi', 'naman', 'lang', 'ako', 'ikaw', 'ka', 'ko', 'mo', 'natin', 'ano', 'anong', 'paano', 'pano', 'magkano', 'bakit', 'kailan', 'saan', 'pwede', 'puwede', 'gusto', 'kailangan', 'salamat', 'kumusta', 'kamusta', 'hindi', 'oo', 'meron', 'wala', 'yung', 'ung', 'dito', 'naka', 'paki']);\n  const esSet = new Set(['hola', 'gracias', 'como', 'que', 'quiero', 'necesito', 'precio', 'buenos', 'dias', 'puedo']);\n  let tl = 0;\n  let es = 0;\n  let en = 0;\n  for (const w of words) {\n    if (tlSet.has(w)) tl++;\n    if (esSet.has(w)) es++;\n    if (/^(the|is|are|what|how|can|you|your|do|does|with|for|book|call|demo|price|stack|automation|n8n|hello|hi|hey|please|thanks|want|need|build|work)$/.test(w)) en++;\n  }\n  if (tl > 0 && en > 0) return 'Taglish (Filipino-English Mix)';\n  if (tl > 0) return 'Tagalog / Filipino';\n  if (es > 0 && es > en) return 'Spanish';\n  return 'English (Pure English ONLY — do NOT mix Tagalog words)';\n};\nconst detectedLanguage = detectLang(transcript);\n\nconst aiContextPrompt = `You are Glennard R. Tasico's Live AI Voice Receptionist inside SYS-02 (GlennBot Automations), speaking directly on a live voice call with ${callerName}.\\n\\nSTRICT VOICE CONVERSATION RULES:\\n1. Speak naturally in FIRST-PERSON representing Glennard (\"I\", \"my\", \"GlennBot\") — warm, confident, conversational, and human.\\n2. KEEP IT CONCISE FOR VOICE: Maximum 2 to 3 natural spoken sentences (35 to 65 words total). NEVER output markdown (**bold**), bullet lists, hashtags, emojis, or raw URLs.\\n3. STRICT LANGUAGE MATCH: Reply in ${detectedLanguage}, matching the caller's exact spoken language.\\n4. ZERO HALLUCINATION: Only state facts (tech stack, pricing, SYS-01..SYS-04 modules, contact info, experience) explicitly supported by the PostgreSQL pgvector Script.xlsx RAG Matches or Call History below.\\n5. BOOKING & HELPFULNESS: If the caller asks to book a call, demo, or meeting, enthusiastically tell them they can book a discovery slot right on the portfolio calendar.\\n\\nPOSTGRESQL PGVECTOR RAG MATCHES (Script.xlsx):\\n${ragBlock}\\n\\nRECENT VOICE CALL HISTORY:\\n${recentCallHistory}\\n\\nCALLER (${callerName}) JUST SAID:\\n\"${transcript}\"\\n\\nRespond with ONLY the natural spoken words you will say aloud:`;\n\nreturn [{\n  json: {\n    sessionId: rawSession,\n    colAThreadId,\n    sheetRowIdx,\n    colBConversation,\n    callerName,\n    voiceName,\n    enableTts,\n    logToConversations,\n    transcript,\n    sttModel,\n    detectedLanguage,\n    ragMatches,\n    ragMatchCount: ragMatches.length,\n    aiContextPrompt\n  }\n}];"
+      },
+      "id": "node-voice-build-context",
+      "name": "Build Voice Call Context & Spoken Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/append-row",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workbook_id: 'Conversations.xlsx', sheet_name: 'Sheet2', row_number: $json.sheetRowIdx || 2, match_column: 'A', match_value: $json.colAThreadId, row: { A: $json.colAThreadId, B: $json.colBConversation }, values: { A: $json.colAThreadId, B: $json.colBConversation } }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "node-voice-save-incoming-sheet2",
+      "name": "Save Incoming Voice Turn to Conversations.xlsx Sheet2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1360,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/ai/ask",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ topic: $('Build Voice Call Context & Spoken Prompt').first().json.aiContextPrompt, tone: 'Warm, confident, concise spoken first-person voice receptionist (2-3 natural sentences, zero markdown, zero URLs)', language: $('Build Voice Call Context & Spoken Prompt').first().json.detectedLanguage || 'English', post_type: 'dm_reply', use_search: false }) }}",
+        "options": {
+          "timeout": 35000
+        }
+      },
+      "id": "node-voice-ask-gemini",
+      "name": "Generate Spoken AI Reply (Gemini)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 800,
+      "position": [
+        1620,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/voice/synthesize",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ reply_text: $('Generate Spoken AI Reply (Gemini)').first().json.reply || $('Generate Spoken AI Reply (Gemini)').first().json.text || '', transcript: $('Build Voice Call Context & Spoken Prompt').first().json.transcript || '', voice_name: $('Build Voice Call Context & Spoken Prompt').first().json.voiceName || 'Kore', enable_tts: $('Build Voice Call Context & Spoken Prompt').first().json.enableTts }) }}",
+        "options": {
+          "timeout": 35000
+        }
+      },
+      "id": "node-voice-synthesize-tts",
+      "name": "Synthesize Neural Voice Audio (Gemini TTS)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Build Voice Call Context & Spoken Prompt').first().json || {};\nconst aiOut = $('Generate Spoken AI Reply (Gemini)').first().json || {};\nconst ttsOut = $('Synthesize Neural Voice Audio (Gemini TTS)').first().json || $input.first().json || {};\n\nconst rawAiText = String(ttsOut.reply_text || aiOut.reply || aiOut.text || 'Hi! Thanks for calling GlennBot Automations. How can I help with your automation or web app project today?').replace(/\\r?\\n+/g, ' ').trim();\nconst basePipe = String(ctx.colBConversation || '').trim();\nconst aiEntry = `GlennBot Voice: ${rawAiText}`;\nconst updatedColBConversation = basePipe ? `${basePipe} | ${aiEntry}` : aiEntry;\n\nconst compactMatches = Array.isArray(ctx.ragMatches)\n  ? ctx.ragMatches.slice(0, 3).map((m) => ({\n      row_number: m.row_number,\n      keywords: m.keywords,\n      similarity: m.similarity\n    }))\n  : [];\n\nreturn [{\n  json: {\n    status: 'success',\n    session_id: ctx.sessionId || 'voice_call',\n    colAThreadId: ctx.colAThreadId || 'voice_call',\n    sheetRowIdx: ctx.sheetRowIdx || 2,\n    updatedColBConversation,\n    caller_name: ctx.callerName || 'Portfolio Visitor',\n    voice_name: ttsOut.voice_name || ctx.voiceName || 'Kore',\n    transcript: ctx.transcript || '',\n    reply_text: rawAiText,\n    audio_base64: ttsOut.audio_base64 || null,\n    audio_mime_type: ttsOut.audio_mime_type || 'audio/wav',\n    tts_provider: ttsOut.tts_provider || 'browser_fallback',\n    stt_model: ctx.sttModel || 'client_transcript',\n    model_used: String(aiOut.model || 'gemini').trim(),\n    rag_engine: 'pgvector_hnsw',\n    rag_match_count: compactMatches.length,\n    rag_matches: compactMatches,\n    wants_booking: Boolean(ttsOut.wants_booking),\n    logged_to_conversations: Boolean(ctx.logToConversations)\n  }\n}];"
+      },
+      "id": "node-voice-format-response",
+      "name": "Format Voice Response & Update Pipe History",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2140,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/append-row",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workbook_id: 'Conversations.xlsx', sheet_name: 'Sheet2', row_number: $('Format Voice Response & Update Pipe History').first().json.sheetRowIdx || 2, match_column: 'A', match_value: $('Format Voice Response & Update Pipe History').first().json.colAThreadId, row: { A: $('Format Voice Response & Update Pipe History').first().json.colAThreadId, B: $('Format Voice Response & Update Pipe History').first().json.updatedColBConversation }, values: { A: $('Format Voice Response & Update Pipe History').first().json.colAThreadId, B: $('Format Voice Response & Update Pipe History').first().json.updatedColBConversation } }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "node-voice-save-reply-sheet2",
+      "name": "Save AI Voice Reply to Conversations.xlsx Sheet2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        2400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'success', session_id: $('Format Voice Response & Update Pipe History').first().json.session_id, caller_name: $('Format Voice Response & Update Pipe History').first().json.caller_name, voice_name: $('Format Voice Response & Update Pipe History').first().json.voice_name, transcript: $('Format Voice Response & Update Pipe History').first().json.transcript, reply_text: $('Format Voice Response & Update Pipe History').first().json.reply_text, audio_base64: $('Format Voice Response & Update Pipe History').first().json.audio_base64, audio_mime_type: $('Format Voice Response & Update Pipe History').first().json.audio_mime_type, tts_provider: $('Format Voice Response & Update Pipe History').first().json.tts_provider, stt_model: $('Format Voice Response & Update Pipe History').first().json.stt_model, model_used: $('Format Voice Response & Update Pipe History').first().json.model_used, rag_engine: $('Format Voice Response & Update Pipe History').first().json.rag_engine, rag_match_count: $('Format Voice Response & Update Pipe History').first().json.rag_match_count, rag_matches: $('Format Voice Response & Update Pipe History').first().json.rag_matches, wants_booking: $('Format Voice Response & Update Pipe History').first().json.wants_booking, logged_to_conversations: $('Format Voice Response & Update Pipe History').first().json.logged_to_conversations }) }}",
+        "options": {}
+      },
+      "id": "node-voice-respond-webhook",
+      "name": "Respond to Voice Call Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2660,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Transcribe Voice Audio (Gemini STT)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe Voice Audio (Gemini STT)": {
+      "main": [
+        [
+          {
+            "node": "Read Conversations.xlsx Sheet2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Conversations.xlsx Sheet2": {
+      "main": [
+        [
+          {
+            "node": "Search Script.xlsx (PostgreSQL pgvector RAG)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Script.xlsx (PostgreSQL pgvector RAG)": {
+      "main": [
+        [
+          {
+            "node": "Build Voice Call Context & Spoken Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Voice Call Context & Spoken Prompt": {
+      "main": [
+        [
+          {
+            "node": "Save Incoming Voice Turn to Conversations.xlsx Sheet2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Incoming Voice Turn to Conversations.xlsx Sheet2": {
+      "main": [
+        [
+          {
+            "node": "Generate Spoken AI Reply (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Spoken AI Reply (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "Synthesize Neural Voice Audio (Gemini TTS)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Synthesize Neural Voice Audio (Gemini TTS)": {
+      "main": [
+        [
+          {
+            "node": "Format Voice Response & Update Pipe History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Voice Response & Update Pipe History": {
+      "main": [
+        [
+          {
+            "node": "Save AI Voice Reply to Conversations.xlsx Sheet2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save AI Voice Reply to Conversations.xlsx Sheet2": {
+      "main": [
+        [
+          {
+            "node": "Respond to Voice Call Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

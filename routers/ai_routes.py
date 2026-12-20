@@ -168,10 +168,82 @@ async def api_voice_status(request: Request):
  return await run_in_threadpool(get_voice_agent_status)
 
 
+@router.post("/api/voice/transcribe")
+@router.post("/api/v1/voice/transcribe")
+async def api_voice_transcribe(request: Request):
+ """Atomic Voice STT tool endpoint called by Auto Reply to Voice Calls workflow JSON (Automations Modal or n8n)."""
+ from fastapi.responses import JSONResponse
+ deny = _require_rag_admin_or_api_key(request)
+ if deny is not None:
+  return deny
+ try:
+  body = await request.json()
+ except Exception:
+  body = {}
+ if not isinstance(body, dict):
+  body = {}
+ transcript = str(body.get("transcript") or body.get("text") or body.get("message") or "").strip()
+ audio_base64 = str(body.get("audio_base64") or body.get("audio") or "").strip()
+ audio_mime_type = str(body.get("audio_mime_type") or body.get("mime_type") or "audio/webm").strip()
+ from services.voice_agent_service import execute_voice_transcribe_tool
+ try:
+  res = await run_in_threadpool(
+   lambda: execute_voice_transcribe_tool(
+    transcript=transcript,
+    audio_base64=audio_base64,
+    audio_mime_type=audio_mime_type,
+   )
+  )
+ except ValueError as exc:
+  return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+ except Exception as exc:
+  return JSONResponse(status_code=502, content={"status": "error", "message": str(exc)})
+ if res.get("status") != "success":
+  return JSONResponse(status_code=400, content=res)
+ return res
+
+
+@router.post("/api/voice/synthesize")
+@router.post("/api/v1/voice/synthesize")
+async def api_voice_synthesize(request: Request):
+ """Atomic Voice TTS + speech cleanup tool endpoint called by Auto Reply to Voice Calls workflow JSON (Automations Modal or n8n)."""
+ from fastapi.responses import JSONResponse
+ deny = _require_rag_admin_or_api_key(request)
+ if deny is not None:
+  return deny
+ try:
+  body = await request.json()
+ except Exception:
+  body = {}
+ if not isinstance(body, dict):
+  body = {}
+ reply_text = str(body.get("reply_text") or body.get("reply") or body.get("text") or "").strip()
+ transcript = str(body.get("transcript") or "").strip()
+ voice_name = str(body.get("voice_name") or body.get("voice") or "Kore").strip()
+ enable_tts = bool(body.get("enable_tts", True))
+ from services.voice_agent_service import execute_voice_synthesize_tool
+ try:
+  res = await run_in_threadpool(
+   lambda: execute_voice_synthesize_tool(
+    reply_text=reply_text,
+    transcript=transcript,
+    voice_name=voice_name,
+    enable_tts=enable_tts,
+   )
+  )
+ except ValueError as exc:
+  return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+ except Exception as exc:
+  return JSONResponse(status_code=502, content={"status": "error", "message": str(exc)})
+ if res.get("status") != "success":
+  return JSONResponse(status_code=400, content=res)
+ return res
+
+
 @router.post("/api/voice/turn")
 @router.post("/api/v1/voice/turn")
 async def api_voice_turn(request: Request):
- """Processes one SYS-02 Live Voice AI turn: Audio/Transcript -> pgvector Script.xlsx RAG -> Spoken Reply -> Gemini WAV TTS -> Conversations.xlsx log."""
+ """Dispatches a `voice.received` event through the active JSON workflow in GlennBot Automations Modal OR external n8n."""
  from fastapi.responses import JSONResponse
  deny = _require_rag_admin_or_api_key(request)
  if deny is not None:
@@ -205,29 +277,28 @@ async def api_voice_turn(request: Request):
    content={"status": "error", "message": "Provide either 'audio_base64' or 'transcript' for the voice turn."},
   )
 
- from services.voice_agent_service import execute_voice_agent_turn
+ event_payload = {
+  "transcript": transcript,
+  "audio_base64": audio_base64,
+  "audio_mime_type": audio_mime_type,
+  "session_id": session_id,
+  "caller_name": caller_name,
+  "history": history,
+  "voice_name": voice_name,
+  "enable_tts": enable_tts,
+  "log_to_conversations": log_to_conversations,
+ }
+
+ from services.voice_agent_service import dispatch_voice_turn_via_workflow
  try:
-  result = await run_in_threadpool(
-   lambda: execute_voice_agent_turn(
-    transcript=transcript,
-    audio_base64=audio_base64,
-    audio_mime_type=audio_mime_type,
-    session_id=session_id,
-    caller_name=caller_name,
-    history=history,
-    voice_name=voice_name,
-    enable_tts=enable_tts,
-    log_to_conversations=log_to_conversations,
-   )
-  )
- except ValueError as exc:
-  return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+  status_code, result = await run_in_threadpool(lambda: dispatch_voice_turn_via_workflow(event_payload))
  except Exception as exc:
   return JSONResponse(status_code=502, content={"status": "error", "message": str(exc)})
 
- if result.get("status") != "success":
-  return JSONResponse(status_code=400, content=result)
+ if status_code != 200:
+  return JSONResponse(status_code=status_code, content=result)
  return result
+
 
 
 

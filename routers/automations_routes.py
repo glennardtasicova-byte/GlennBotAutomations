@@ -189,6 +189,14 @@ def _canonical_automation_slot(wf_obj_or_name: Any) -> str:
  or "sys 04" in norm
  ):
   return "glennbot_portfolio_paid_customer"
+ if (
+ raw_id == "auto_wf_glennbot_voice_default"
+ or "auto reply to voice" in norm
+ or "voice call" in norm
+ or "voice-call-ai-agent" in wf_json_str
+ or "portfolio_sys02_auto_reply_voice" in wf_json_str
+ ):
+  return "glennbot_voice_auto_reply"
  return ""
 def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
  with AUTOMATIONS_CANVAS_LOCK:
@@ -1244,7 +1252,13 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   "receiptBody": receipt_body_val,
   }
  # 1. Native fast-path for ANY Thread-Grouping Code node (`Group Comment Thread into Single Row` / `Group Thread & Find Matching Row`)
- is_custom_pipe_or_dm_code = any(
+ is_voice_call_code = (
+ "node-voice-" in node_id_low
+ or "voice call" in node_name_low
+ or "format voice response" in node_name_low
+ or "GlennBot Voice:" in js_code
+ )
+ is_custom_pipe_or_dm_code = (not is_voice_call_code) and any(
  k in js_code for k in (
  "colAThreadId",
  "colBConversation",
@@ -1259,7 +1273,8 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
  )
  )
  is_thread_grouping_code = (
- not is_custom_pipe_or_dm_code
+ not is_voice_call_code
+ and not is_custom_pipe_or_dm_code
  and (
  any(k in js_code for k in (
  "targetRowNumber",
@@ -2351,7 +2366,7 @@ is_test_run: bool = False
   if not isinstance(n, dict):
    continue
   ntype = str(n.get("type") or "").lower()
-  if any(k in ntype for k in ("webhook", "trigger", "manual")):
+  if "respondtowebhook" not in ntype and any(k in ntype for k in ("webhook", "trigger", "manual")):
    trigger_node = n
    break
  if not trigger_node:
@@ -2382,6 +2397,7 @@ is_test_run: bool = False
  }
  node_outputs: Dict[str, Dict[str, Any]] = {}
  execution_trace: List[Dict[str, Any]] = []
+ webhook_response_payload: Optional[Dict[str, Any]] = None
  active_api_key = _get_active_internal_api_key_token()
  _default_port = "5001" if os.name == "nt" else "3000"
  local_port = os.getenv("PORT", _default_port).strip() or _default_port
@@ -2414,8 +2430,29 @@ is_test_run: bool = False
   step_status = "success"
   step_detail = ""
   try:
+   # 0. RESPOND TO WEBHOOK NODE (Synchronous Workflow JSON Return Payload!)
+   if "respondtowebhook" in ntype_low:
+    raw_resp_body = params.get("responseBody")
+    if raw_resp_body is not None:
+     resolved_rb = _resolve_n8n_parameter_value(raw_resp_body, curr_input, node_outputs)
+     if isinstance(resolved_rb, dict):
+      out_json = resolved_rb
+     elif isinstance(resolved_rb, str):
+      s_rb = resolved_rb.strip()
+      try:
+       parsed_rb = json.loads(s_rb)
+       out_json = parsed_rb if isinstance(parsed_rb, dict) else {"data": parsed_rb}
+      except Exception:
+       out_json = {"text": s_rb}
+     else:
+      out_json = {"data": resolved_rb}
+    else:
+     out_json = dict(curr_input) if isinstance(curr_input, dict) else {"data": curr_input}
+    webhook_response_payload = out_json
+    node_outputs[curr_name] = out_json
+    step_detail = f"Returned JSON webhook response ({len(out_json)} keys)"
    # 1. TRIGGER / WEBHOOK NODE (Acts as Native GlennBot Dashboard Event Trigger!)
-   if any(k in ntype_low for k in ("webhook", "trigger", "manual")):
+   elif any(k in ntype_low for k in ("webhook", "trigger", "manual")):
     out_json = initial_item_json
     node_outputs[curr_name] = out_json
     # Also alias common trigger names so $('Webhook') and $('Webhook Trigger') both resolve
@@ -2693,6 +2730,27 @@ is_test_run: bool = False
      err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
      step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath){err_hint}"
      node_outputs[curr_name] = out_json
+    elif method_str == "POST" and api_route_clean in ("/api/v1/voice/transcribe", "/api/voice/transcribe"):
+     from services.voice_agent_service import execute_voice_transcribe_tool
+     out_json = execute_voice_transcribe_tool(
+      transcript=str(body_dict.get("transcript") or body_dict.get("text") or body_dict.get("message") or ""),
+      audio_base64=str(body_dict.get("audio_base64") or body_dict.get("audio") or ""),
+      audio_mime_type=str(body_dict.get("audio_mime_type") or body_dict.get("mime_type") or "audio/webm"),
+     )
+     step_status = "success" if out_json.get("status") == "success" else "error"
+     step_detail = f"POST {api_route_clean} ({out_json.get('stt_model')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Voice STT FastPath)"
+     node_outputs[curr_name] = out_json
+    elif method_str == "POST" and api_route_clean in ("/api/v1/voice/synthesize", "/api/voice/synthesize"):
+     from services.voice_agent_service import execute_voice_synthesize_tool
+     out_json = execute_voice_synthesize_tool(
+      reply_text=str(body_dict.get("reply_text") or body_dict.get("reply") or body_dict.get("text") or ""),
+      transcript=str(body_dict.get("transcript") or ""),
+      voice_name=str(body_dict.get("voice_name") or body_dict.get("voice") or "Kore"),
+      enable_tts=bool(body_dict.get("enable_tts", True)),
+     )
+     step_status = "success" if out_json.get("status") == "success" else "error"
+     step_detail = f"POST {api_route_clean} ({out_json.get('tts_provider')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Voice TTS FastPath)"
+     node_outputs[curr_name] = out_json
     elif target_url.startswith("http"):
      def _do_http_req(u: str):
       if method_str == "GET":
@@ -2791,11 +2849,13 @@ is_test_run: bool = False
  "steps_count": len(execution_trace),
  "duration_ms": total_ms,
  "timestamp": now_str,
- "trace": execution_trace
+ "trace": execution_trace,
+ "webhook_response": webhook_response_payload,
  }
  with AUTOMATIONS_CANVAS_LOCK:
   hist = list(AUTOMATIONS_CANVAS_STATE.get("execution_history") or [])
-  hist.insert(0, copy.deepcopy(summary_record))
+  hist_record = {k: v for k, v in summary_record.items() if k != "webhook_response"}
+  hist.insert(0, copy.deepcopy(hist_record))
   AUTOMATIONS_CANVAS_STATE["execution_history"] = hist[:50]
  _schedule_debounced_automations_canvas_save(delay_seconds=0.6)
  with INTERNAL_API_LOCK:
@@ -2901,6 +2961,16 @@ wait_for_completion: bool = False
     continue
    if event_type == "payment.completed" and not is_paid_customer_wf and not evts.get("payment.completed", False):
     continue
+   is_voice_wf = (
+   _canonical_automation_slot(wf) == "glennbot_voice_auto_reply"
+   or "voice-call-ai-agent" in raw_wf_low
+   or "/api/v1/voice/transcribe" in raw_wf_low
+   or "/api/v1/voice/synthesize" in raw_wf_low
+   )
+   if is_voice_wf and event_type not in ("voice.received", "n8n.test"):
+    continue
+   if event_type == "voice.received" and not is_voice_wf and not evts.get("voice.received", False):
+    continue
    is_comment_wf = (
    not has_explicit_evts
    and event_type == "comment.received"
@@ -2911,6 +2981,7 @@ wait_for_completion: bool = False
    or evts.get(event_type, False)
    or (event_type == "email.batch" and (is_batch_email_wf or has_batch_evt))
    or (event_type == "payment.completed" and is_paid_customer_wf)
+   or (event_type == "voice.received" and is_voice_wf)
    or (is_sms_evt and evts.get("message.received", False))
    or is_comment_wf
    ):
@@ -5651,6 +5722,8 @@ def _normalize_public_workflow_slot_query(slot_or_name: str) -> str:
   return "glennbot_dm_auto_reply"
  if q in ("sys03", "sys 03", "batch", "batch email", "compose", "compose xlsx", "custom message", "glennbot portfolio batch email") or "sys 03" in q or "sys03" in q or "compose" in q or "batch" in q:
   return "glennbot_portfolio_batch_email"
+ if q in ("voice", "voice call", "voice calls", "auto reply to voice", "auto reply to voice calls", "glennbot voice auto reply", "sys02 voice") or "voice" in q:
+  return "glennbot_voice_auto_reply"
  if q in ("email", "emails", "auto reply to email", "glennbot email auto reply", "sys02 email") or "email" in q:
   return "glennbot_email_auto_reply"
  return "glennbot_dm_auto_reply"
@@ -5708,6 +5781,7 @@ request: Optional[Request] = None
  "glennbot_post_auto_reply": "post",
  "glennbot_dm_auto_reply": "dm",
  "glennbot_email_auto_reply": "email",
+ "glennbot_voice_auto_reply": "voice",
  "glennbot_portfolio_batch_email": "sys03",
  "glennbot_portfolio_paid_customer": "sys04"
  }
@@ -5732,8 +5806,30 @@ request: Optional[Request] = None
   if _canonical_automation_slot(w) == target_canonical:
    matched_wf = w
    break
- # Fallback for dev/preview containers where Cloudinary credentials are not in local .env:
- # pull the live uploaded workflows from https://glennbot.2.29.196.54.sslip.io/api/automations/workflows
+ # Fallback for dev/preview containers or bundled standalone JSON files before manual upload:
+ if not matched_wf:
+  bundled_files = {
+   "glennbot_post_auto_reply": "Portfolio_SYS02_Auto_Reply_Post_Workflow.json",
+   "glennbot_dm_auto_reply": "Portfolio_SYS02_Auto_Reply_DM_Workflow.json",
+   "glennbot_email_auto_reply": "Portfolio_SYS02_Auto_Reply_Email_Workflow.json",
+   "glennbot_voice_auto_reply": "Portfolio_SYS02_Auto_Reply_Voice_Call_Workflow.json",
+   "glennbot_portfolio_batch_email": "Portfolio_SYS03_Compose_Batch_Email_Workflow.json",
+   "glennbot_portfolio_paid_customer": "Portfolio_SYS04_PayPal_Paid_Customer_Workflow.json",
+  }
+  bundled_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), bundled_files.get(target_canonical, ""))
+  if bundled_files.get(target_canonical) and os.path.isfile(bundled_path):
+   try:
+    with open(bundled_path, "r", encoding="utf-8") as bf:
+     b_json = json.load(bf)
+    if isinstance(b_json, dict) and isinstance(b_json.get("nodes"), list):
+     matched_wf = {
+      "id": f"bundled_{short_slot}",
+      "name": str(b_json.get("name") or f"GlennBot {short_slot.upper()} Workflow"),
+      "active": True,
+      "workflow_json": b_json,
+     }
+   except Exception:
+    pass
  if not matched_wf:
   now_ts = time.time()
   if (now_ts - float(_PUBLIC_WORKFLOW_REMOTE_CACHE.get("fetched_at") or 0.0)) > 120.0 or not _PUBLIC_WORKFLOW_REMOTE_CACHE.get("workflows"):
@@ -6182,6 +6278,9 @@ name: str = ""
         <button type="button" class="slot-tab" data-slot="email" onclick="switchReadOnlySlot('email')">
           <span>📧 Auto Reply to Email</span>
         </button>
+        <button type="button" class="slot-tab" data-slot="voice" onclick="switchReadOnlySlot('voice')">
+          <span>🎙️ Auto Reply to Voice Calls</span>
+        </button>
         <button type="button" class="slot-tab" data-slot="sys03" onclick="switchReadOnlySlot('sys03')">
           <span>🚀 SYS-03 Batch Email</span>
         </button>
@@ -6296,6 +6395,9 @@ name: str = ""
 
     function getNodeVisualMeta(nodeType) {{
       var t = String(nodeType || '').toLowerCase();
+      if (t.indexOf('respondtowebhook') !== -1) {{
+        return {{ category: 'RESPOND TO WEBHOOK', icon: 'fa-reply', badgeBg: 'rgba(16,185,129,0.22)', borderColor: 'rgba(52,211,153,0.75)', accentColor: '#34d399', isIf: false, isTrigger: false }};
+      }}
       if (t.indexOf('webhook') !== -1 || t.indexOf('trigger') !== -1 || t.indexOf('manual') !== -1) {{
         return {{ category: 'DASHBOARD TRIGGER (WEBHOOK)', icon: 'fa-bolt', badgeBg: 'rgba(0,240,255,0.16)', borderColor: 'rgba(0,240,255,0.65)', accentColor: '#00f0ff', isIf: false, isTrigger: true }};
       }}

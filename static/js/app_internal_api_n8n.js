@@ -342,7 +342,8 @@
                 'contact.saved': false,
                 'post.scheduled': false,
                 'email.batch': false,
-                'payment.completed': false
+                'payment.completed': false,
+                'voice.received': false
             };
             const explicitTriggerEvents = { ...events };
             const detectedConditions = [];
@@ -353,10 +354,11 @@
                 const nName = String(node.name || '').toLowerCase();
                 const params = (node.parameters && typeof node.parameters === 'object') ? node.parameters : {};
 
-                if (nType.includes('webhook')) {
+                if (nType.includes('webhook') && !nType.includes('respondtowebhook')) {
                     const pVal = String(params.path || node.webhookId || '').trim().replace(/^\/+|\/+$/g, '');
                     if (pVal && !webhookPath) webhookPath = pVal;
                     const pLow = pVal.toLowerCase();
+                    if (['voice-call', 'voice_call', 'voice-agent', 'voice_agent', 'voice-ai', 'voice.received'].some(w => pLow.includes(w))) explicitTriggerEvents['voice.received'] = true;
                     if (pLow.includes('cancel') && ['cal', 'meet', 'appoint', 'zoom', 'team'].some(w => pLow.includes(w))) explicitTriggerEvents['calendar.cancelled'] = true;
                     if (pLow.includes('resched')) explicitTriggerEvents['calendar.rescheduled'] = true;
                     if ((pLow.includes('calendar') || pLow.includes('appointment') || pLow.includes('meeting')) && !pLow.includes('cancel') && !pLow.includes('resched')) explicitTriggerEvents['calendar.scheduled'] = true;
@@ -365,8 +367,8 @@
                     if (pLow.includes('sms') && !explicitTriggerEvents['sms.sent']) explicitTriggerEvents['sms.received'] = true;
                     if (['portfolio-sys03', 'sys03', 'compose-outreach', 'batch-email', 'batch_email', 'email-batch'].some(w => pLow.includes(w))) explicitTriggerEvents['email.batch'] = true;
                     if (['paypal', 'paid-customer', 'paid_customer', 'payment', 'sys04'].some(w => pLow.includes(w))) explicitTriggerEvents['payment.completed'] = true;
-                    if ((pLow.includes('email') || pLow.includes('gmail')) && !explicitTriggerEvents['email.batch'] && !explicitTriggerEvents['payment.completed'] && !pLow.includes('calendar') && !pLow.includes('appoint') && !pLow.includes('portfolio') && !pLow.includes('sys03') && !pLow.includes('compose') && !pLow.includes('paypal') && !pLow.includes('paid')) explicitTriggerEvents['email.received'] = true;
-                    if (pLow.includes('message') || pLow.includes('dm') || pLow.includes('inbox')) explicitTriggerEvents['message.received'] = true;
+                    if ((pLow.includes('email') || pLow.includes('gmail')) && !explicitTriggerEvents['email.batch'] && !explicitTriggerEvents['payment.completed'] && !explicitTriggerEvents['voice.received'] && !pLow.includes('calendar') && !pLow.includes('appoint') && !pLow.includes('portfolio') && !pLow.includes('sys03') && !pLow.includes('compose') && !pLow.includes('paypal') && !pLow.includes('paid')) explicitTriggerEvents['email.received'] = true;
+                    if ((pLow.includes('message') || pLow.includes('dm') || pLow.includes('inbox')) && !explicitTriggerEvents['voice.received']) explicitTriggerEvents['message.received'] = true;
                     if (pLow.includes('contact') || pLow.includes('crm')) explicitTriggerEvents['contact.saved'] = true;
                     if (pLow.includes('post') && !pLow.includes('comment')) explicitTriggerEvents['post.scheduled'] = true;
                 }
@@ -456,10 +458,13 @@
                 if (['paid customer.xlsx', 'portfolio_sys04', 'paypal-paid-customer', 'body.order_id', 'body.capture_id', 'paypal_order_id'].some(k => rawLow.includes(k))) {
                     explicitTriggerEvents['payment.completed'] = true;
                 }
-                if (!explicitTriggerEvents['email.batch'] && !explicitTriggerEvents['payment.completed'] && ['thread_id', 'account_email', 'sender_email'].some(k => rawLow.includes(`body.${k}`))) {
+                if (['voice-call-ai-agent', '/api/v1/voice/transcribe', '/api/v1/voice/synthesize', 'voice.received', 'body.audio_base64', 'body.caller_name'].some(k => rawLow.includes(k))) {
+                    explicitTriggerEvents['voice.received'] = true;
+                }
+                if (!explicitTriggerEvents['email.batch'] && !explicitTriggerEvents['payment.completed'] && !explicitTriggerEvents['voice.received'] && ['thread_id', 'account_email', 'sender_email'].some(k => rawLow.includes(`body.${k}`))) {
                     explicitTriggerEvents['email.received'] = true;
                 }
-                if (['conversation_id', 'participant_id'].some(k => rawLow.includes(`body.${k}`)) && !explicitTriggerEvents['sms.sent'] && !explicitTriggerEvents['sms.received']) {
+                if (['conversation_id', 'participant_id'].some(k => rawLow.includes(`body.${k}`)) && !explicitTriggerEvents['sms.sent'] && !explicitTriggerEvents['sms.received'] && !explicitTriggerEvents['voice.received']) {
                     explicitTriggerEvents['message.received'] = true;
                 }
                 if (rawLow.includes('body.contact')) {
@@ -474,6 +479,9 @@
                 Object.assign(events, explicitTriggerEvents);
             } else {
                 // Fallback to broader action/keyword heuristics only when no explicit trigger event was found
+                if (['voice-call-ai-agent', '/api/v1/voice/transcribe', '/api/v1/voice/synthesize', 'voice.received'].some(k => rawLow.includes(k))) {
+                    events['voice.received'] = true;
+                }
                 if (['compose.xlsx', 'portfolio_sys03', 'portfolio-sys03', 'save_custom_message', 'queue_batch_waiting', 'send_and_mark_done', 'portfolio.batch_email', 'email.batch'].some(k => rawLow.includes(k))) {
                     events['email.batch'] = true;
                 }
@@ -666,6 +674,10 @@
  <input type="checkbox" id="wf-evt-payment-completed-${wfId}" ${evts['payment.completed'] ? 'checked' : ''} class="accent-emerald-400 shrink-0">
  <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Payment Completed</div><code class="block text-emerald-300 text-[9px] truncate">payment.completed</code></div>
  </label>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['voice.received'] ? 'border-violet-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-voice-received-${wfId}" ${evts['voice.received'] ? 'checked' : ''} class="accent-violet-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Voice Call</div><code class="block text-violet-300 text-[9px] truncate">voice.received</code></div>
+ </label>
  </div>
  </div>
 
@@ -789,7 +801,8 @@
      'iapi-new-wf-evt-contact': 'contact.saved',
      'iapi-new-wf-evt-post': 'post.scheduled',
      'iapi-new-wf-evt-email-batch': 'email.batch',
-     'iapi-new-wf-evt-payment-completed': 'payment.completed'
+     'iapi-new-wf-evt-payment-completed': 'payment.completed',
+     'iapi-new-wf-evt-voice-received': 'voice.received'
     };
     Object.entries(mapEvt).forEach(([elId, evtKey]) => {
      const el = document.getElementById(elId);
@@ -841,7 +854,8 @@
     'contact.saved': Boolean(document.getElementById('iapi-new-wf-evt-contact')?.checked),
     'post.scheduled': Boolean(document.getElementById('iapi-new-wf-evt-post')?.checked),
     'email.batch': Boolean(document.getElementById('iapi-new-wf-evt-email-batch')?.checked),
-    'payment.completed': Boolean(document.getElementById('iapi-new-wf-evt-payment-completed')?.checked)
+    'payment.completed': Boolean(document.getElementById('iapi-new-wf-evt-payment-completed')?.checked),
+    'voice.received': Boolean(document.getElementById('iapi-new-wf-evt-voice-received')?.checked)
    };
    const wfJson = pendingUploadedWorkflowJson ? pendingUploadedWorkflowJson.workflow_json : {};
    if (wfJson && typeof wfJson === 'object') {
@@ -902,7 +916,8 @@
     'contact.saved': Boolean(document.getElementById(`wf-evt-contact-${wfId}`)?.checked),
     'post.scheduled': Boolean(document.getElementById(`wf-evt-post-${wfId}`)?.checked),
     'email.batch': Boolean(document.getElementById(`wf-evt-email-batch-${wfId}`)?.checked),
-    'payment.completed': Boolean(document.getElementById(`wf-evt-payment-completed-${wfId}`)?.checked)
+    'payment.completed': Boolean(document.getElementById(`wf-evt-payment-completed-${wfId}`)?.checked),
+    'voice.received': Boolean(document.getElementById(`wf-evt-voice-received-${wfId}`)?.checked)
    };
    const globalSec = (document.getElementById('iapi-n8n-webhook-secret')?.value || '').trim();
    if (btn) {
@@ -960,7 +975,10 @@
     'calendar.rescheduled': Boolean(document.getElementById(`wf-evt-cal-rescheduled-${wfId}`)?.checked),
     'calendar.cancelled': Boolean(document.getElementById(`wf-evt-cal-cancelled-${wfId}`)?.checked),
     'contact.saved': Boolean(document.getElementById(`wf-evt-contact-${wfId}`)?.checked),
-    'post.scheduled': Boolean(document.getElementById(`wf-evt-post-${wfId}`)?.checked)
+    'post.scheduled': Boolean(document.getElementById(`wf-evt-post-${wfId}`)?.checked),
+    'email.batch': Boolean(document.getElementById(`wf-evt-email-batch-${wfId}`)?.checked),
+    'payment.completed': Boolean(document.getElementById(`wf-evt-payment-completed-${wfId}`)?.checked),
+    'voice.received': Boolean(document.getElementById(`wf-evt-voice-received-${wfId}`)?.checked)
    };
    const primaryEvent = Object.keys(checkedEvts).find(k => checkedEvts[k]) || 'comment.received';
    if (btn) {
@@ -1438,7 +1456,8 @@
      'iapi-new-wf-evt-message': 'message.received',
      'iapi-new-wf-evt-comment': 'comment.received',
      'iapi-new-wf-evt-contact': 'contact.saved',
-     'iapi-new-wf-evt-post': 'post.scheduled'
+     'iapi-new-wf-evt-post': 'post.scheduled',
+     'iapi-new-wf-evt-voice-received': 'voice.received'
     };
     Object.entries(mapEvt).forEach(([elId, evtKey]) => {
      const el = document.getElementById(elId);

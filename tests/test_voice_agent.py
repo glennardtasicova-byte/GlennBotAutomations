@@ -8,8 +8,11 @@ from unittest.mock import patch
 from starlette.requests import Request
 
 import routers.ai_routes as ai_routes
+import routers.automations_routes as auto_routes
+import routers.internal_api_routes as internal_routes
 from services.voice_agent_service import (
     detect_booking_intent,
+    dispatch_voice_turn_via_workflow,
     execute_voice_agent_turn,
     normalize_voice_name,
     strip_markdown_for_speech,
@@ -162,7 +165,6 @@ class TestVoiceAgentServiceAndRoutes(unittest.TestCase):
         self.assertTrue(res["logged_to_conversations"])
         self.assertEqual(len(logged_rows), 1)
         self.assertEqual(logged_rows[0][0], "test_call_01")
-        # Verify .env GEMINI_MODEL was tried first for reasoning
         gen_urls = [u for (u, _m) in calls if ":generateContent" in u]
         self.assertTrue(gen_urls and "gemini-3.5-flash:generateContent" in gen_urls[0])
 
@@ -198,6 +200,16 @@ class TestVoiceAgentServiceAndRoutes(unittest.TestCase):
         )
         self.assertEqual(r_turn_unauth.status_code, 401)
 
+        r_stt_unauth = asyncio.run(
+            ai_routes.api_voice_transcribe(_make_request("/api/v1/voice/transcribe", "POST", {"transcript": "hi"}))
+        )
+        self.assertEqual(r_stt_unauth.status_code, 401)
+
+        r_tts_unauth = asyncio.run(
+            ai_routes.api_voice_synthesize(_make_request("/api/v1/voice/synthesize", "POST", {"reply_text": "hi"}))
+        )
+        self.assertEqual(r_tts_unauth.status_code, 401)
+
         # Non-admin registered session blocked with 403
         with patch(
             "routers.settings_rbac_routes._get_authenticated_dashboard_session",
@@ -206,21 +218,184 @@ class TestVoiceAgentServiceAndRoutes(unittest.TestCase):
             r_forbid = asyncio.run(ai_routes.api_voice_status(_make_request("/api/v1/voice/status")))
             self.assertEqual(r_forbid.status_code, 403)
 
-        # Valid Internal API Key succeeds
+        # Valid Internal API Key succeeds on status + atomic transcribe pass-through; empty turn -> 400
         with patch("routers.internal_api_routes._verify_internal_api_key", return_value={"id": "k1", "name": "Portfolio"}):
             body = asyncio.run(
                 ai_routes.api_voice_status(_make_request("/api/v1/voice/status", headers={"X-API-Key": "gb_live_test"}))
             )
             self.assertEqual(body.get("status"), "success")
+            self.assertEqual(body.get("event_type"), "voice.received")
             self.assertIn("Kore", body.get("available_voices", []))
 
-            # Empty body returns clean 400 JSONResponse
+            stt_ok = asyncio.run(
+                ai_routes.api_voice_transcribe(
+                    _make_request("/api/v1/voice/transcribe", "POST", {"transcript": "Hello voice!"}, headers={"X-API-Key": "gb_live_test"})
+                )
+            )
+            self.assertEqual(stt_ok.get("status"), "success")
+            self.assertEqual(stt_ok.get("transcript"), "Hello voice!")
+
             r_empty = asyncio.run(
                 ai_routes.api_voice_turn(
                     _make_request("/api/v1/voice/turn", "POST", {}, headers={"X-API-Key": "gb_live_test"})
                 )
             )
             self.assertEqual(r_empty.status_code, 400)
+
+    def test_05_voice_workflow_json_detection_slot_and_native_automations_modal_execution(self):
+        wf_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "Portfolio_SYS02_Auto_Reply_Voice_Call_Workflow.json",
+        )
+        self.assertTrue(os.path.isfile(wf_path), "Standalone Voice Call workflow JSON must exist at repo root.")
+        with open(wf_path, "r", encoding="utf-8") as f:
+            wf_json = json.load(f)
+
+        # 1. Verify analyzer detects strictly voice.received (never email/message/comment/batch/payment)
+        analysis = internal_routes._analyze_n8n_workflow_json(wf_json)
+        self.assertEqual(analysis["webhook_path"], "glennbot-automations-voice-call-ai-agent")
+        self.assertTrue(analysis["events"].get("voice.received"))
+        self.assertFalse(analysis["events"].get("email.received"))
+        self.assertFalse(analysis["events"].get("message.received"))
+        self.assertFalse(analysis["events"].get("comment.received"))
+        self.assertFalse(analysis["events"].get("email.batch"))
+        self.assertFalse(analysis["events"].get("payment.completed"))
+
+        # 2. Verify canonical slot & Read-Only Viewer resolution
+        self.assertEqual(auto_routes._canonical_automation_slot(wf_json), "glennbot_voice_auto_reply")
+        resolved_public = auto_routes._resolve_public_portfolio_workflow_sync("voice")
+        self.assertEqual(resolved_public.get("status"), "success")
+        self.assertEqual(resolved_public.get("slot"), "voice")
+        self.assertEqual(resolved_public.get("nodes_count"), 11)
+
+        # 3. Execute ALL 11 nodes natively via GlennBot Automations Modal engine!
+        fake_wav_b64 = base64.b64encode(b"RIFF" + (b"\x00" * 4) + b"WAVE" + (b"\x00" * 32)).decode("ascii")
+        appended_rows = []
+
+        def fake_read_sheet(**kwargs):
+            return {"status": "success", "rows": [], "cells": {}, "next_empty_row": 2}
+
+        def fake_append_row(body):
+            appended_rows.append(body)
+            return {"status": "success", "appended_row_number": body.get("row_number") or 2}
+
+        def fake_rag_payload(**kwargs):
+            return {
+                "status": "success",
+                "count": 1,
+                "matches": [
+                    {
+                        "rowNumber": 7,
+                        "keywordsRaw": "tech stack, n8n, FastAPI",
+                        "answerGuide": "GlennBot uses Python FastAPI, PostgreSQL pgvector, n8n, and Gemini AI.",
+                        "similarity": 0.92,
+                    }
+                ],
+                "rows": [],
+            }
+
+        def fake_ask_ai(**kwargs):
+            return {
+                "status": "success",
+                "reply": "Hi Alex! I build **n8n**, FastAPI, and pgvector automations, and you can book a demo call right on my portfolio.",
+                "model": "gemini-3.5-flash",
+            }
+
+        def fake_synth(**kwargs):
+            return {
+                "status": "success",
+                "reply_text": "Hi Alex! I build n8n, FastAPI, and pgvector automations, and you can book a demo call right on my portfolio.",
+                "audio_base64": fake_wav_b64,
+                "audio_mime_type": "audio/wav",
+                "tts_provider": "gemini-3.8-flash-lite-tts",
+                "voice_name": kwargs.get("voice_name") or "Kore",
+                "wants_booking": True,
+            }
+
+        with (
+            patch("routers.automations_routes._read_spreadsheet_cells_sync", side_effect=fake_read_sheet),
+            patch("routers.automations_routes._append_spreadsheet_row_sync", side_effect=fake_append_row),
+            patch("services.rag_vector_service.run_rag_search_payload", side_effect=fake_rag_payload),
+            patch("routers.automations_routes._execute_glennbot_ask_ai_core", side_effect=fake_ask_ai),
+            patch("services.voice_agent_service.execute_voice_synthesize_tool", side_effect=fake_synth),
+        ):
+            summary = auto_routes._execute_n8n_workflow_json_natively(
+                wf_json,
+                event_type="voice.received",
+                event_data={
+                    "session_id": "call_native_01",
+                    "caller_name": "Alex Client",
+                    "voice_name": "Kore",
+                    "transcript": "What tech stack do you use and can I book a call?",
+                    "enable_tts": True,
+                    "log_to_conversations": True,
+                },
+                is_test_run=False,
+            )
+
+        self.assertEqual(summary["status"], "success", f"Trace: {summary.get('trace')}")
+        self.assertEqual(summary["steps_count"], 11)
+        self.assertEqual(len(appended_rows), 2)
+        wh_resp = summary.get("webhook_response")
+        self.assertIsInstance(wh_resp, dict)
+        self.assertEqual(wh_resp.get("status"), "success")
+        self.assertEqual(wh_resp.get("session_id"), "call_native_01")
+        self.assertEqual(wh_resp.get("audio_base64"), fake_wav_b64)
+        self.assertEqual(wh_resp.get("tts_provider"), "gemini-3.8-flash-lite-tts")
+        self.assertTrue(wh_resp.get("wants_booking"))
+        self.assertEqual(wh_resp.get("rag_match_count"), 1)
+
+    def test_06_pure_json_orchestration_switches_between_automations_modal_n8n_and_paused(self):
+        # Case A: Active in Automations Modal
+        code_a, body_a = dispatch_voice_turn_via_workflow(
+            {"transcript": "Hello", "session_id": "s_auto"},
+            automations_exec_fn=lambda evt, data, wait_for_completion=True: [
+                {
+                    "status": "success",
+                    "workflow_name": "Auto reply to Voice Calls (GlennBot Automations)",
+                    "execution_id": "exec_1",
+                    "webhook_response": {
+                        "status": "success",
+                        "reply_text": "Answered via Automations Modal!",
+                        "tts_provider": "browser_fallback",
+                        "wants_booking": False,
+                    },
+                }
+            ],
+            n8n_dispatch_fn=lambda evt, data: {"dispatched": False},
+        )
+        self.assertEqual(code_a, 200)
+        self.assertEqual(body_a["orchestrator"], "automations_modal")
+        self.assertIn("Automations Modal", body_a["reply_text"])
+
+        # Case B: Paused in Automations Modal -> falls over cleanly to Enabled external n8n webhook!
+        code_b, body_b = dispatch_voice_turn_via_workflow(
+            {"transcript": "Hello n8n", "session_id": "s_n8n"},
+            automations_exec_fn=lambda evt, data, wait_for_completion=True: [],
+            n8n_dispatch_fn=lambda evt, data: {
+                "dispatched": True,
+                "webhook_url": "https://n8n.example.com/webhook/glennbot-automations-voice-call-ai-agent",
+                "response_json": {
+                    "status": "success",
+                    "reply_text": "Answered via external n8n Respond to Webhook!",
+                    "tts_provider": "gemini-3.8-flash-lite-tts",
+                    "wants_booking": True,
+                },
+            },
+        )
+        self.assertEqual(code_b, 200)
+        self.assertEqual(body_b["orchestrator"], "n8n")
+        self.assertTrue(body_b["wants_booking"])
+
+        # Case C: Paused in BOTH Automations Modal and n8n -> strictly returns 503 workflow_inactive
+        code_c, body_c = dispatch_voice_turn_via_workflow(
+            {"transcript": "Anyone there?"},
+            automations_exec_fn=lambda evt, data, wait_for_completion=True: [],
+            n8n_dispatch_fn=lambda evt, data: {"dispatched": False, "reason": "no_active_workflow_url_for_voice.received"},
+        )
+        self.assertEqual(code_c, 503)
+        self.assertEqual(body_c["status"], "workflow_inactive")
+        self.assertEqual(body_c["orchestrator"], "none")
 
 
 if __name__ == "__main__":
