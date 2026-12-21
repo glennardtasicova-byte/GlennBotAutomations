@@ -1085,6 +1085,7 @@ def _build_vapi_calendar_booking_tools(webhook_url: str, webhook_secret: str = "
     if webhook_secret:
         server_obj["secret"] = webhook_secret
 
+    cur_year = datetime.now(MANILA_TZ).year
     return [
         {
             "type": "function",
@@ -1101,7 +1102,7 @@ def _build_vapi_calendar_booking_tools(webhook_url: str, webhook_secret: str = "
                     "properties": {
                         "date": {
                             "type": "string",
-                            "description": "Requested meeting date in YYYY-MM-DD format (e.g. 2026-12-23).",
+                            "description": f"Requested meeting date in YYYY-MM-DD format using the CURRENT or UPCOMING year (e.g. {cur_year}-12-24; NEVER use past years like 2023, 2024, or 2025).",
                         },
                         "start_time": {
                             "type": "string",
@@ -1113,7 +1114,7 @@ def _build_vapi_calendar_booking_tools(webhook_url: str, webhook_secret: str = "
                         },
                         "timezone": {
                             "type": "string",
-                            "description": "IANA timezone name, default Asia/Manila.",
+                            "description": "Caller's IANA timezone name (e.g. America/New_York, America/Los_Angeles, Europe/London, Asia/Dubai, Australia/Sydney, Asia/Singapore, Asia/Tokyo, Asia/Manila) or common abbreviation (EST, PST, CST, GMT, UTC, GST, AEST, PHT). Default Asia/Manila if caller is in the Philippines or does not specify.",
                         },
                         "meeting_platform": {
                             "type": "string",
@@ -1154,7 +1155,7 @@ def _build_vapi_calendar_booking_tools(webhook_url: str, webhook_secret: str = "
                         },
                         "date": {
                             "type": "string",
-                            "description": "Confirmed meeting date in YYYY-MM-DD format.",
+                            "description": f"Confirmed meeting date in YYYY-MM-DD format using the CURRENT or UPCOMING year (e.g. {cur_year}-12-24; NEVER use past years like 2023, 2024, or 2025).",
                         },
                         "start_time": {
                             "type": "string",
@@ -1171,7 +1172,7 @@ def _build_vapi_calendar_booking_tools(webhook_url: str, webhook_secret: str = "
                         },
                         "timezone": {
                             "type": "string",
-                            "description": "IANA timezone name, default Asia/Manila.",
+                            "description": "Caller's IANA timezone name (e.g. America/New_York, America/Los_Angeles, Europe/London, Asia/Dubai, Australia/Sydney, Asia/Singapore, Asia/Tokyo, Asia/Manila) or common abbreviation (EST, PST, CST, GMT, UTC, GST, AEST, PHT). Default Asia/Manila if caller is in the Philippines or does not specify.",
                         },
                         "notes": {
                             "type": "string",
@@ -1398,11 +1399,13 @@ def _build_default_voice_script_template(knowledge_block: str) -> str:
         "- Never read raw URLs, markdown symbols, bullet points, or code punctuation aloud.\n"
         "- Stay strictly grounded in the Script.xlsx Knowledge Base below. If a caller asks something not covered below, politely say you will pass their note to Glennard and ask for their name and best contact detail.\n"
         "\n"
-        "Calendar & Meeting Booking Rules (From -> To Window):\n"
-        "- Whenever a caller wants to book a meeting, NEVER assume a fixed duration. Always confirm the exact Date, Start Time ('From'), End Time ('To'), and preferred platform (Google Meet or Zoom — default Google Meet if they have no preference) in Asia/Manila time.\n"
-        "- Call `check_calendar_availability` with `date`, `start_time` (From), and `end_time` (To) to check GlennBot's live Calendar & Meetings.\n"
-        "- If the requested slot is NOT available, politely tell the caller it is already booked and ask for other dates or From-to-To times so you can check again.\n"
-        "- Once a slot IS available, collect and confirm the caller's Full Name, Phone Number, and Email Address (completing the 3-step letter-by-letter verification below), then call `book_calendar_meeting`.\n"
+        "Calendar & Meeting Booking Rules (Global Multi-Timezone & From -> To Window):\n"
+        "- LIVE GLOBAL DATE & TIME REFERENCE: Today is {{\"now\" | date: \"%A, %B %d, %Y %H:%M\", \"UTC\"}} UTC | Host time (Asia/Manila, GMT+8): {{\"now\" | date: \"%A, %B %d, %Y %I:%M %p\", \"Asia/Manila\"}} | Current Year: {{\"now\" | date: \"%Y\", \"UTC\"}}. NEVER book or pass a past year (such as 2023, 2024, or 2025) into calendar tools. Always resolve month/day requests (like 'December 24' or 'tomorrow') to the CURRENT or UPCOMING year in the caller's timezone.\n"
+        "- INTERNATIONAL / MULTI-TIMEZONE CALLERS: Callers may be in ANY country or timezone (Philippines, USA, Canada, UK, Europe, UAE/Dubai, Australia, Singapore, Japan, etc.). Always confirm the caller's timezone if they are outside the Philippines or mention a country, city, or timezone (e.g. EST -> America/New_York, PST -> America/Los_Angeles, UK/GMT -> Europe/London, Dubai -> Asia/Dubai, Sydney -> Australia/Sydney). If they are in the Philippines or do not specify another timezone, default to Asia/Manila.\n"
+        "- Whenever a caller wants to book a meeting, NEVER assume a fixed duration. Always confirm the exact Date, Start Time ('From'), End Time ('To'), Timezone, and preferred platform (Google Meet or Zoom — default Google Meet if they have no preference).\n"
+        "- Call `check_calendar_availability` with the caller's local `date`, `start_time` (From), `end_time` (To), and `timezone` (IANA name). The tool automatically converts across timezones to check GlennBot's live Calendar & Meetings accurately.\n"
+        "- If the requested slot is NOT available, politely tell the caller it is already booked (in their local timezone) and ask for other dates or From-to-To times so you can check again.\n"
+        "- Once a slot IS available, collect and confirm the caller's Full Name, Phone Number, and Email Address (completing the 3-step letter-by-letter verification below), then call `book_calendar_meeting` with the same confirmed `timezone`.\n"
         "- If `book_calendar_meeting` reports that glennardtasico@gmail.com is currently signed out (Pending), reassure the caller warmly that their details have been saved and Glennard will send the meeting invite later once he is available.\n"
         "\n"
         "Strict Email & Contact Accuracy Rules (MANDATORY — NEVER SKIP):\n"

@@ -520,6 +520,147 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
             sent_tools_off = (mock_patch.call_args.kwargs.get("json") or {}).get("model", {}).get("tools", [])
             self.assertEqual([t["function"]["name"] for t in sent_tools_off], ["custom_unrelated_tool"])
 
+    def test_08_stale_llm_year_auto_corrects_to_current_year_and_blocks_past_dates(self):
+        from datetime import datetime, timedelta
+        from core.config import MANILA_TZ
+
+        now_ph = datetime.now(MANILA_TZ)
+        tomorrow_ph = now_ph + timedelta(days=1)
+        yesterday_ph = now_ph - timedelta(days=1)
+        stale_tomorrow_str = f"2024-{tomorrow_ph.strftime('%m-%d')}"
+        expected_tomorrow_str = tomorrow_ph.strftime("%Y-%m-%d")
+
+        signed_in_accounts = [
+            {
+                "id": "cal_gcal_glennard",
+                "provider": "google_calendar",
+                "email_address": "glennardtasico@gmail.com",
+                "composio_connection_id": "ca_gcal_live_001",
+            }
+        ]
+
+        # 1. Stale LLM year (e.g. 2024-12-24 when today is 2026-12-21) auto-rolls forward to current year!
+        res_fixed, scheds, appends = self._run_native_workflow(
+            "book_calendar_meeting",
+            {
+                "date": stale_tomorrow_str,
+                "start_time": "10:00",
+                "end_time": "11:00",
+                "meeting_platform": "google_meet",
+                "caller_name": "Geo Ong",
+                "phone": "09175497760",
+                "email": "geo.ong@example.com",
+            },
+            [],
+            signed_in_accounts,
+        )
+        self.assertEqual(len(scheds), 1)
+        self.assertEqual(scheds[0]["body"]["date"], expected_tomorrow_str)
+        self.assertEqual(appends[0]["row"]["E"], expected_tomorrow_str)
+        self.assertTrue((res_fixed.get("webhook_response") or {}).get("booked"))
+
+        # 2. Yesterday in the current year is cleanly rejected as a past date
+        if yesterday_ph.year == now_ph.year:
+            res_past, scheds_p, appends_p = self._run_native_workflow(
+                "check_calendar_availability",
+                {
+                    "date": yesterday_ph.strftime("%Y-%m-%d"),
+                    "start_time": "10:00",
+                    "end_time": "11:00",
+                    "meeting_platform": "google_meet",
+                },
+                [],
+                signed_in_accounts,
+            )
+            wh_p = res_past.get("webhook_response") or {}
+            self.assertIn("already in the past", wh_p.get("result", "").lower())
+            self.assertEqual(len(scheds_p), 0)
+            self.assertEqual(len(appends_p), 0)
+
+        # 3. Voice template includes live global UTC + Asia/Manila date Liquid variables
+        tmpl = vapi_routes._build_default_voice_script_template("KB")
+        self.assertIn("LIVE GLOBAL DATE & TIME REFERENCE", tmpl)
+        self.assertIn("INTERNATIONAL / MULTI-TIMEZONE CALLERS", tmpl)
+        self.assertIn("UTC", tmpl)
+        self.assertIn("Asia/Manila", tmpl)
+
+    def test_09_international_caller_timezones_convert_conflicts_and_log_dual_times(self):
+        signed_in_accounts = [
+            {
+                "id": "cal_gcal_glennard",
+                "provider": "google_calendar",
+                "email_address": "glennardtasico@gmail.com",
+                "composio_connection_id": "ca_gcal_live_001",
+            }
+        ]
+        # Existing Manila event: Dec 24, 2026 11:00 PM - Dec 25, 2026 12:00 AM PHT (+08:00)
+        # That exact UTC instant is Dec 24, 2026 10:00 AM - 11:00 AM America/New_York (EST, -05:00)!
+        busy_events = [
+            {
+                "id": "ev_busy_manila_late",
+                "account_id": "cal_gcal_glennard",
+                "provider": "google_calendar",
+                "subject": "Late Night Manila Call",
+                "start_iso": "2026-12-24T23:00:00+08:00",
+                "end_iso": "2026-12-25T00:00:00+08:00",
+                "status": "confirmed",
+                "availability": "busy",
+            }
+        ]
+
+        # 1. US caller passing abbreviation "EST" for Dec 24 10:00-11:00 -> resolves to America/New_York and detects conflict!
+        res_conflict, scheds_c, appends_c = self._run_native_workflow(
+            "check_calendar_availability",
+            {
+                "date": "2026-12-24",
+                "start_time": "10:00",
+                "end_time": "11:00",
+                "timezone": "EST",
+                "meeting_platform": "google_meet",
+            },
+            busy_events,
+            signed_in_accounts,
+        )
+        wh_c = res_conflict.get("webhook_response") or {}
+        self.assertFalse(wh_c.get("available"))
+        self.assertIn("NOT AVAILABLE", wh_c.get("result", ""))
+        self.assertIn("America/New_York", wh_c.get("result", ""))
+        self.assertEqual(len(scheds_c), 0)
+        self.assertEqual(len(appends_c), 0)
+
+        # 2. US caller books open slot Dec 24 14:00-15:00 America/New_York (= Dec 25 3:00 AM - 4:00 AM Asia/Manila)
+        res_intl, scheds_i, appends_i = self._run_native_workflow(
+            "book_calendar_meeting",
+            {
+                "date": "2026-12-24",
+                "start_time": "14:00",
+                "end_time": "15:00",
+                "timezone": "America/New_York",
+                "meeting_platform": "google_meet",
+                "caller_name": "Sarah Jenkins",
+                "phone": "+1 212 555 0199",
+                "email": "sarah.jenkins@example.com",
+                "notes": "US SaaS Automation Demo",
+            },
+            busy_events,
+            signed_in_accounts,
+        )
+        wh_i = res_intl.get("webhook_response") or {}
+        self.assertTrue(wh_i.get("booked"))
+        self.assertEqual(len(scheds_i), 1)
+        self.assertEqual(scheds_i[0]["body"]["timezone"], "America/New_York")
+        self.assertEqual(scheds_i[0]["body"]["date"], "2026-12-24")
+        self.assertEqual(scheds_i[0]["body"]["start_time"], "14:00")
+        self.assertEqual(scheds_i[0]["body"]["end_time"], "15:00")
+
+        # Appointment.xlsx logs BOTH caller's local time AND Glennard's Manila host equivalent!
+        self.assertEqual(len(appends_i), 1)
+        row_i = appends_i[0]["row"]
+        self.assertEqual(row_i["E"], "2026-12-24")
+        self.assertIn("2:00 PM - 3:00 PM (America/New_York)", row_i["F"])
+        self.assertIn("Host: 2026-12-25 3:00 AM - 4:00 AM (Asia/Manila)", row_i["F"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
