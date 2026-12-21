@@ -8,16 +8,43 @@
 
 I am continuing development on **GlennBot Automations** (`main.py` FastAPI SaaS running on port `3000` in dev / currently deployed on **Hetzner** in production). Please read this entire brief and inspect the referenced files before editing anything.
 
-### 1. Overall Ecosystem Purpose
-**GlennBot Automations** is the central omnichannel automation backend & dashboard connected to:
-1. **Portfolio Website (SYS-01 ~ SYS-04)**:
+### 1. Overall Ecosystem Purpose, Dependencies & URLs
+**GlennBot Automations** is the central omnichannel automation backend & dashboard. **It is tightly coupled to two sibling projects** — any API, auth, `.env`, webhook, or schema change here MUST preserve compatibility with them:
+1. **Portfolio Website (SYS-01 ~ SYS-04)** — Live: `https://glennard-tasico.2.29.196.54.sslip.io/` | Repo: `https://github.com/glennardtasicova-byte/Glennard-Tasico`
    - Uses `.env` `DASHBOARD_USER=glennbot_client` / `DASHBOARD_USER_ID=glennbot_client` and `/api/v1/*` (`X-API-Key`) for live showcases, Portfolio live DMs (`fb_live_`, `ig_live_`, `wa_live_`, `portfolio_`), comments, email compose/batch (`SYS-03`), PayPal paid customer workflow (`SYS-04`), and calendar booking (`SYS-01 ~ SYS-02`).
    - **Critical rule**: Adding new registered users or user accounts in GlennBot MUST NEVER disrupt, clear, or pollute Portfolio `SYS-01 ~ SYS-04` or `.env` `DASHBOARD_USER` (`glennbot_client`).
-2. **Upwork Fit Engine / n8n Workflows & Internal API (`/api/internal-api/*` + `/api/v1/*`)**:
-   - Integrates visual n8n workflows (`View 11: Automations`), Internal API keys, and webhooks for automated outreach, CRM lead ingestion, email/social triggers, and job-fit pipelines.
-3. **Production Deployment (Hetzner)**:
-   - Persistent backend infrastructure shared across the platform: **PostgreSQL / Supabase** (`core/database.py`), **Cloudinary** (`services/cloudinary_service.py`), **Composio** (Email/Calendar/Google Contacts OAuth & sync), **Zernio** (`services/zernio_service.py` — multi-key social media & unified inbox), **TextBee.dev** (SIM SMS Gateway), and **Google Drive Vault** (`services/gdrive_service.py` — root folder `GOOGLE_DRIVE_FOLDER_NAME` + `Accounts.xlsx` user registry).
+   - **Critical `.env` rule**: Portfolio has its own `.env` on the Hetzner VPS. NEVER modify Portfolio's `.env` when updating GlennBot's `.env`. Always target `/opt/glennbot/.env` (confirm `routers/vapi_routes.py` exists in that directory first).
+2. **Upwork Fit Engine (BidFit) / n8n Workflows & Internal API (`/api/internal-api/*` + `/api/v1/*`)** — Live: `https://bidfit.2.29.196.54.sslip.io/` | Repo: `https://github.com/glennardtasicova-byte/Upwork-Job-Analyzer`
+   - Sibling automation project dependent on GlennBot's visual n8n workflows (`View 11: Automations`), Internal API keys, webhooks, CRM lead ingestion, email/social triggers, and job-fit pipelines.
+3. **Production URLs, Repositories, Workspace & Infrastructure (Hetzner VPS `2.29.196.54`)**:
+   - **GlennBot Production URL**: `https://glennbot.2.29.196.54.sslip.io/`
+   - **Portfolio Production URL**: `https://glennard-tasico.2.29.196.54.sslip.io/`
+   - **Portfolio GitHub Repo**: `https://github.com/glennardtasicova-byte/Glennard-Tasico`
+   - **Upwork Fit Engine (BidFit) Live URL**: `https://bidfit.2.29.196.54.sslip.io/`
+   - **Upwork Fit Engine GitHub Repo**: `https://github.com/glennardtasicova-byte/Upwork-Job-Analyzer`
+   - **Previous AI Studio Workspace** (from `README.md`): `https://ai.studio/apps/ed1f999a-2991-45d0-914c-3bd76f0a0307`
+   - **VPS App Directory & Service (GlennBot)**: `/opt/glennbot` running under systemd unit **`glennbot.service`**
+   - **GlennBot Git Repo**: Check `git remote -v` inside `/opt/glennbot` on the VPS — never overwrite or confuse remotes between GlennBot, Portfolio, and Upwork Fit Engine.
+   - Persistent backend infrastructure shared across the platform: **PostgreSQL / `pgvector` (Hetzner)** (`core/database.py`, `deploy/hetzner-pgvector/`), **Cloudinary** (`services/cloudinary_service.py`), **Composio** (Email/Calendar/Google Contacts OAuth & sync), **Zernio** (`services/zernio_service.py` — multi-key social media & unified inbox), **TextBee.dev** (SIM SMS Gateway), **Google Drive Vault** (`services/gdrive_service.py` — root folder `GOOGLE_DRIVE_FOLDER_NAME` + `Accounts.xlsx` user registry), and **VAPI** (`routers/vapi_routes.py` — Voice AI calls, logs, transcripts & prompt sync).
    - Never pollute live `Accounts.xlsx` on Google Drive, live Cloudinary JSON configs, or live DB rows during testing (always use `GLENNBOT_SKIP_GDRIVE_ACCOUNT_SYNC=1`, mock external APIs in tests, and clean up test DB rows/memory stores in `finally`).
+
+---
+
+### 1A. Mandatory Hetzner Production Deployment & Restart Protocol
+Whenever you finish code changes (or `.env` updates) that need to go live on Hetzner, **ALWAYS give the user the exact deploy + restart command** (remember the user often runs commands from **Windows CMD `cmd.exe`** or **Android Termux**):
+
+```bash
+ssh root@2.29.196.54 "cd /opt/glennbot && git pull && systemctl restart glennbot.service && systemctl is-active glennbot.service"
+```
+
+- **CRITICAL SERVICE NAME GOTCHA**: On the Hetzner VPS, there are **two** units matching `glennbot`:
+  - `glennbot-autodeploy.service` (usually `inactive` — sorts **first** alphabetically!)
+  - **`glennbot.service`** (the **actual running FastAPI server**)
+  - **NEVER** auto-pick the first `systemctl list-units` line matching `glennbot` — always restart **`glennbot.service`** explicitly and verify `systemctl is-active glennbot.service` prints `active`!
+- **Why restarting matters**: FastAPI loads `.env` (`override=True`) at process startup (`main.py` + `core/config.py`). Updating `/opt/glennbot/.env` or pulling code **will NOT take effect** until `glennbot.service` is restarted.
+- **If changing Portfolio or Upwork Fit Engine**: Confirm the exact directory and systemd service name first before pulling/restarting so you never restart the wrong app or touch the wrong `.env`.
+- **Windows CMD (`cmd.exe`) quoting tip**: When generating one-liner `ssh root@2.29.196.54 "python3 -c \"...\""` commands for the user on Windows CMD, use ONLY single quotes `'...'` inside Python, zero `$`, zero backticks, and `chr(10)` instead of `\n`.
+- **Secrets rule**: Never commit or paste raw API keys (`VAPI_PRIVATE_KEY`, `GEMINI_API_KEY`, DB passwords, etc.) into source code, `.env.example`, or `.md` files.
 
 ---
 
@@ -171,3 +198,45 @@ Note: User was also on **Android / Termux** needing clean SSH/git/systemctl comm
   2. Re-upload or click **Save** on the updated Auto-Reply JSONs (`Auto reply to DM`, `Auto reply to email`, and confirm `Auto reply to post`) in Automations Modal so PostgreSQL/Cloudinary stores the audited JSONs.
   3. If Gemini still shows `HTTP 429` or `403` in Automations Modal trace (`POST /api/v1/ai/ask -> Fallback (...) — Gemini error: ...`), verify `.env` `GEMINI_API_KEY` and `GEMINI_MODEL` on the VPS (ensuring Google AI Studio project billing/free-tier quota is active for both `generateContent` and `gemini-embedding-001`) and restart `glennbot.service`. Note: `GEMINI_BACKUP_API_KEYS` / multi-key failover pool & cooldown rotation was completely removed per user request so all endpoints strictly use the single `.env` `GEMINI_API_KEY` via `get_gemini_api_key()`.
   4. **3-Tier RBAC Rollout Status (COMPLETED & VERIFIED)**: All Section 4 Steps 1–5 (`comment_actions_routes.py`, Composio 3-Tier Master Admin visibility, Drive/Spreadsheets folder visibility, Frontend owner badges + `window.gbCurrentAuthUser` admin detection fix, 41/41 isolated ASGI unit tests, and 3-role headless Chromium browser verification) are complete and passing. Ready to deploy via `git pull && systemctl restart glennbot.service` on Hetzner VPS.
+
+---
+
+### 6. Latest Active Workstream — VAPI "Calls" Modal (Where We Left Off)
+
+#### A. What Is Already Built & Verified in the Repo
+All VAPI features live in:
+- **Backend**: `routers/vapi_routes.py` (strictly Admin-only via `_require_vapi_admin`; never leaks `VAPI_PRIVATE_KEY` to the browser; reads credentials strictly from env vars `VAPI_PRIVATE_KEY`, `VAPI_PUBLIC_KEY`, `VAPI_ASSISTANT_ID`, optional `VAPI_BASE_URL` — listed empty in `.env.example`).
+- **UI & Client JS**: `templates/partials/view_calls.html`, `static/js/app_vapi_calls.js` (loaded in `templates/index.html` as `?v=20261220_vapi5`).
+- **Unit Tests**: `tests/test_vapi_calls.py` (run with `GLENNBOT_SKIP_GDRIVE_ACCOUNT_SYNC=1 python3 -m unittest tests/test_vapi_calls.py -v`).
+
+Implemented endpoints & features:
+1. **`GET /api/vapi/config`**: Returns `configured` flags, `public_key`, `assistant_id`, and cached assistant summary (never returns `VAPI_PRIVATE_KEY`).
+2. **`GET /api/vapi/calls` & `GET /api/vapi/calls/{call_id}`**: Live fetches call logs, transcripts, recordings, metrics (`total_calls`, `completed_calls`, `avg_duration_seconds`, `total_cost`) directly from `https://api.vapi.ai/call` (NOT stored in GlennBot's database).
+   - *Note*: `GET /api/vapi/calls` currently queries `/call?limit={limit}` **without** an `assistantId` filter. If multiple assistants share one VAPI account, old calls/cost from other assistants will appear unless an `assistantId` filter is added.
+3. **Assistant Prompt Editor + 1-Click `Script.xlsx` Hybrid Sync**:
+   - `GET /api/vapi/assistant`, `PATCH /api/vapi/assistant`, `GET /api/vapi/script-prompt`.
+   - Live First Message + System Prompt editor, `Reload` / `Revert` / `Save to VAPI` buttons in the header (kept clear of bottom-right toast overlays), `Sync Script.xlsx into Prompt` & `Voice + Script Template` buttons, and `Auto-extract verified Email & Lead JSON via VAPI Analysis (for n8n / Automations)` toggle (`analysisPlan.structuredDataPlan`).
+4. **Spoken-Email Normalizer, Taglish Particle Scrubbing & Inline Editable n8n Card**:
+   - Fixes spoken email transcription issues (standalone `.`, `co`/`con` TLD confusion, Tagalog prefix gluing like `naglenardtasiko` / `ayglennardtasiko`) and performs phonetic canonical matching against known emails from `Script.xlsx` / Workspace / Contacts.
+   - **Automation-Ready Contact Data (n8n)** card in Call Detail & Transcript with inline editable email input, clickable candidate chips, `Check Spelling` / `Matched Script.xlsx` badges, and `Copy n8n JSON`.
+5. **Hardened 3-Step Stop-and-Spell Verification Protocol** in `_build_default_voice_script_template` (`routers/vapi_routes.py`) so VAPI enforces letter-by-letter email spelling & read-back confirmation even if the caller says Name, Phone, and Email in one sentence.
+
+#### B. Exact Production State & Where We Stopped
+- User updated `/opt/glennbot/.env` on Hetzner with a **brand-new VAPI account & Assistant ID** (do NOT store raw keys in `.md` or repo files).
+- Verified directly against the VAPI API from Hetzner that the new key returns **`VAPI_CALLS_RETURNED: 0` (`ASSISTANT_IDS: []`)**.
+- **Bug we caught right before switching accounts**: The helper SSH restart command grabbed `glennbot-autodeploy.service` (`inactive`) instead of **`glennbot.service`**, so the live site still showed old logs and total cost until `glennbot.service` is restarted:
+  ```bash
+  ssh root@2.29.196.54 "systemctl restart glennbot.service && systemctl is-active glennbot.service"
+  ```
+- **Next steps to continue on the VAPI "Calls" modal**:
+  1. Confirm the live **Calls → VAPI** view shows `0` calls, `$0.00` cost, and the new Assistant ID after restarting `glennbot.service` (and confirm the user sees `active`).
+  2. Use **Calls → VAPI → Prompt Editor** (`Voice + Script Template` / `Sync Script.xlsx into Prompt` → `Save to VAPI`) to push the 3-step Stop-and-Spell email verification prompt + `Script.xlsx` knowledge + structured data extraction plan (`analysisPlan.structuredDataPlan`) to the new VAPI assistant, then place a live WebRTC test call to verify transcript normalization & `Automation-Ready Contact Data (n8n)`.
+  3. **(Planned Next Discussion / Feature — Not Built Yet)**: Connect **VAPI Tools** to GlennBot's **Calendar Modal** for live appointment booking! We already discussed VAPI Tools vs. custom backend code (hybrid is best). GlennBot **already has** calendar endpoints ready to reuse/wrap:
+     - `GET /api/calendar/events` (`routers/calendar_sync_routes.py`)
+     - `POST /api/calendar/events`, `POST /api/calendar/events/{event_id}/reschedule`, `POST /api/calendar/events/{event_id}/cancel` (`routers/calendar_booking_routes.py`)
+     - `POST /api/v1/calendar/schedule` (`routers/calendar_booking_routes.py`)
+  4. Optional polish if user asks: add `assistantId` filtering on `GET /api/vapi/calls` so logs & total cost strictly reflect the configured `VAPI_ASSISTANT_ID`.
+
+#### C. Quick Copy-Paste Prompt for Continuing the VAPI "Calls" Modal
+> *"Read `/GLENNBOT_HANDOFF_PROMPT.md` (especially Sections 1, 1A, and 6). We are continuing on **GlennBot Automations**' **Calls → VAPI** modal (`routers/vapi_routes.py`, `templates/partials/view_calls.html`, `static/js/app_vapi_calls.js`, `tests/test_vapi_calls.py`). Remember that GlennBot is dependent on our Portfolio site (`https://glennard-tasico.2.29.196.54.sslip.io/`, repo: `https://github.com/glennardtasicova-byte/Glennard-Tasico`) and Upwork Fit Engine / BidFit (`https://bidfit.2.29.196.54.sslip.io/`, repo: `https://github.com/glennardtasicova-byte/Upwork-Job-Analyzer`), and every Hetzner deployment goes to `ssh root@2.29.196.54` in `/opt/glennbot` with `git pull && systemctl restart glennbot.service && systemctl is-active glennbot.service` (NOT `glennbot-autodeploy.service`, and never touch Portfolio's `.env`). We just switched `/opt/glennbot/.env` to a fresh VAPI account (`0` calls) and are ready to: (1) verify the live Calls modal synced cleanly after restarting `glennbot.service`, (2) push the `Script.xlsx` + 3-step Stop-and-Spell prompt template to the new VAPI assistant and test a live call, and (3) design & wire **VAPI Tools** to GlennBot's existing calendar booking endpoints (`/api/calendar/events` & `/api/v1/calendar/schedule`) so the voice agent can check availability and book appointments directly into our Calendar modal."*
+
