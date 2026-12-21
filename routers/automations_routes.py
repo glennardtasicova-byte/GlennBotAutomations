@@ -2755,6 +2755,73 @@ is_test_run: bool = False
      step_status = "success" if out_json.get("status") == "success" else "error"
      step_detail = f"POST {api_route_clean} ({out_json.get('tts_provider')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Voice TTS FastPath)"
      node_outputs[curr_name] = out_json
+    elif method_str == "GET" and api_route_clean in ("/api/v1/calendar/events", "/api/calendar/events"):
+     from routers.calendar_sync_routes import (
+      CALENDAR_HUB_STATE as _CAL_HUB_STATE,
+      CALENDAR_SYNC_LOCK as _CAL_SYNC_LOCK,
+      _load_calendar_hub_state as _load_cal_state,
+      _sync_external_composio_calendar_events as _sync_cal_evts,
+      _enrich_calendar_event_date_fields as _enrich_cal_ev,
+      _deduplicate_mirrored_calendar_events as _dedup_cal_evts,
+     )
+     from routers.settings_rbac_routes import (
+      _account_belongs_to_owner_scope as _acc_in_scope,
+      _get_account_owner_username as _acc_owner_user,
+     )
+     _load_cal_state()
+     q_month = int(api_query_params["month"]) if str(api_query_params.get("month") or "").isdigit() else None
+     q_year = int(api_query_params["year"]) if str(api_query_params.get("year") or "").isdigit() else None
+     q_sync = str(api_query_params.get("sync", "true")).strip().lower() not in ("false", "0", "no")
+     q_acc = str(api_query_params.get("account_id") or "").strip()
+     q_mf = str(api_query_params.get("meeting_filter") or "all").strip().lower()
+     all_accs_pre = _CAL_HUB_STATE.get("accounts") or []
+     base_accs_pre = [a for a in all_accs_pre if _acc_in_scope(a, "")]
+     last_cal_ts = float(_CAL_HUB_STATE.get("last_live_sync_ts") or 0.0)
+     if base_accs_pre and q_sync and not _CAL_SYNC_LOCK.locked() and (not _CAL_HUB_STATE.get("events") or (time.time() - last_cal_ts > 3.5)):
+      try:
+       _sync_cal_evts(month=q_month, year=q_year)
+      except Exception:
+       pass
+     all_accs_cal = _CAL_HUB_STATE.get("accounts") or []
+     base_accs_cal = [
+      {**a, "owner_username": _acc_owner_user(a)}
+      for a in all_accs_cal
+      if _acc_in_scope(a, "")
+     ]
+     allowed_cal_ids = {str(a.get("id") or "") for a in base_accs_cal}
+     cal_events_out = [
+      {**_enrich_cal_ev(ev), "owner_username": ""}
+      for ev in (_CAL_HUB_STATE.get("events") or [])
+      if (not str(ev.get("account_id") or "").strip()) or (str(ev.get("account_id") or "").strip() in allowed_cal_ids)
+     ]
+     if q_acc and q_acc != "all":
+      cal_events_out = [ev for ev in cal_events_out if str(ev.get("account_id") or "") == q_acc or str(ev.get("provider") or "") == q_acc]
+     else:
+      cal_events_out = _dedup_cal_evts(cal_events_out)
+     if q_mf == "with_meeting":
+      cal_events_out = [ev for ev in cal_events_out if ev.get("is_online_meeting")]
+     elif q_mf == "without_meeting":
+      cal_events_out = [ev for ev in cal_events_out if not ev.get("is_online_meeting")]
+     elif q_mf in ("google_meet", "microsoft_teams", "zoom"):
+      cal_events_out = [ev for ev in cal_events_out if str(ev.get("meeting_platform") or "") == q_mf]
+     cal_events_out.sort(key=lambda x: str(x.get("start_iso") or ""))
+     out_json = {
+      "status": "success",
+      "events": cal_events_out,
+      "count": len(cal_events_out),
+      "accounts": base_accs_cal,
+     }
+     step_status = "success"
+     step_detail = f"GET {api_route_clean} ({len(cal_events_out)} events, {len(base_accs_cal)} accounts) -> HTTP 200 (In-Process Calendar FastPath)"
+     node_outputs[curr_name] = out_json
+    elif method_str == "POST" and api_route_clean in ("/api/v1/calendar/schedule", "/api/calendar/events"):
+     from routers.calendar_booking_routes import _schedule_composio_calendar_event_sync
+     cal_res = _schedule_composio_calendar_event_sync(body_dict, owner_scope="")
+     out_json = cal_res if isinstance(cal_res, dict) else {"status": "error", "message": "Unexpected calendar response"}
+     step_status = "success" if out_json.get("status") == "success" else "error"
+     err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+     step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process Calendar FastPath){err_hint}"
+     node_outputs[curr_name] = out_json
     elif target_url.startswith("http"):
      def _do_http_req(u: str):
       if method_str == "GET":
@@ -2978,12 +3045,24 @@ wait_for_completion: bool = False
     continue
    if event_type == "payment.completed" and not is_paid_customer_wf and not evts.get("payment.completed", False):
     continue
-   if is_voice_wf and event_type not in ("voice.received", "n8n.test"):
+   is_vapi_tool_wf = (
+   bool(evts.get("vapi.tool_call", False))
+   or "vapi.tool_call" in raw_wf_low
+   or "vapi-calendar-appointment" in raw_wf_low
+   or "check_calendar_availability" in raw_wf_low
+   or "book_calendar_meeting" in raw_wf_low
+   )
+   if is_vapi_tool_wf and event_type not in ("vapi.tool_call", "n8n.test"):
     continue
-   if event_type == "voice.received" and not is_voice_wf and not evts.get("voice.received", False):
+   if event_type == "vapi.tool_call" and not is_vapi_tool_wf and not evts.get("vapi.tool_call", False):
+    continue
+   if is_voice_wf and not is_vapi_tool_wf and event_type not in ("voice.received", "n8n.test"):
+    continue
+   if event_type == "voice.received" and (is_vapi_tool_wf or (not is_voice_wf and not evts.get("voice.received", False))):
     continue
    is_comment_wf = (
    not has_explicit_evts
+   and not is_vapi_tool_wf
    and event_type == "comment.received"
    and any(k in raw_wf_low for k in ("comment", "author_name", "author_id", "savvy finds"))
    )
@@ -2992,7 +3071,8 @@ wait_for_completion: bool = False
    or evts.get(event_type, False)
    or (event_type == "email.batch" and (is_batch_email_wf or has_batch_evt))
    or (event_type == "payment.completed" and is_paid_customer_wf)
-   or (event_type == "voice.received" and is_voice_wf)
+   or (event_type == "voice.received" and is_voice_wf and not is_vapi_tool_wf)
+   or (event_type == "vapi.tool_call" and is_vapi_tool_wf)
    or (is_sms_evt and evts.get("message.received", False))
    or is_comment_wf
    ):

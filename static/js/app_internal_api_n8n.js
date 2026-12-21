@@ -365,7 +365,8 @@
                 'post.scheduled': false,
                 'email.batch': false,
                 'payment.completed': false,
-                'voice.received': false
+                'voice.received': false,
+                'vapi.tool_call': false
             };
             const explicitTriggerEvents = { ...events };
             const detectedConditions = [];
@@ -380,17 +381,18 @@
                     const pVal = String(params.path || node.webhookId || '').trim().replace(/^\/+|\/+$/g, '');
                     if (pVal && !webhookPath) webhookPath = pVal;
                     const pLow = pVal.toLowerCase();
-                    if (['voice-call', 'voice_call', 'voice-agent', 'voice_agent', 'voice-ai', 'voice.received'].some(w => pLow.includes(w))) explicitTriggerEvents['voice.received'] = true;
-                    if (pLow.includes('cancel') && ['cal', 'meet', 'appoint', 'zoom', 'team'].some(w => pLow.includes(w))) explicitTriggerEvents['calendar.cancelled'] = true;
-                    if (pLow.includes('resched')) explicitTriggerEvents['calendar.rescheduled'] = true;
-                    if ((pLow.includes('calendar') || pLow.includes('appointment') || pLow.includes('meeting')) && !pLow.includes('cancel') && !pLow.includes('resched')) explicitTriggerEvents['calendar.scheduled'] = true;
+                    if (['vapi-tool', 'vapi_tool', 'vapi-calendar', 'vapi_calendar', 'vapi.tool_call'].some(w => pLow.includes(w))) explicitTriggerEvents['vapi.tool_call'] = true;
+                    if (['voice-call', 'voice_call', 'voice-agent', 'voice_agent', 'voice-ai', 'voice.received'].some(w => pLow.includes(w)) && !explicitTriggerEvents['vapi.tool_call']) explicitTriggerEvents['voice.received'] = true;
+                    if (pLow.includes('cancel') && ['cal', 'meet', 'appoint', 'zoom', 'team'].some(w => pLow.includes(w)) && !explicitTriggerEvents['vapi.tool_call']) explicitTriggerEvents['calendar.cancelled'] = true;
+                    if (pLow.includes('resched') && !explicitTriggerEvents['vapi.tool_call']) explicitTriggerEvents['calendar.rescheduled'] = true;
+                    if ((pLow.includes('calendar') || pLow.includes('appointment') || pLow.includes('meeting')) && !pLow.includes('cancel') && !pLow.includes('resched') && !explicitTriggerEvents['vapi.tool_call']) explicitTriggerEvents['calendar.scheduled'] = true;
                     if (pLow.includes('comment')) explicitTriggerEvents['comment.received'] = true;
                     if (pLow.includes('sms-sent') || pLow.includes('sms_sent') || pLow.includes('outbound-sms')) explicitTriggerEvents['sms.sent'] = true;
                     if (pLow.includes('sms') && !explicitTriggerEvents['sms.sent']) explicitTriggerEvents['sms.received'] = true;
                     if (['portfolio-sys03', 'sys03', 'compose-outreach', 'batch-email', 'batch_email', 'email-batch'].some(w => pLow.includes(w))) explicitTriggerEvents['email.batch'] = true;
                     if (['paypal', 'paid-customer', 'paid_customer', 'payment', 'sys04'].some(w => pLow.includes(w))) explicitTriggerEvents['payment.completed'] = true;
-                    if ((pLow.includes('email') || pLow.includes('gmail')) && !explicitTriggerEvents['email.batch'] && !explicitTriggerEvents['payment.completed'] && !explicitTriggerEvents['voice.received'] && !pLow.includes('calendar') && !pLow.includes('appoint') && !pLow.includes('portfolio') && !pLow.includes('sys03') && !pLow.includes('compose') && !pLow.includes('paypal') && !pLow.includes('paid')) explicitTriggerEvents['email.received'] = true;
-                    if ((pLow.includes('message') || pLow.includes('dm') || pLow.includes('inbox')) && !explicitTriggerEvents['voice.received']) explicitTriggerEvents['message.received'] = true;
+                    if ((pLow.includes('email') || pLow.includes('gmail')) && !explicitTriggerEvents['email.batch'] && !explicitTriggerEvents['payment.completed'] && !explicitTriggerEvents['voice.received'] && !explicitTriggerEvents['vapi.tool_call'] && !pLow.includes('calendar') && !pLow.includes('appoint') && !pLow.includes('portfolio') && !pLow.includes('sys03') && !pLow.includes('compose') && !pLow.includes('paypal') && !pLow.includes('paid')) explicitTriggerEvents['email.received'] = true;
+                    if ((pLow.includes('message') || pLow.includes('dm') || pLow.includes('inbox')) && !explicitTriggerEvents['voice.received'] && !explicitTriggerEvents['vapi.tool_call']) explicitTriggerEvents['message.received'] = true;
                     if (pLow.includes('contact') || pLow.includes('crm')) explicitTriggerEvents['contact.saved'] = true;
                     if (pLow.includes('post') && !pLow.includes('comment')) explicitTriggerEvents['post.scheduled'] = true;
                 }
@@ -456,13 +458,16 @@
 
             // Also inspect trigger-field expressions referencing $('Webhook') or $json.body
             if (!Object.values(explicitTriggerEvents).some(Boolean)) {
-                if (['cancellation_reason', 'meeting_url_status'].some(k => rawLow.includes(`body.${k}`))) {
+                if (['vapi.tool_call', 'check_calendar_availability', 'book_calendar_meeting', 'vapi-calendar-appointment', 'body.tool_name', 'body.tool_call_id'].some(k => rawLow.includes(k))) {
+                    explicitTriggerEvents['vapi.tool_call'] = true;
+                }
+                if (!explicitTriggerEvents['vapi.tool_call'] && ['cancellation_reason', 'meeting_url_status'].some(k => rawLow.includes(`body.${k}`))) {
                     explicitTriggerEvents['calendar.cancelled'] = true;
                 }
-                if (['reschedule_reason', 'restructured_message_body', 'previous_date_str', 'previous_display_date', 'old_display_date'].some(k => rawLow.includes(`body.${k}`))) {
+                if (!explicitTriggerEvents['vapi.tool_call'] && ['reschedule_reason', 'restructured_message_body', 'previous_date_str', 'previous_display_date', 'old_display_date'].some(k => rawLow.includes(`body.${k}`))) {
                     explicitTriggerEvents['calendar.rescheduled'] = true;
                 }
-                if (['meeting_platform', 'primary_guest_email', 'start_iso', 'date_str'].some(k => rawLow.includes(`body.${k}`)) && !explicitTriggerEvents['calendar.cancelled'] && !explicitTriggerEvents['calendar.rescheduled']) {
+                if (!explicitTriggerEvents['vapi.tool_call'] && ['meeting_platform', 'primary_guest_email', 'start_iso', 'date_str'].some(k => rawLow.includes(`body.${k}`)) && !explicitTriggerEvents['calendar.cancelled'] && !explicitTriggerEvents['calendar.rescheduled']) {
                     explicitTriggerEvents['calendar.scheduled'] = true;
                 }
                 if (['comment_id', 'is_own_comment', 'is_reply_to_comment'].some(k => rawLow.includes(`body.${k}`))) {
@@ -480,13 +485,13 @@
                 if (['paid customer.xlsx', 'portfolio_sys04', 'paypal-paid-customer', 'body.order_id', 'body.capture_id', 'paypal_order_id'].some(k => rawLow.includes(k))) {
                     explicitTriggerEvents['payment.completed'] = true;
                 }
-                if (['voice-call-ai-agent', '/api/v1/voice/transcribe', '/api/v1/voice/synthesize', 'voice.received', 'body.audio_base64', 'body.caller_name'].some(k => rawLow.includes(k))) {
+                if (!explicitTriggerEvents['vapi.tool_call'] && ['voice-call-ai-agent', '/api/v1/voice/transcribe', '/api/v1/voice/synthesize', 'voice.received', 'body.audio_base64', 'body.caller_name'].some(k => rawLow.includes(k))) {
                     explicitTriggerEvents['voice.received'] = true;
                 }
-                if (!explicitTriggerEvents['email.batch'] && !explicitTriggerEvents['payment.completed'] && !explicitTriggerEvents['voice.received'] && ['thread_id', 'account_email', 'sender_email'].some(k => rawLow.includes(`body.${k}`))) {
+                if (!explicitTriggerEvents['email.batch'] && !explicitTriggerEvents['payment.completed'] && !explicitTriggerEvents['voice.received'] && !explicitTriggerEvents['vapi.tool_call'] && ['thread_id', 'account_email', 'sender_email'].some(k => rawLow.includes(`body.${k}`))) {
                     explicitTriggerEvents['email.received'] = true;
                 }
-                if (['conversation_id', 'participant_id'].some(k => rawLow.includes(`body.${k}`)) && !explicitTriggerEvents['sms.sent'] && !explicitTriggerEvents['sms.received'] && !explicitTriggerEvents['voice.received']) {
+                if (['conversation_id', 'participant_id'].some(k => rawLow.includes(`body.${k}`)) && !explicitTriggerEvents['sms.sent'] && !explicitTriggerEvents['sms.received'] && !explicitTriggerEvents['voice.received'] && !explicitTriggerEvents['vapi.tool_call']) {
                     explicitTriggerEvents['message.received'] = true;
                 }
                 if (rawLow.includes('body.contact')) {
@@ -501,7 +506,10 @@
                 Object.assign(events, explicitTriggerEvents);
             } else {
                 // Fallback to broader action/keyword heuristics only when no explicit trigger event was found
-                if (['voice-call-ai-agent', '/api/v1/voice/transcribe', '/api/v1/voice/synthesize', 'voice.received'].some(k => rawLow.includes(k))) {
+                if (['vapi.tool_call', 'check_calendar_availability', 'book_calendar_meeting', 'vapi-calendar-appointment'].some(k => rawLow.includes(k))) {
+                    events['vapi.tool_call'] = true;
+                }
+                if (!events['vapi.tool_call'] && ['voice-call-ai-agent', '/api/v1/voice/transcribe', '/api/v1/voice/synthesize', 'voice.received'].some(k => rawLow.includes(k))) {
                     events['voice.received'] = true;
                 }
                 if (['compose.xlsx', 'portfolio_sys03', 'portfolio-sys03', 'save_custom_message', 'queue_batch_waiting', 'send_and_mark_done', 'portfolio.batch_email', 'email.batch'].some(k => rawLow.includes(k))) {
@@ -510,13 +518,13 @@
                 if (['paid customer.xlsx', 'portfolio_sys04', 'paypal-paid-customer', 'payment.completed'].some(k => rawLow.includes(k))) {
                     events['payment.completed'] = true;
                 }
-                if (['calendar.cancelled', '/calendar/cancel', 'cancellation_reason'].some(k => rawLow.includes(k))) {
+                if (!events['vapi.tool_call'] && ['calendar.cancelled', '/calendar/cancel', 'cancellation_reason'].some(k => rawLow.includes(k))) {
                     events['calendar.cancelled'] = true;
                 }
-                if (['calendar.rescheduled', '/calendar/reschedule', 'reschedule_reason', 'restructured_message_body', 'previous_date_str'].some(k => rawLow.includes(k))) {
+                if (!events['vapi.tool_call'] && ['calendar.rescheduled', '/calendar/reschedule', 'reschedule_reason', 'restructured_message_body', 'previous_date_str'].some(k => rawLow.includes(k))) {
                     events['calendar.rescheduled'] = true;
                 }
-                if (['calendar.scheduled', '/calendar/schedule', '/api/v1/calendar', 'glennbot-calendar', 'meeting_platform', 'start_iso'].some(k => rawLow.includes(k)) && !events['calendar.cancelled'] && !events['calendar.rescheduled']) {
+                if (!events['vapi.tool_call'] && ['calendar.scheduled', '/calendar/schedule', '/api/v1/calendar', 'glennbot-calendar', 'meeting_platform', 'start_iso'].some(k => rawLow.includes(k)) && !events['calendar.cancelled'] && !events['calendar.rescheduled']) {
                     events['calendar.scheduled'] = true;
                 }
                 if (['/comments/reply', '/comments/like', '/comments/hide', '/comments/thread-status', '/api/v1/comments', 'comment_id', 'is_own_comment', 'comment.received', 'glennbot-comment', 'comment-autodm'].some(k => rawLow.includes(k))) {
@@ -700,6 +708,10 @@
  <input type="checkbox" id="wf-evt-voice-received-${wfId}" ${evts['voice.received'] ? 'checked' : ''} class="accent-violet-400 shrink-0">
  <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Voice Call</div><code class="block text-violet-300 text-[9px] truncate">voice.received</code></div>
  </label>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['vapi.tool_call'] ? 'border-emerald-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-vapi-tool-call-${wfId}" ${evts['vapi.tool_call'] ? 'checked' : ''} class="accent-emerald-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">VAPI Tool Call</div><code class="block text-emerald-300 text-[9px] truncate">vapi.tool_call</code></div>
+ </label>
  </div>
  </div>
 
@@ -824,7 +836,8 @@
      'iapi-new-wf-evt-post': 'post.scheduled',
      'iapi-new-wf-evt-email-batch': 'email.batch',
      'iapi-new-wf-evt-payment-completed': 'payment.completed',
-     'iapi-new-wf-evt-voice-received': 'voice.received'
+     'iapi-new-wf-evt-voice-received': 'voice.received',
+     'iapi-new-wf-evt-vapi-tool-call': 'vapi.tool_call'
     };
     Object.entries(mapEvt).forEach(([elId, evtKey]) => {
      const el = document.getElementById(elId);
@@ -877,7 +890,8 @@
     'post.scheduled': Boolean(document.getElementById('iapi-new-wf-evt-post')?.checked),
     'email.batch': Boolean(document.getElementById('iapi-new-wf-evt-email-batch')?.checked),
     'payment.completed': Boolean(document.getElementById('iapi-new-wf-evt-payment-completed')?.checked),
-    'voice.received': Boolean(document.getElementById('iapi-new-wf-evt-voice-received')?.checked)
+    'voice.received': Boolean(document.getElementById('iapi-new-wf-evt-voice-received')?.checked),
+    'vapi.tool_call': Boolean(document.getElementById('iapi-new-wf-evt-vapi-tool-call')?.checked)
    };
    const wfJson = pendingUploadedWorkflowJson ? pendingUploadedWorkflowJson.workflow_json : {};
    if (wfJson && typeof wfJson === 'object') {
@@ -939,7 +953,8 @@
     'post.scheduled': Boolean(document.getElementById(`wf-evt-post-${wfId}`)?.checked),
     'email.batch': Boolean(document.getElementById(`wf-evt-email-batch-${wfId}`)?.checked),
     'payment.completed': Boolean(document.getElementById(`wf-evt-payment-completed-${wfId}`)?.checked),
-    'voice.received': Boolean(document.getElementById(`wf-evt-voice-received-${wfId}`)?.checked)
+    'voice.received': Boolean(document.getElementById(`wf-evt-voice-received-${wfId}`)?.checked),
+    'vapi.tool_call': Boolean(document.getElementById(`wf-evt-vapi-tool-call-${wfId}`)?.checked)
    };
    const globalSec = (document.getElementById('iapi-n8n-webhook-secret')?.value || '').trim();
    if (btn) {
@@ -1000,7 +1015,8 @@
     'post.scheduled': Boolean(document.getElementById(`wf-evt-post-${wfId}`)?.checked),
     'email.batch': Boolean(document.getElementById(`wf-evt-email-batch-${wfId}`)?.checked),
     'payment.completed': Boolean(document.getElementById(`wf-evt-payment-completed-${wfId}`)?.checked),
-    'voice.received': Boolean(document.getElementById(`wf-evt-voice-received-${wfId}`)?.checked)
+    'voice.received': Boolean(document.getElementById(`wf-evt-voice-received-${wfId}`)?.checked),
+    'vapi.tool_call': Boolean(document.getElementById(`wf-evt-vapi-tool-call-${wfId}`)?.checked)
    };
    const primaryEvent = Object.keys(checkedEvts).find(k => checkedEvts[k]) || 'comment.received';
    if (btn) {
@@ -1479,7 +1495,8 @@
      'iapi-new-wf-evt-comment': 'comment.received',
      'iapi-new-wf-evt-contact': 'contact.saved',
      'iapi-new-wf-evt-post': 'post.scheduled',
-     'iapi-new-wf-evt-voice-received': 'voice.received'
+     'iapi-new-wf-evt-voice-received': 'voice.received',
+     'iapi-new-wf-evt-vapi-tool-call': 'vapi.tool_call'
     };
     Object.entries(mapEvt).forEach(([elId, evtKey]) => {
      const el = document.getElementById(elId);

@@ -1,16 +1,20 @@
+import hashlib
+import hmac
+import json
 import os
 import re
 import time
 from datetime import datetime
 from difflib import SequenceMatcher
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from core.config import HTTP_SESSION
+from core.config import HTTP_SESSION, get_dynamic_base_url
 from routers.settings_rbac_routes import _get_authenticated_dashboard_session
 
 router = APIRouter()
@@ -1039,6 +1043,190 @@ class VapiAssistantUpdatePayload(BaseModel):
     first_message: Optional[str] = None
     name: Optional[str] = None
     enable_lead_structured_data: Optional[bool] = None
+    enable_calendar_booking_tools: Optional[bool] = None
+
+
+_VAPI_CALENDAR_TOOL_NAMES = ("check_calendar_availability", "book_calendar_meeting")
+_VAPI_TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
+_VAPI_TOOL_CALL_ID_RE = re.compile(r"^[a-zA-Z0-9_.:-]{1,128}$")
+_MAX_VAPI_WEBHOOK_BYTES = 131072
+
+
+def _get_vapi_tool_webhook_secret(cfg: Optional[Dict[str, str]] = None) -> str:
+    explicit = str(os.getenv("VAPI_TOOL_WEBHOOK_SECRET") or "").strip()
+    if explicit:
+        return explicit
+    conf = cfg if isinstance(cfg, dict) else _get_vapi_env_config()
+    priv = str(conf.get("private_key") or "").strip()
+    if not priv:
+        return ""
+    return hmac.new(
+        priv.encode("utf-8"),
+        b"glennbot:vapi:tool-webhook:v1",
+        hashlib.sha256,
+    ).hexdigest()[:48]
+
+
+def _resolve_vapi_tool_webhook_url(request: Optional[Request] = None) -> str:
+    pub = str(os.getenv("PUBLIC_APP_URL") or "").strip().rstrip("/")
+    if pub.startswith("https://") and not any(h in pub.lower() for h in ("localhost", "127.0.0.1", "testserver")):
+        return f"{pub}/api/webhooks/vapi/tool-calls"
+    base = str(get_dynamic_base_url(request=request, prefer_public=True) or "").strip().rstrip("/")
+    if not base or any(h in base.lower() for h in ("localhost", "127.0.0.1", "testserver")):
+        base = "https://glennbot.2.29.196.54.sslip.io"
+    return f"{base}/api/webhooks/vapi/tool-calls"
+
+
+def _build_vapi_calendar_booking_tools(webhook_url: str, webhook_secret: str = "") -> List[Dict[str, Any]]:
+    server_obj: Dict[str, Any] = {
+        "url": webhook_url,
+        "timeoutSeconds": 25,
+    }
+    if webhook_secret:
+        server_obj["secret"] = webhook_secret
+
+    return [
+        {
+            "type": "function",
+            "async": False,
+            "function": {
+                "name": "check_calendar_availability",
+                "description": (
+                    "Checks GlennBot Calendar & Meetings for available slots on a specific date between "
+                    "the caller's requested 'From' (start_time) and 'To' (end_time). Always confirm both "
+                    "start_time (From) and end_time (To) with the caller before invoking this tool."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "date": {
+                            "type": "string",
+                            "description": "Requested meeting date in YYYY-MM-DD format (e.g. 2026-12-23).",
+                        },
+                        "start_time": {
+                            "type": "string",
+                            "description": "Start time ('From') in 24-hour HH:MM format (e.g. 10:00 or 14:30).",
+                        },
+                        "end_time": {
+                            "type": "string",
+                            "description": "End time ('To') in 24-hour HH:MM format (e.g. 11:00 or 15:30). Must come from the caller (no fixed duration).",
+                        },
+                        "timezone": {
+                            "type": "string",
+                            "description": "IANA timezone name, default Asia/Manila.",
+                        },
+                        "meeting_platform": {
+                            "type": "string",
+                            "enum": ["google_meet", "zoom"],
+                            "description": "Caller's preferred meeting platform: google_meet or zoom (default google_meet).",
+                        },
+                    },
+                    "required": ["date", "start_time", "end_time"],
+                },
+            },
+            "server": dict(server_obj),
+        },
+        {
+            "type": "function",
+            "async": False,
+            "function": {
+                "name": "book_calendar_meeting",
+                "description": (
+                    "Books a verified From-to-To meeting slot in GlennBot Calendar using the connected "
+                    "glennardtasico@gmail.com Google Meet or Zoom account, logs caller Name, Phone Number, "
+                    "Email, and schedule into Appointment.xlsx, and sends the meeting invite. ONLY invoke "
+                    "after checking availability AND confirming Name, Phone Number, and letter-by-letter Email."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "caller_name": {
+                            "type": "string",
+                            "description": "Caller's full name.",
+                        },
+                        "phone": {
+                            "type": "string",
+                            "description": "Caller's verified phone number.",
+                        },
+                        "email": {
+                            "type": "string",
+                            "description": "Caller's verified lowercase email address confirmed letter-by-letter.",
+                        },
+                        "date": {
+                            "type": "string",
+                            "description": "Confirmed meeting date in YYYY-MM-DD format.",
+                        },
+                        "start_time": {
+                            "type": "string",
+                            "description": "Confirmed start time ('From') in 24-hour HH:MM format.",
+                        },
+                        "end_time": {
+                            "type": "string",
+                            "description": "Confirmed end time ('To') in 24-hour HH:MM format.",
+                        },
+                        "meeting_platform": {
+                            "type": "string",
+                            "enum": ["google_meet", "zoom"],
+                            "description": "Preferred platform: google_meet or zoom (default google_meet).",
+                        },
+                        "timezone": {
+                            "type": "string",
+                            "description": "IANA timezone name, default Asia/Manila.",
+                        },
+                        "notes": {
+                            "type": "string",
+                            "description": "Brief meeting topic or caller notes.",
+                        },
+                    },
+                    "required": ["caller_name", "phone", "email", "date", "start_time", "end_time"],
+                },
+            },
+            "server": dict(server_obj),
+        },
+    ]
+
+
+def _assistant_has_calendar_booking_tools(raw_assistant: Dict[str, Any]) -> bool:
+    if not isinstance(raw_assistant, dict):
+        return False
+    model_obj = raw_assistant.get("model") if isinstance(raw_assistant.get("model"), dict) else {}
+    tools = model_obj.get("tools")
+    if not isinstance(tools, list):
+        return False
+    found_names = set()
+    for t in tools:
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function") if isinstance(t.get("function"), dict) else {}
+        nm = str(fn.get("name") or t.get("name") or "").strip()
+        if nm in _VAPI_CALENDAR_TOOL_NAMES:
+            found_names.add(nm)
+    return all(n in found_names for n in _VAPI_CALENDAR_TOOL_NAMES)
+
+
+def _merge_calendar_tools_into_model(
+    model_payload: Dict[str, Any],
+    enable_calendar_tools: bool,
+    webhook_url: str,
+    webhook_secret: str = "",
+) -> Dict[str, Any]:
+    updated = dict(model_payload) if isinstance(model_payload, dict) else {}
+    existing_tools = updated.get("tools") if isinstance(updated.get("tools"), list) else []
+    preserved: List[Dict[str, Any]] = []
+    for t in existing_tools:
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function") if isinstance(t.get("function"), dict) else {}
+        nm = str(fn.get("name") or t.get("name") or "").strip()
+        if nm in _VAPI_CALENDAR_TOOL_NAMES:
+            continue
+        preserved.append(dict(t))
+
+    if enable_calendar_tools:
+        updated["tools"] = preserved + _build_vapi_calendar_booking_tools(webhook_url, webhook_secret)
+    else:
+        updated["tools"] = preserved
+    return updated
 
 
 def _build_lead_structured_data_plan() -> Dict[str, Any]:
@@ -1210,13 +1398,20 @@ def _build_default_voice_script_template(knowledge_block: str) -> str:
         "- Never read raw URLs, markdown symbols, bullet points, or code punctuation aloud.\n"
         "- Stay strictly grounded in the Script.xlsx Knowledge Base below. If a caller asks something not covered below, politely say you will pass their note to Glennard and ask for their name and best contact detail.\n"
         "\n"
+        "Calendar & Meeting Booking Rules (From -> To Window):\n"
+        "- Whenever a caller wants to book a meeting, NEVER assume a fixed duration. Always confirm the exact Date, Start Time ('From'), End Time ('To'), and preferred platform (Google Meet or Zoom — default Google Meet if they have no preference) in Asia/Manila time.\n"
+        "- Call `check_calendar_availability` with `date`, `start_time` (From), and `end_time` (To) to check GlennBot's live Calendar & Meetings.\n"
+        "- If the requested slot is NOT available, politely tell the caller it is already booked and ask for other dates or From-to-To times so you can check again.\n"
+        "- Once a slot IS available, collect and confirm the caller's Full Name, Phone Number, and Email Address (completing the 3-step letter-by-letter verification below), then call `book_calendar_meeting`.\n"
+        "- If `book_calendar_meeting` reports that glennardtasico@gmail.com is currently signed out (Pending), reassure the caller warmly that their details have been saved and Glennard will send the meeting invite later once he is available.\n"
+        "\n"
         "Strict Email & Contact Accuracy Rules (MANDATORY — NEVER SKIP):\n"
         "- Speech-to-text frequently mishears names, emails, and numbers. NEVER trust or accept a spoken email address on the first try — EVEN IF the caller gives their Name, Phone Number, and Email all at once in a single sentence.\n"
         "- You MUST STOP and complete all 3 verification steps BEFORE confirming any booking, quotation, or follow-up:\n"
         "  1. ALWAYS ask the caller to spell their email username letter-by-letter (and digits one-by-one), plus confirm the domain (e.g. 'Para siguradong walang typo sa automation natin, pwede niyo po bang i-spell letter-by-letter yung email address niyo?'). NEVER skip Step 1 even if the transcript already looks like an email.\n"
         "  2. After they spell it, read the FULL email back slowly letter-by-letter (e.g. 'Let me double-check: d-a-r-r-e-n-4-3-2-1 at gmail dot com') and call out double letters or easily confused letters (like B vs V, C vs K, P vs F, M vs N, double N).\n"
         "  3. Ask explicitly 'Tama po ba lahat ng letra?' / 'Is every letter correct?' and WAIT for a clear Yes / Oo / Tama before moving on, triggering any tool, or saying goodbye.\n"
-        "- Phone & Name Verification: Always read back the caller's phone number digit-by-digit in short groups (e.g. '0-9-1-7, 5-5-5, 0-1-9-9') and double-check the spelling of their full name and preferred date/time before ending the call."
+        "- Phone & Name Verification: Always read back the caller's phone number digit-by-digit in short groups (e.g. '0-9-1-7, 5-5-5, 0-1-9-9') and double-check the spelling of their full name and preferred date/From-to-To time before ending the call."
     )
     return f"{persona}\n\n{knowledge_block}".strip()
 
@@ -1335,7 +1530,9 @@ async def api_get_vapi_assistant_prompt(request: Request):
             "voice_provider": str(voice_obj.get("provider") or "").strip(),
             "voice_id": str(voice_obj.get("voiceId") or "").strip(),
             "lead_structured_data_enabled": has_structured_plan,
+            "calendar_booking_tools_enabled": _assistant_has_calendar_booking_tools(raw),
         },
+        "tool_webhook_url": _resolve_vapi_tool_webhook_url(request),
         "script_rows_count": len(script_rows),
         "marker_start": _SCRIPT_BLOCK_START,
         "marker_end": _SCRIPT_BLOCK_END,
@@ -1365,10 +1562,11 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
         and payload.first_message is None
         and payload.name is None
         and payload.enable_lead_structured_data is None
+        and payload.enable_calendar_booking_tools is None
     ):
         return JSONResponse(
             status_code=400,
-            content={"status": "error", "message": "Provide system_prompt, first_message, name, or enable_lead_structured_data to update."},
+            content={"status": "error", "message": "Provide system_prompt, first_message, name, enable_lead_structured_data, or enable_calendar_booking_tools to update."},
         )
 
     if payload.system_prompt is not None and len(payload.system_prompt) > _MAX_SYSTEM_PROMPT_CHARS:
@@ -1395,7 +1593,11 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
         patch_body["name"] = payload.name.strip()[:120]
 
     # Fetch existing assistant before PATCHing model or analysisPlan so unrelated fields stay strictly preserved
-    if payload.system_prompt is not None or payload.enable_lead_structured_data is not None:
+    if (
+        payload.system_prompt is not None
+        or payload.enable_lead_structured_data is not None
+        or payload.enable_calendar_booking_tools is not None
+    ):
         try:
             cur_resp = HTTP_SESSION.get(
                 f"{cfg['base_url']}/assistant/{cfg['assistant_id']}",
@@ -1417,9 +1619,21 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
         except Exception:
             cur_raw = {}
 
-        if payload.system_prompt is not None:
+        if payload.system_prompt is not None or payload.enable_calendar_booking_tools is not None:
             existing_model = cur_raw.get("model") if isinstance(cur_raw, dict) and isinstance(cur_raw.get("model"), dict) else {}
-            patch_body["model"] = _build_updated_model_payload(existing_model, payload.system_prompt.strip())
+            model_out = (
+                _build_updated_model_payload(existing_model, payload.system_prompt.strip())
+                if payload.system_prompt is not None
+                else dict(existing_model)
+            )
+            if payload.enable_calendar_booking_tools is not None:
+                model_out = _merge_calendar_tools_into_model(
+                    model_out,
+                    enable_calendar_tools=bool(payload.enable_calendar_booking_tools),
+                    webhook_url=_resolve_vapi_tool_webhook_url(request),
+                    webhook_secret=_get_vapi_tool_webhook_secret(cfg),
+                )
+            patch_body["model"] = model_out
 
         if payload.enable_lead_structured_data is not None:
             existing_analysis = dict(cur_raw.get("analysisPlan")) if isinstance(cur_raw, dict) and isinstance(cur_raw.get("analysisPlan"), dict) else {}
@@ -1475,6 +1689,7 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
     return {
         "status": "success",
         "message": "VAPI Assistant prompt saved live.",
+        "tool_webhook_url": _resolve_vapi_tool_webhook_url(request),
         "assistant": {
             "id": str((updated_raw or {}).get("id") or cfg["assistant_id"]).strip(),
             "name": str((updated_raw or {}).get("name") or "VAPI Voice Assistant").strip(),
@@ -1485,6 +1700,219 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
             "voice_provider": str(voice_obj.get("provider") or "").strip(),
             "voice_id": str(voice_obj.get("voiceId") or "").strip(),
             "lead_structured_data_enabled": has_structured_plan,
+            "calendar_booking_tools_enabled": _assistant_has_calendar_booking_tools(updated_raw),
         },
     }
+
+
+# ============================================================================
+# GENERIC VAPI SERVER TOOL WEBHOOK BRIDGE (PURE JSON-DRIVEN AUTOMATIONS)
+# ============================================================================
+
+def _extract_vapi_tool_calls_from_payload(raw_body: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Normalizes VAPI server tool-call payloads across VAPI schema versions
+    (`message.toolCallList`, `message.toolCalls`, `message.toolWithToolCallList`)
+    into a clean list of `{id, name, arguments}` items plus call metadata.
+    """
+    msg = raw_body.get("message") if isinstance(raw_body.get("message"), dict) else raw_body
+    call_meta = msg.get("call") if isinstance(msg.get("call"), dict) else {}
+    raw_items: List[Dict[str, Any]] = []
+
+    if isinstance(msg.get("toolCallList"), list) and msg.get("toolCallList"):
+        raw_items = [x for x in msg["toolCallList"] if isinstance(x, dict)]
+    elif isinstance(msg.get("toolCalls"), list) and msg.get("toolCalls"):
+        raw_items = [x for x in msg["toolCalls"] if isinstance(x, dict)]
+    elif isinstance(msg.get("toolWithToolCallList"), list) and msg.get("toolWithToolCallList"):
+        for wrap in msg["toolWithToolCallList"]:
+            if not isinstance(wrap, dict):
+                continue
+            tc = wrap.get("toolCall") if isinstance(wrap.get("toolCall"), dict) else {}
+            if tc:
+                raw_items.append({
+                    "id": tc.get("id") or wrap.get("id"),
+                    "name": wrap.get("name") or (tc.get("function") or {}).get("name") or tc.get("name"),
+                    "arguments": (tc.get("function") or {}).get("arguments") or tc.get("parameters") or tc.get("arguments") or {},
+                })
+    elif msg.get("tool_name") or msg.get("name"):
+        raw_items = [msg]
+
+    normalized: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_items[:5]):
+        fn_obj = item.get("function") if isinstance(item.get("function"), dict) else {}
+        tc_id = str(item.get("id") or item.get("toolCallId") or item.get("tool_call_id") or f"tc_{idx + 1}").strip()
+        if not _VAPI_TOOL_CALL_ID_RE.match(tc_id):
+            tc_id = f"tc_{idx + 1}"
+        tc_name = str(fn_obj.get("name") or item.get("name") or item.get("tool_name") or "").strip()
+        if not tc_name or not _VAPI_TOOL_NAME_RE.match(tc_name):
+            continue
+        raw_args = fn_obj.get("arguments")
+        if raw_args is None:
+            raw_args = item.get("arguments")
+        if raw_args is None:
+            raw_args = item.get("parameters")
+        if isinstance(raw_args, str):
+            try:
+                parsed_args = json.loads(raw_args)
+                args_dict = parsed_args if isinstance(parsed_args, dict) else {}
+            except Exception:
+                args_dict = {}
+        elif isinstance(raw_args, dict):
+            args_dict = dict(raw_args)
+        else:
+            args_dict = {}
+        normalized.append({
+            "id": tc_id,
+            "name": tc_name,
+            "arguments": args_dict,
+        })
+    return normalized, call_meta
+
+
+def _format_vapi_tool_result_string(raw_resp: Any) -> str:
+    """VAPI expects a single-line string `result` per toolCallId."""
+    if isinstance(raw_resp, dict):
+        primary = raw_resp.get("result") or raw_resp.get("spoken_response") or raw_resp.get("message")
+        if isinstance(primary, str) and primary.strip():
+            return re.sub(r"\s+", " ", primary).strip()[:2400]
+        return json.dumps(raw_resp, ensure_ascii=False)[:2400]
+    if isinstance(raw_resp, str):
+        return re.sub(r"\s+", " ", raw_resp).strip()[:2400]
+    return str(raw_resp or "")[:2400]
+
+
+def dispatch_vapi_tool_call_via_workflow(
+    tool_call: Dict[str, Any],
+    call_meta: Optional[Dict[str, Any]] = None,
+    automations_exec_fn: Optional[Callable[..., List[Dict[str, Any]]]] = None,
+    n8n_dispatch_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Pure JSON-Driven VAPI Tool Bridge (ZERO booking/business logic in Python):
+    1) Executes Active `vapi.tool_call` workflow in Automations Modal (wait_for_completion=True).
+    2) Otherwise dispatches `vapi.tool_call` to Enabled external n8n workflow (`Respond to Webhook`).
+    3) If paused/uninstalled in BOTH, executes NOTHING and returns a clean inactive tool result.
+    """
+    tc_id = str(tool_call.get("id") or "tc_1").strip()
+    tc_name = str(tool_call.get("name") or "").strip()
+    args_dict = tool_call.get("arguments") if isinstance(tool_call.get("arguments"), dict) else {}
+    call_obj = call_meta if isinstance(call_meta, dict) else {}
+    customer_obj = call_obj.get("customer") if isinstance(call_obj.get("customer"), dict) else {}
+
+    event_payload: Dict[str, Any] = {
+        **args_dict,
+        "event": "vapi.tool_call",
+        "tool_call_id": tc_id,
+        "tool_name": tc_name,
+        "arguments": dict(args_dict),
+        "call_id": str(call_obj.get("id") or "").strip(),
+        "assistant_id": str(call_obj.get("assistantId") or "").strip(),
+        "customer_number": str(customer_obj.get("number") or "").strip(),
+        "customer_name": str(customer_obj.get("name") or "").strip(),
+    }
+
+    if automations_exec_fn is None:
+        from routers.automations_routes import _execute_active_dashboard_automations_for_event
+        automations_exec_fn = _execute_active_dashboard_automations_for_event
+
+    auto_results = automations_exec_fn("vapi.tool_call", event_payload, wait_for_completion=True) or []
+    if auto_results:
+        first_auto = auto_results[0] if isinstance(auto_results[0], dict) else {}
+        wh_resp = first_auto.get("webhook_response")
+        if wh_resp is not None:
+            return {
+                "toolCallId": tc_id,
+                "result": _format_vapi_tool_result_string(wh_resp),
+            }
+        return {
+            "toolCallId": tc_id,
+            "result": _format_vapi_tool_result_string(
+                first_auto.get("error") or "The active calendar automation workflow completed without returning a tool response."
+            ),
+        }
+
+    if n8n_dispatch_fn is None:
+        from routers.internal_api_routes import _dispatch_outbound_n8n_webhook_sync
+        n8n_dispatch_fn = _dispatch_outbound_n8n_webhook_sync
+
+    n8n_res = n8n_dispatch_fn("vapi.tool_call", event_payload) or {}
+    if n8n_res.get("dispatched"):
+        resp_json = n8n_res.get("response_json")
+        if not isinstance(resp_json, dict):
+            for r_item in (n8n_res.get("results") or []):
+                if isinstance(r_item, dict) and isinstance(r_item.get("response_json"), dict):
+                    resp_json = r_item["response_json"]
+                    break
+        if resp_json is not None:
+            return {
+                "toolCallId": tc_id,
+                "result": _format_vapi_tool_result_string(resp_json),
+            }
+        return {
+            "toolCallId": tc_id,
+            "result": "The n8n workflow ran but did not return a JSON body via Respond to Webhook.",
+        }
+
+    return {
+        "toolCallId": tc_id,
+        "result": (
+            "The booking automation workflow is currently paused or not uploaded in GlennBot Automations or n8n. "
+            "Politely tell the caller that live scheduling is temporarily paused and Glennard will follow up later."
+        ),
+    }
+
+
+@router.post("/api/webhooks/vapi/tool-calls")
+async def api_vapi_tool_calls_webhook(request: Request):
+    """
+    Generic VAPI Server Tool webhook receiver.
+    Validates shared secret header, emits `vapi.tool_call` to Active Automations Modal
+    or Enabled n8n JSON workflow, and returns VAPI's `{results: [{toolCallId, result}]}` contract.
+    """
+    cfg = _get_vapi_env_config()
+    expected_secret = _get_vapi_tool_webhook_secret(cfg)
+    if expected_secret:
+        auth_hdr = str(request.headers.get("authorization") or "").strip()
+        bearer_val = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+        provided_secret = (
+            str(request.headers.get("x-vapi-secret") or "").strip()
+            or str(request.headers.get("x-glennbot-vapi-secret") or "").strip()
+            or bearer_val
+        )
+        if not provided_secret or not hmac.compare_digest(provided_secret, expected_secret):
+            return JSONResponse(
+                status_code=401,
+                content={"status": "error", "message": "Unauthorized VAPI tool webhook request."},
+            )
+
+    raw_bytes = await request.body()
+    if len(raw_bytes) > _MAX_VAPI_WEBHOOK_BYTES:
+        return JSONResponse(
+            status_code=413,
+            content={"status": "error", "message": "VAPI webhook payload too large."},
+        )
+
+    try:
+        raw_body = json.loads(raw_bytes.decode("utf-8")) if raw_bytes else {}
+    except Exception:
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": "Invalid JSON payload."},
+        )
+    if not isinstance(raw_body, dict):
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": "Expected JSON object payload."},
+        )
+
+    tool_calls, call_meta = _extract_vapi_tool_calls_from_payload(raw_body)
+    if not tool_calls:
+        return {"status": "ignored", "results": []}
+
+    results: List[Dict[str, Any]] = []
+    for tc in tool_calls:
+        res_item = await run_in_threadpool(lambda _tc=tc: dispatch_vapi_tool_call_via_workflow(_tc, call_meta))
+        results.append(res_item)
+
+    return {"results": results}
 

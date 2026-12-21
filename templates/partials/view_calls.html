@@ -328,10 +328,14 @@
          </button>
         </div>
        </div>
-       <div class="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+       <div class="pt-2 border-t border-slate-800/80 flex flex-col gap-1.5">
         <label class="inline-flex items-center gap-2 text-[11px] text-slate-200 font-medium cursor-pointer select-none" title="Configures VAPI analysisPlan.structuredDataPlan to auto-extract clean lowercase email, phone, and caller name JSON after every call for n8n / Automations">
          <input id="vapi-prompt-lead-json-toggle" type="checkbox" onchange="onVapiPromptEditorInput()" class="w-3.5 h-3.5 rounded border-slate-600 bg-slate-950 text-emerald-500 focus:ring-emerald-400 cursor-pointer">
          <span>Auto-extract verified Email &amp; Lead JSON via VAPI Analysis <span class="text-emerald-300 font-semibold">(for n8n / Automations)</span></span>
+        </label>
+        <label class="inline-flex items-center gap-2 text-[11px] text-slate-200 font-medium cursor-pointer select-none" title="Syncs check_calendar_availability and book_calendar_meeting VAPI Server Tools pointing to GlennBot's /api/webhooks/vapi/tool-calls bridge (executed purely by your active JSON workflow)">
+         <input id="vapi-prompt-calendar-tools-toggle" type="checkbox" onchange="onVapiPromptEditorInput()" class="w-3.5 h-3.5 rounded border-slate-600 bg-slate-950 text-emerald-500 focus:ring-emerald-400 cursor-pointer">
+         <span>Sync Live Calendar Booking Tools to VAPI <span class="text-gb-cyan font-semibold">(check_calendar_availability + book_calendar_meeting &rarr; Appointment.xlsx)</span></span>
         </label>
        </div>
       </div>

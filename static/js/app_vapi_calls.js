@@ -18,7 +18,7 @@ const vapiCallsState = {
  promptLoaded: false,
  promptLoading: false,
  promptSaving: false,
- promptOriginal: { first_message: '', system_prompt: '', name: '', lead_structured_data_enabled: false },
+ promptOriginal: { first_message: '', system_prompt: '', name: '', lead_structured_data_enabled: false, calendar_booking_tools_enabled: false },
  scriptRowsCount: 0,
  markerStart: '--- SCRIPT.XLSX KNOWLEDGE BASE START ---',
  markerEnd: '--- SCRIPT.XLSX KNOWLEDGE BASE END ---',
@@ -1073,14 +1073,19 @@ function _isVapiPromptDirty() {
  const fmEl = document.getElementById('vapi-prompt-first-message');
  const spEl = document.getElementById('vapi-prompt-system');
  const leadToggle = document.getElementById('vapi-prompt-lead-json-toggle');
+ const calToolsToggle = document.getElementById('vapi-prompt-calendar-tools-toggle');
  if (!fmEl || !spEl) return false;
  const leadDirty = leadToggle
   ? Boolean(leadToggle.checked) !== Boolean(vapiCallsState.promptOriginal.lead_structured_data_enabled)
   : false;
+ const calToolsDirty = calToolsToggle
+  ? Boolean(calToolsToggle.checked) !== Boolean(vapiCallsState.promptOriginal.calendar_booking_tools_enabled)
+  : false;
  return (
   fmEl.value !== (vapiCallsState.promptOriginal.first_message || '') ||
   spEl.value !== (vapiCallsState.promptOriginal.system_prompt || '') ||
-  leadDirty
+  leadDirty ||
+  calToolsDirty
  );
 }
 
@@ -1123,9 +1128,11 @@ function revertVapiPromptChanges() {
  const fmEl = document.getElementById('vapi-prompt-first-message');
  const spEl = document.getElementById('vapi-prompt-system');
  const leadToggle = document.getElementById('vapi-prompt-lead-json-toggle');
+ const calToolsToggle = document.getElementById('vapi-prompt-calendar-tools-toggle');
  if (fmEl) fmEl.value = vapiCallsState.promptOriginal.first_message || '';
  if (spEl) spEl.value = vapiCallsState.promptOriginal.system_prompt || '';
  if (leadToggle) leadToggle.checked = Boolean(vapiCallsState.promptOriginal.lead_structured_data_enabled);
+ if (calToolsToggle) calToolsToggle.checked = Boolean(vapiCallsState.promptOriginal.calendar_booking_tools_enabled);
  onVapiPromptEditorInput();
  _setVapiPromptStatusMessage('Reverted unsaved changes.', 'slate');
 }
@@ -1191,6 +1198,7 @@ async function loadVapiAssistantPrompt(forceReload = false) {
    system_prompt: String(asst.system_prompt || ''),
    name: String(asst.name || ''),
    lead_structured_data_enabled: Boolean(asst.lead_structured_data_enabled),
+   calendar_booking_tools_enabled: Boolean(asst.calendar_booking_tools_enabled),
   };
   vapiCallsState.promptLoaded = true;
 
@@ -1198,6 +1206,8 @@ async function loadVapiAssistantPrompt(forceReload = false) {
   if (spEl) spEl.value = vapiCallsState.promptOriginal.system_prompt;
   const leadToggle = document.getElementById('vapi-prompt-lead-json-toggle');
   if (leadToggle) leadToggle.checked = Boolean(vapiCallsState.promptOriginal.lead_structured_data_enabled);
+  const calToolsToggle = document.getElementById('vapi-prompt-calendar-tools-toggle');
+  if (calToolsToggle) calToolsToggle.checked = Boolean(vapiCallsState.promptOriginal.calendar_booking_tools_enabled);
 
   if (modelChip) {
    const label = [asst.model_provider, asst.model_name].filter(Boolean).join(' / ');
@@ -1307,12 +1317,16 @@ async function saveVapiAssistantPrompt() {
 
  try {
   const leadToggle = document.getElementById('vapi-prompt-lead-json-toggle');
+  const calToolsToggle = document.getElementById('vapi-prompt-calendar-tools-toggle');
   const patchPayload = {
    first_message: firstMessage,
    system_prompt: systemPrompt,
   };
   if (leadToggle) {
    patchPayload.enable_lead_structured_data = Boolean(leadToggle.checked);
+  }
+  if (calToolsToggle) {
+   patchPayload.enable_calendar_booking_tools = Boolean(calToolsToggle.checked);
   }
   const resp = await fetch('/api/vapi/assistant', {
    method: 'PATCH',
@@ -1330,10 +1344,12 @@ async function saveVapiAssistantPrompt() {
    system_prompt: String(savedAsst.system_prompt || systemPrompt),
    name: String(savedAsst.name || vapiCallsState.promptOriginal.name || ''),
    lead_structured_data_enabled: Boolean(savedAsst.lead_structured_data_enabled),
+   calendar_booking_tools_enabled: Boolean(savedAsst.calendar_booking_tools_enabled),
   };
   fmEl.value = vapiCallsState.promptOriginal.first_message;
   spEl.value = vapiCallsState.promptOriginal.system_prompt;
   if (leadToggle) leadToggle.checked = Boolean(vapiCallsState.promptOriginal.lead_structured_data_enabled);
+  if (calToolsToggle) calToolsToggle.checked = Boolean(vapiCallsState.promptOriginal.calendar_booking_tools_enabled);
 
   if (vapiCallsState.config) {
    vapiCallsState.config.assistant = Object.assign({}, vapiCallsState.config.assistant || {}, {
