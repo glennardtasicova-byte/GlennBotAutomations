@@ -1919,3 +1919,110 @@ async def api_vapi_tool_calls_webhook(request: Request):
 
     return {"results": results}
 
+
+def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
+    """
+    Computes strictly browser-safe public status for Portfolio SYS-05 (VAPI Live Appointment Booking).
+    NEVER exposes VAPI_PRIVATE_KEY, VAPI_TOOL_WEBHOOK_SECRET, internal API keys, call logs, or PII.
+    """
+    cfg = _get_vapi_env_config()
+    public_key = str(cfg.get("public_key") or "").strip()
+    assistant_id = str(cfg.get("assistant_id") or "").strip()
+    can_start_web_call = bool(public_key and assistant_id)
+
+    assistant_name = "Riley"
+    cached_data = _VAPI_ASSISTANT_CACHE.get("data")
+    if isinstance(cached_data, dict) and str(cached_data.get("name") or "").strip():
+        assistant_name = str(cached_data.get("name") or "").strip()
+
+    has_active_automations_modal = False
+    try:
+        from routers.automations_routes import (
+            _canonical_automation_slot,
+            _load_automations_canvas_state,
+        )
+        canvas_state = _load_automations_canvas_state(force_cloud=False) or {}
+        for wf in (canvas_state.get("workflows") or []):
+            if not isinstance(wf, dict) or not bool(wf.get("active", True)):
+                continue
+            ev_map = wf.get("events") if isinstance(wf.get("events"), dict) else {}
+            wf_json = wf.get("workflow_json") if isinstance(wf.get("workflow_json"), dict) else {}
+            wf_ev_map = wf_json.get("events") if isinstance(wf_json.get("events"), dict) else {}
+            if (
+                bool(ev_map.get("vapi.tool_call"))
+                or bool(wf_ev_map.get("vapi.tool_call"))
+                or _canonical_automation_slot(wf) == "glennbot_vapi_calendar_booking"
+            ):
+                has_active_automations_modal = True
+                break
+    except Exception:
+        has_active_automations_modal = False
+
+    has_active_n8n = False
+    try:
+        from routers.internal_api_routes import _load_internal_api_state
+        api_state = _load_internal_api_state(force_cloud=False) or {}
+        for n8n_w in (api_state.get("n8n_workflows") or []):
+            if not isinstance(n8n_w, dict) or not bool(n8n_w.get("enabled", True)):
+                continue
+            ev_map = n8n_w.get("events") if isinstance(n8n_w.get("events"), dict) else {}
+            wf_str = json.dumps(n8n_w.get("workflow_json") or {}, ensure_ascii=False).lower()
+            if (
+                bool(ev_map.get("vapi.tool_call"))
+                or "vapi-calendar-appointment-booking" in wf_str
+                or "book_calendar_meeting" in wf_str
+            ):
+                has_active_n8n = True
+                break
+    except Exception:
+        has_active_n8n = False
+
+    calendar_connected = False
+    try:
+        from routers.calendar_sync_routes import CALENDAR_HUB_STATE, _load_calendar_hub_state
+        _load_calendar_hub_state()
+        for acc in (CALENDAR_HUB_STATE.get("accounts") or []):
+            if not isinstance(acc, dict):
+                continue
+            em = str(acc.get("email_address") or "").strip().lower()
+            cid = str(acc.get("composio_connection_id") or "").strip()
+            prov = str(acc.get("provider") or "").strip().lower()
+            if em == "glennardtasico@gmail.com" and cid and prov in ("google_calendar", "zoom"):
+                calendar_connected = True
+                break
+    except Exception:
+        calendar_connected = False
+
+    return {
+        "status": "success",
+        "system_code": "SYS-05",
+        "configured": can_start_web_call,
+        "public_key": public_key,
+        "assistant_id": assistant_id,
+        "assistant_name": assistant_name,
+        "booking_automation_active": bool(has_active_automations_modal or has_active_n8n),
+        "has_active_automations_modal": has_active_automations_modal,
+        "has_active_n8n": has_active_n8n,
+        "calendar_connected": calendar_connected,
+        "supported_platforms": ["google_meet", "zoom"],
+        "timezone_mode": "global_multi_timezone",
+        "bubble_menu_urls": {
+            "workflow_viewer": "/api/v1/automations/workflow-viewer?slot=sys05",
+            "workflow_json": "/api/v1/automations/public-workflow?slot=sys05&raw=1",
+            "spreadsheet_viewer": "/api/v1/automations/spreadsheet-viewer?slot=sys05",
+            "spreadsheet_json": "/api/v1/automations/public-spreadsheet?slot=sys05",
+        },
+    }
+
+
+@router.get("/api/portfolio/vapi/config")
+@router.get("/api/v1/portfolio/vapi/config")
+async def api_portfolio_vapi_public_config():
+    """
+    Public Read-Only showcase config for Portfolio SYS-05 (VAPI Live Appointment Booking).
+    Exposes strictly browser-safe VAPI WebRTC public_key, assistant_id, live workflow status,
+    and SYS-05 bubble-menu viewer URLs. Never exposes VAPI_PRIVATE_KEY or private call data.
+    """
+    return await run_in_threadpool(_build_portfolio_vapi_showcase_status)
+
+

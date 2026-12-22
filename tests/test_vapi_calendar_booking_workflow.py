@@ -660,7 +660,128 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         self.assertIn("2:00 PM - 3:00 PM (America/New_York)", row_i["F"])
         self.assertIn("Host: 2026-12-25 3:00 AM - 4:00 AM (Asia/Manila)", row_i["F"])
 
+    def test_10_portfolio_sys05_vapi_config_workflow_and_appointment_xlsx_viewers(self):
+        import routers.spreadsheet_routes as sheet_routes
+
+        fake_env = {
+            "VAPI_PRIVATE_KEY": "priv_super_secret_must_never_leak",
+            "VAPI_PUBLIC_KEY": "pub_safe_browser_key_123",
+            "VAPI_ASSISTANT_ID": "asst_sys05_test_999",
+            "VAPI_TOOL_WEBHOOK_SECRET": "whsec_must_never_leak_999",
+        }
+        active_auto_wf = {
+            "id": "auto_wf_sys05_live",
+            "name": "VAPI Live Calendar Booking & Appointment.xlsx (GlennBot Automations)",
+            "active": True,
+            "workflow_json": self.workflow_json,
+        }
+        fake_appointment_wb = {
+            "id": "wb_appt_01",
+            "title": "Appointment.xlsx",
+            "name": "Appointment.xlsx",
+            "updated_at": "2026-12-22 10:00 AM",
+            "sheets": [
+                {
+                    "name": "Sheet1",
+                    "cells": {
+                        "A1": "Timestamp",
+                        "B1": "Full Name",
+                        "C1": "Phone Number",
+                        "D1": "Email Address",
+                        "E1": "Meeting Date",
+                        "F1": "Meeting Time",
+                        "G1": "Platform",
+                        "H1": "Meeting Link",
+                        "I1": "Status",
+                        "J1": "Notes / Purpose",
+                        "A2": "2026-12-22 10:00 AM",
+                        "B2": "Geo Ong",
+                        "C2": "09175497760",
+                        "D2": "geo@example.com",
+                        "E2": "2026-12-24",
+                        "F2": "10:00 AM - 11:00 AM (Asia/Manila)",
+                        "G2": "Google Meet",
+                        "H2": "https://meet.google.com/abc-defg-hij",
+                        "I2": "Booked & Invite Sent",
+                        "J2": "Booked live via VAPI voice call",
+                    },
+                }
+            ],
+        }
+
+        with (
+            patch.dict(os.environ, fake_env, clear=False),
+            patch.dict(auto_routes.AUTOMATIONS_CANVAS_STATE, {"workflows": [active_auto_wf]}, clear=False),
+            patch.object(auto_routes, "_load_automations_canvas_state", return_value=auto_routes.AUTOMATIONS_CANVAS_STATE),
+            patch.dict(internal_routes.INTERNAL_API_STATE, {"n8n_workflows": []}, clear=False),
+            patch.object(internal_routes, "_load_internal_api_state", return_value=internal_routes.INTERNAL_API_STATE),
+            patch.object(cal_sync_routes, "_load_calendar_hub_state", return_value=None),
+            patch.dict(
+                cal_sync_routes.CALENDAR_HUB_STATE,
+                {
+                    "accounts": [
+                        {
+                            "id": "cal_gcal_glennard",
+                            "provider": "google_calendar",
+                            "email_address": "glennardtasico@gmail.com",
+                            "composio_connection_id": "ca_live_gcal_01",
+                        }
+                    ]
+                },
+                clear=False,
+            ),
+            patch.object(sheet_routes, "_load_spreadsheets_store", return_value={"workbooks": [fake_appointment_wb]}),
+        ):
+            # 1. Public Portfolio VAPI Config (no Admin cookie required, NEVER leaks private keys!)
+            r_cfg = self.client.get("/api/portfolio/vapi/config")
+            self.assertEqual(r_cfg.status_code, 200)
+            cfg_body = r_cfg.json()
+            raw_cfg = json.dumps(cfg_body)
+            self.assertEqual(cfg_body["system_code"], "SYS-05")
+            self.assertTrue(cfg_body["configured"])
+            self.assertEqual(cfg_body["public_key"], "pub_safe_browser_key_123")
+            self.assertEqual(cfg_body["assistant_id"], "asst_sys05_test_999")
+            self.assertTrue(cfg_body["booking_automation_active"])
+            self.assertTrue(cfg_body["calendar_connected"])
+            self.assertNotIn("priv_super_secret_must_never_leak", raw_cfg)
+            self.assertNotIn("whsec_must_never_leak_999", raw_cfg)
+            self.assertNotIn("private_key", raw_cfg.lower())
+
+            # 2. Public SYS-05 Workflow JSON + Read-Only Canvas Viewer (Dark & Light auto-adaptation)
+            r_wf = self.client.get("/api/v1/automations/public-workflow?slot=sys05")
+            self.assertEqual(r_wf.status_code, 200)
+            wf_data = r_wf.json()
+            self.assertEqual(wf_data["slot"], "sys05")
+            self.assertEqual(wf_data["canonical_slot"], "glennbot_vapi_calendar_booking")
+            self.assertTrue(wf_data["read_only"])
+            self.assertIn("gb_live_YOUR_GLENNBOT_API_KEY", json.dumps(wf_data["workflow_json"]))
+
+            r_wf_html = self.client.get("/api/v1/automations/workflow-viewer?slot=sys05&theme=light")
+            self.assertEqual(r_wf_html.status_code, 200)
+            self.assertIn("SYS-05 • VAPI VOICE CALLS &amp; LIVE APPOINTMENT BOOKING", r_wf_html.text)
+            self.assertIn('data-theme="light"', r_wf_html.text)
+            self.assertIn("GLENNBOT_THEME_CHANGE", r_wf_html.text)
+
+            # 3. Public SYS-05 Appointment.xlsx Read-Only Spreadsheet + Viewer (Dark & Light auto-adaptation)
+            r_sh = self.client.get("/api/v1/automations/public-spreadsheet?slot=sys05")
+            self.assertEqual(r_sh.status_code, 200)
+            sh_data = r_sh.json()
+            self.assertEqual(sh_data["slot"], "sys05")
+            self.assertEqual(sh_data["title"], "Appointment.xlsx")
+            self.assertTrue(sh_data["read_only"])
+            self.assertEqual(sh_data["sheets"][0]["rows"][1]["cells"][1], "Geo Ong")
+
+            r_sh_html = self.client.get("/api/v1/automations/spreadsheet-viewer?slot=sys05&theme=light")
+            self.assertEqual(r_sh_html.status_code, 200)
+            self.assertIn("Appointment.xlsx", r_sh_html.text)
+            self.assertIn("SYS-05 · Appointment", r_sh_html.text)
+            self.assertIn("GLENNBOT_THEME_CHANGE", r_sh_html.text)
+
+            # 4. Whitelist check: non-whitelisted workbook slot never loads Accounts.xlsx
+            self.assertEqual(auto_routes._normalize_public_spreadsheet_slot("Accounts.xlsx"), "sys02")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 

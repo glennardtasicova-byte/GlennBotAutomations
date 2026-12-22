@@ -190,6 +190,18 @@ def _canonical_automation_slot(wf_obj_or_name: Any) -> str:
  ):
   return "glennbot_portfolio_paid_customer"
  if (
+ raw_id == "auto_wf_glennbot_portfolio_sys05_vapi_booking"
+ or "vapi-calendar-appointment-booking" in wf_json_str
+ or "vapi_calendar_appointment_booking" in wf_json_str
+ or "appointment.xlsx" in wf_json_str
+ or "book_calendar_meeting" in wf_json_str
+ or "check_calendar_availability" in wf_json_str
+ or ("vapi" in norm and ("calendar" in norm or "appointment" in norm or "booking" in norm))
+ or "sys 05" in norm
+ or "sys05" in norm
+ ):
+  return "glennbot_vapi_calendar_booking"
+ if (
  raw_id == "auto_wf_glennbot_voice_default"
  or "auto reply to voice" in norm
  or "voice call" in norm
@@ -5805,6 +5817,8 @@ _PUBLIC_WORKFLOW_REMOTE_CACHE: Dict[str, Any] = {"fetched_at": 0.0, "workflows":
 
 def _normalize_public_workflow_slot_query(slot_or_name: str) -> str:
  q = re.sub(r"[^a-z0-9]+", " ", str(slot_or_name or "").strip().lower()).strip()
+ if q in ("sys05", "sys 05", "vapi", "vapi booking", "vapi calendar", "appointment", "appointment xlsx", "glennbot vapi calendar booking") or "sys 05" in q or "sys05" in q or "vapi" in q or "appointment" in q:
+  return "glennbot_vapi_calendar_booking"
  if q in ("sys04", "sys 04", "paypal", "paid", "paid customer", "paid customer xlsx", "glennbot portfolio paid customer") or "sys 04" in q or "sys04" in q or "paypal" in q or "paid customer" in q:
   return "glennbot_portfolio_paid_customer"
  if q in ("post", "comment", "comments", "auto reply to post", "glennbot post auto reply", "sys02 post", "sys02 comment") or "post" in q or "comment" in q:
@@ -5874,7 +5888,8 @@ request: Optional[Request] = None
  "glennbot_email_auto_reply": "email",
  "glennbot_voice_auto_reply": "voice",
  "glennbot_portfolio_batch_email": "sys03",
- "glennbot_portfolio_paid_customer": "sys04"
+ "glennbot_portfolio_paid_customer": "sys04",
+ "glennbot_vapi_calendar_booking": "sys05"
  }
  short_slot = short_slot_map.get(target_canonical, "dm")
  live_base_url = get_dynamic_base_url(request=request, prefer_public=True).rstrip("/")
@@ -5906,6 +5921,7 @@ request: Optional[Request] = None
    "glennbot_voice_auto_reply": "Portfolio_SYS02_Auto_Reply_Voice_Call_Workflow.json",
    "glennbot_portfolio_batch_email": "Portfolio_SYS03_Compose_Batch_Email_Workflow.json",
    "glennbot_portfolio_paid_customer": "Portfolio_SYS04_PayPal_Paid_Customer_Workflow.json",
+   "glennbot_vapi_calendar_booking": "VAPI_Calendar_Appointment_Booking_Workflow.json",
   }
   bundled_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), bundled_files.get(target_canonical, ""))
   if bundled_files.get(target_canonical) and os.path.isfile(bundled_path):
@@ -5991,24 +6007,33 @@ raw: int = 0
 async def api_portfolio_readonly_workflow_viewer(
 request: Request,
 slot: str = "dm",
-name: str = ""
+name: str = "",
+theme: str = "dark"
 ):
  """
-    Standalone Read-Only Interactive Visual Workflow Canvas Popup Window for Portfolio SYS-02 & SYS-03.
+    Standalone Read-Only Interactive Visual Workflow Canvas Popup Window for Portfolio SYS-02 ~ SYS-05.
     Loads the live uploaded workflow JSON from the Automations Modal in strictly Read-Only Mode
-    (visitors can pan, zoom, inspect any node's parameters/code/webhook path, and click
-    'Copy JSON (Paste to n8n Canvas)', but cannot edit, delete, or save).
+    (visitors can pan, zoom, inspect any node's parameters/code/webhook path, toggle Dark/Light theme,
+    and click 'Copy JSON (Paste to n8n Canvas)', but cannot edit, delete, or save).
     """
  query_val = (name or slot or "dm").strip()
  resolved = await run_in_threadpool(lambda: _resolve_public_portfolio_workflow_sync(query_val, request=request))
  wf_json = resolved.get("workflow_json") or {"name": "Workflow Preview", "nodes": [], "connections": {}}
  wf_name = str(resolved.get("name") or wf_json.get("name") or "GlennBot Automation Workflow")
  current_slot = str(resolved.get("slot") or "dm")
- sys_badge = "SYS-03 • CRM & BATCH EMAIL AUTOMATION" if current_slot == "sys03" else "SYS-02 • OMNICHANNEL AI AUTO-RESPONDER"
- safe_initial_json = json.dumps(wf_json, ensure_ascii=False)
+ raw_theme = str(theme or "").strip().lower()
+ initial_theme = "light" if raw_theme == "light" else ("dark" if raw_theme == "dark" else "auto")
+ sys_badge_map = {
+  "sys05": "SYS-05 • VAPI VOICE CALLS & LIVE APPOINTMENT BOOKING",
+  "sys04": "SYS-04 • PAYPAL PAID CUSTOMER AUTOMATION",
+  "sys03": "SYS-03 • CRM & BATCH EMAIL AUTOMATION",
+ }
+ sys_badge = sys_badge_map.get(current_slot, "SYS-02 • OMNICHANNEL AI AUTO-RESPONDER")
+ safe_initial_json = json.dumps(wf_json, ensure_ascii=False).replace("</", "<\\/")
  safe_initial_slot = json.dumps(current_slot)
+ safe_initial_theme = json.dumps(initial_theme)
  html = f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="{"light" if initial_theme == "light" else "dark"}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -6343,6 +6368,30 @@ name: str = ""
     z-index: 9999;
     display: none;
   }}
+  /* Light Theme Auto-Adaptation (Matches Portfolio Dark/Light Mode) */
+  html[data-theme="light"] body {{ background: #f4f6fa; color: #0f172a; }}
+  html[data-theme="light"] .top-bar {{ background: rgba(255, 255, 255, 0.96); border-bottom-color: rgba(15, 23, 42, 0.12); }}
+  html[data-theme="light"] .wf-title {{ color: #0f172a; }}
+  html[data-theme="light"] .sys-pill {{ background: rgba(2, 132, 199, 0.1); border-color: rgba(2, 132, 199, 0.35); color: #0369a1; }}
+  html[data-theme="light"] .readonly-pill {{ background: rgba(217, 119, 6, 0.1); border-color: rgba(217, 119, 6, 0.35); color: #b45309; }}
+  html[data-theme="light"] .active-pill {{ background: rgba(5, 150, 105, 0.1); border-color: rgba(5, 150, 105, 0.35); color: #047857; }}
+  html[data-theme="light"] .slot-tabs {{ background: #eef2f7; border-color: rgba(15, 23, 42, 0.12); }}
+  html[data-theme="light"] .slot-tab {{ color: #475569; }}
+  html[data-theme="light"] .slot-tab:hover {{ color: #0f172a; background: rgba(15, 23, 42, 0.06); }}
+  html[data-theme="light"] .slot-tab.active {{ background: #ffffff; border-color: rgba(124, 58, 237, 0.4); color: #6d28d9; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08); }}
+  html[data-theme="light"] .btn-tool {{ background: #ffffff; border-color: rgba(15, 23, 42, 0.16); color: #334155; }}
+  html[data-theme="light"] .btn-tool:hover {{ background: #f1f5f9; color: #0f172a; }}
+  html[data-theme="light"] .canvas-wrap {{ background-color: #f8fafc; background-image: radial-gradient(rgba(15, 23, 42, 0.14) 1.25px, transparent 1.25px); }}
+  html[data-theme="light"] .canvas-footer {{ background: rgba(255, 255, 255, 0.94); border-top-color: rgba(15, 23, 42, 0.1); color: #475569; }}
+  html[data-theme="light"] .canvas-footer strong {{ color: #0f172a; }}
+  html[data-theme="light"] .inspector {{ background: #ffffff; border-left-color: rgba(15, 23, 42, 0.12); }}
+  html[data-theme="light"] .insp-header {{ background: #f8fafc; border-bottom-color: rgba(15, 23, 42, 0.1); color: #0f172a; }}
+  html[data-theme="light"] .insp-header span {{ color: #0f172a; }}
+  html[data-theme="light"] .ro-input, html[data-theme="light"] .ro-textarea {{ background: #f8fafc; border-color: rgba(15, 23, 42, 0.16); color: #0f172a; }}
+  html[data-theme="light"] .ro-label {{ color: #475569; }}
+  html[data-theme="light"] .wf-node {{ background: #ffffff; border-color: rgba(15, 23, 42, 0.16); color: #0f172a; box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08); }}
+  html[data-theme="light"] .wf-node-name {{ color: #0f172a; }}
+  html[data-theme="light"] .wf-node-sub {{ color: #475569; }}
 </style>
 </head>
 <body>
@@ -6361,19 +6410,25 @@ name: str = ""
     <div class="actions-row">
       <div class="slot-tabs" title="Switch Read-Only Workflow Preview">
         <button type="button" class="slot-tab" data-slot="post" onclick="switchReadOnlySlot('post')">
-          <span>💬 Auto Reply to Post</span>
+          <span>💬 Post</span>
         </button>
         <button type="button" class="slot-tab" data-slot="dm" onclick="switchReadOnlySlot('dm')">
-          <span>✉️ Auto Reply to DM</span>
+          <span>✉️ DM</span>
         </button>
         <button type="button" class="slot-tab" data-slot="email" onclick="switchReadOnlySlot('email')">
-          <span>📧 Auto Reply to Email</span>
+          <span>📧 Email</span>
         </button>
         <button type="button" class="slot-tab" data-slot="voice" onclick="switchReadOnlySlot('voice')">
-          <span>🎙️ Auto Reply to Voice Calls</span>
+          <span>🎙️ Voice</span>
         </button>
         <button type="button" class="slot-tab" data-slot="sys03" onclick="switchReadOnlySlot('sys03')">
-          <span>🚀 SYS-03 Batch Email</span>
+          <span>🚀 SYS-03 Batch</span>
+        </button>
+        <button type="button" class="slot-tab" data-slot="sys04" onclick="switchReadOnlySlot('sys04')">
+          <span>💳 SYS-04 PayPal</span>
+        </button>
+        <button type="button" class="slot-tab" data-slot="sys05" onclick="switchReadOnlySlot('sys05')">
+          <span>📞 SYS-05 VAPI Booking</span>
         </button>
       </div>
       <button type="button" class="btn-tool" onclick="fitNodesToViewport()" title="Center & Fit All Nodes">
@@ -6385,6 +6440,9 @@ name: str = ""
       <span id="zoomPctLbl" style="font-family:monospace;font-size:11px;color:#94a3b8;min-width:38px;text-align:center;">100%</span>
       <button type="button" class="btn-tool" onclick="zoomCanvas(0.12)" title="Zoom In">
         <i class="fas fa-search-plus"></i>
+      </button>
+      <button type="button" class="btn-tool" id="wfThemeToggleBtn" onclick="toggleWfTheme()" title="Toggle Light / Dark Mode">
+        <i class="fas fa-adjust"></i> <span>Light Mode</span>
       </button>
       <button type="button" class="btn-copy-n8n" id="copyN8nBtn" onclick="copyWorkflowJsonForN8n()">
         <i class="fas fa-copy"></i>
@@ -6745,9 +6803,33 @@ name: str = ""
       document.querySelectorAll('.slot-tab').forEach(function(btn) {{
         btn.classList.toggle('active', btn.getAttribute('data-slot') === currentSlot);
       }});
-      document.getElementById('sysPillLbl').textContent =
-        currentSlot === 'sys03' ? 'SYS-03 • CRM & BATCH EMAIL AUTOMATION' : 'SYS-02 • OMNICHANNEL AI AUTO-RESPONDER';
+      var badgeLabel = 'SYS-02 • OMNICHANNEL AI AUTO-RESPONDER';
+      if (currentSlot === 'sys05') badgeLabel = 'SYS-05 • VAPI VOICE CALLS & LIVE APPOINTMENT BOOKING';
+      else if (currentSlot === 'sys04') badgeLabel = 'SYS-04 • PAYPAL PAID CUSTOMER AUTOMATION';
+      else if (currentSlot === 'sys03') badgeLabel = 'SYS-03 • CRM & BATCH EMAIL AUTOMATION';
+      document.getElementById('sysPillLbl').textContent = badgeLabel;
     }}
+
+    var initialWfThemePref = {safe_initial_theme};
+    function applyWfTheme(mode) {{
+      var resolved = mode === 'light' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', resolved);
+      var btn = document.getElementById('wfThemeToggleBtn');
+      if (btn) {{
+        var sp = btn.querySelector('span');
+        if (sp) sp.textContent = resolved === 'dark' ? 'Light Mode' : 'Dark Mode';
+      }}
+    }}
+    function toggleWfTheme() {{
+      var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+      applyWfTheme(cur === 'dark' ? 'light' : 'dark');
+    }}
+    window.addEventListener('message', function(ev) {{
+      if (!ev || !ev.data || typeof ev.data !== 'object') return;
+      if (ev.data.type === 'GLENNBOT_THEME_CHANGE' && ev.data.theme) {{
+        applyWfTheme(String(ev.data.theme).toLowerCase() === 'light' ? 'light' : 'dark');
+      }}
+    }});
 
     async function switchReadOnlySlot(slotName) {{
       try {{
@@ -6788,6 +6870,12 @@ name: str = ""
 
     // Initialize on load
     (function init() {{
+      if (initialWfThemePref === 'auto') {{
+        var prefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+        applyWfTheme(prefersLight ? 'light' : 'dark');
+      }} else {{
+        applyWfTheme(initialWfThemePref);
+      }}
       if (currentWfJson && Array.isArray(currentWfJson.nodes) && currentWfJson.nodes.length > 0) {{
         selectedNodeName = currentWfJson.nodes[0].name;
       }}
@@ -6839,10 +6927,21 @@ _PUBLIC_PORTFOLIO_SPREADSHEET_SLOTS: Dict[str, Dict[str, Any]] = {
    "Sheet1": "Sheet1 · Paid Customers",
   },
  },
+ "sys05": {
+  "slot": "sys05",
+  "workbook_query": "Appointment.xlsx",
+  "display_name": "SYS-05 · Appointment.xlsx",
+  "subtitle": "Live VAPI AI voice call appointments, multi-timezone schedule & Google Meet/Zoom invite log",
+  "sheet_labels": {
+   "Sheet1": "Sheet1 · Booked Appointments",
+  },
+ },
 }
 
 def _normalize_public_spreadsheet_slot(raw_slot: str = "sys02") -> str:
  s = str(raw_slot or "").strip().lower()
+ if any(k in s for k in ("sys05", "sys-05", "sys_05", "appointment", "vapi", "booking", "calendar")):
+  return "sys05"
  if any(k in s for k in ("sys04", "sys-04", "sys_04", "paid", "paypal", "customer")):
   return "sys04"
  if any(k in s for k in ("sys03", "sys-03", "sys_03", "compose", "batch", "outreach", "email_batch")):
@@ -6990,7 +7089,11 @@ async def api_portfolio_readonly_spreadsheet_viewer(
  safe_slot = json.dumps(norm_slot)
  safe_view = json.dumps(initial_view)
  safe_theme = json.dumps(initial_theme)
- default_wb_title = "Paid Customer.xlsx" if norm_slot == "sys04" else ("Compose.xlsx" if norm_slot == "sys03" else "Conversations.xlsx")
+ default_wb_title = (
+  "Appointment.xlsx" if norm_slot == "sys05"
+  else ("Paid Customer.xlsx" if norm_slot == "sys04"
+  else ("Compose.xlsx" if norm_slot == "sys03" else "Conversations.xlsx"))
+ )
  page_title = py_html.escape(str(initial_data.get("title") or default_wb_title))
  html_doc = f"""<!DOCTYPE html>
 <html lang="en" data-theme="dark">
@@ -7383,6 +7486,7 @@ async def api_portfolio_readonly_spreadsheet_viewer(
           <button type="button" class="seg-btn" id="slotSys02Btn" onclick="switchSlot('sys02')">SYS-02 · Conversations</button>
           <button type="button" class="seg-btn" id="slotSys03Btn" onclick="switchSlot('sys03')">SYS-03 · Compose</button>
           <button type="button" class="seg-btn" id="slotSys04Btn" onclick="switchSlot('sys04')">SYS-04 · Paid Customer</button>
+          <button type="button" class="seg-btn" id="slotSys05Btn" onclick="switchSlot('sys05')">SYS-05 · Appointment</button>
         </div>
 
         <div class="segmented" role="tablist" aria-label="View mode">
@@ -7460,6 +7564,8 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       document.getElementById('slotSys03Btn').classList.toggle('active', currentSlot === 'sys03');
       var sys04Btn = document.getElementById('slotSys04Btn');
       if (sys04Btn) sys04Btn.classList.toggle('active', currentSlot === 'sys04');
+      var sys05Btn = document.getElementById('slotSys05Btn');
+      if (sys05Btn) sys05Btn.classList.toggle('active', currentSlot === 'sys05');
       document.getElementById('viewGoogleBtn').classList.toggle('active', currentView === 'google');
       document.getElementById('viewGridBtn').classList.toggle('active', currentView === 'grid');
       document.getElementById('googlePanel').classList.toggle('hidden', currentView !== 'google');
@@ -7475,7 +7581,7 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       var openLink = document.getElementById('openGsheetLink');
 
       if (!currentData || currentData.status !== 'success') {{
-        titleEl.textContent = currentSlot === 'sys04' ? 'Paid Customer.xlsx' : (currentSlot === 'sys03' ? 'Compose.xlsx' : 'Conversations.xlsx');
+        titleEl.textContent = currentSlot === 'sys05' ? 'Appointment.xlsx' : (currentSlot === 'sys04' ? 'Paid Customer.xlsx' : (currentSlot === 'sys03' ? 'Compose.xlsx' : 'Conversations.xlsx'));
         subEl.textContent = (currentData && currentData.message) || 'Spreadsheet unavailable';
         updEl.textContent = 'Offline';
         document.getElementById('gridContainer').innerHTML = '<div class="empty-state">' + esc((currentData && currentData.message) || 'Could not load spreadsheet data.') + '</div>';
@@ -7529,7 +7635,7 @@ async def api_portfolio_readonly_spreadsheet_viewer(
 
       tabsEl.innerHTML = sheets.map(function(s, idx) {{
         var activeCls = idx === activeSheetIndex ? ' active' : '';
-        var displayCount = (currentSlot === 'sys04' && s.row_count > 0) ? Math.max(0, s.row_count - 1) : (s.row_count || 0);
+        var displayCount = ((currentSlot === 'sys04' || currentSlot === 'sys05') && s.row_count > 0) ? Math.max(0, s.row_count - 1) : (s.row_count || 0);
         return '<button type="button" class="sheet-tab' + activeCls + '" onclick="selectSheet(' + idx + ')">' + esc(s.label || s.name) + ' (' + displayCount + ')</button>';
       }}).join('');
 
@@ -7539,17 +7645,20 @@ async def api_portfolio_readonly_spreadsheet_viewer(
 
       if (!rows.length || !cols.length) {{
         noteEl.textContent = '0 synced rows · Auto-refresh every 8s · Read-only';
-        var emptyCopy = currentSlot === 'sys04'
-          ? 'No paid customers logged yet. Complete a PayPal Test Payment to watch every column sync live.'
-          : 'This worksheet is currently empty. Trigger a comment, DM, or batch email to watch rows sync live.';
+        var emptyCopy = currentSlot === 'sys05'
+          ? 'No VAPI appointments logged yet. Start a live VAPI call to book a meeting and watch Appointment.xlsx sync live.'
+          : (currentSlot === 'sys04'
+            ? 'No paid customers logged yet. Complete a PayPal Test Payment to watch every column sync live.'
+            : 'This worksheet is currently empty. Trigger a comment, DM, or batch email to watch rows sync live.');
         gridEl.innerHTML = '<div class="empty-state">' + esc(emptyCopy) + '</div>';
         return;
       }}
 
-      if (currentSlot === 'sys04' && rows[0] && rows[0].row_number === 1) {{
+      if ((currentSlot === 'sys04' || currentSlot === 'sys05') && rows[0] && rows[0].row_number === 1) {{
         var headerCells = Array.isArray(rows[0].cells) ? rows[0].cells : [];
         var dataRows = rows.slice(1);
-        noteEl.textContent = dataRows.length + ' paid customer' + (dataRows.length === 1 ? '' : 's') + ' · All columns live · Auto-refresh every 8s · Read-only';
+        var noun = currentSlot === 'sys05' ? 'appointment' : 'paid customer';
+        noteEl.textContent = dataRows.length + ' ' + noun + (dataRows.length === 1 ? '' : 's') + ' · All columns live · Auto-refresh every 8s · Read-only';
 
         var pcHeadHtml = '<thead><tr><th class="row-num-col">#</th>' + cols.map(function(c, idx) {{
           var label = String(headerCells[idx] || '').trim() || c;
@@ -7558,7 +7667,10 @@ async def api_portfolio_readonly_spreadsheet_viewer(
 
         var pcBodyHtml = '<tbody>';
         if (!dataRows.length) {{
-          pcBodyHtml += '<tr><td colspan="' + (cols.length + 1) + '" class="empty-state">No paid customers logged yet. Complete a PayPal Test Payment to watch every column sync live.</td></tr>';
+          var emptyRowMsg = currentSlot === 'sys05'
+            ? 'No VAPI appointments logged yet. Place a live VAPI voice call to book a meeting and watch every column sync live.'
+            : 'No paid customers logged yet. Complete a PayPal Test Payment to watch every column sync live.';
+          pcBodyHtml += '<tr><td colspan="' + (cols.length + 1) + '" class="empty-state">' + esc(emptyRowMsg) + '</td></tr>';
         }} else {{
           pcBodyHtml += dataRows.map(function(r, rowIdx) {{
             var tds = cols.map(function(_c, colIdx) {{
@@ -7567,12 +7679,12 @@ async def api_portfolio_readonly_spreadsheet_viewer(
               var low = trimmed.toLowerCase();
               var hdrLow = String(headerCells[colIdx] || '').trim().toLowerCase();
               var classes = [];
-              if (colIdx === 0 || hdrLow.indexOf('name') !== -1) classes.push('pc-name');
-              else if (colIdx === 1 || hdrLow.indexOf('amount') !== -1) classes.push('pc-amount');
-              else if (hdrLow.indexOf('status') !== -1 || colIdx === 5) {{
+              if (hdrLow.indexOf('name') !== -1 || (currentSlot === 'sys04' && colIdx === 0)) classes.push('pc-name');
+              else if (hdrLow.indexOf('amount') !== -1 || hdrLow.indexOf('platform') !== -1 || (currentSlot === 'sys04' && colIdx === 1)) classes.push('pc-amount');
+              else if (hdrLow.indexOf('status') !== -1 || (currentSlot === 'sys04' && colIdx === 5) || (currentSlot === 'sys05' && colIdx === 8)) {{
                 classes.push('pc-status');
-                if (low === 'done' || low === 'sent' || low === 'replied' || low === 'completed' || low === 'paid') classes.push('cell-done');
-                else if (low === 'sending' || low === 'processing' || low === 'pending') classes.push('cell-sending');
+                if (low === 'done' || low === 'sent' || low === 'replied' || low === 'completed' || low === 'paid' || low.indexOf('booked') !== -1 || low.indexOf('invite sent') !== -1) classes.push('cell-done');
+                else if (low === 'sending' || low === 'processing' || low.indexOf('pending') !== -1) classes.push('cell-sending');
                 else classes.push('cell-waiting');
               }} else {{
                 classes.push('pc-mono');
