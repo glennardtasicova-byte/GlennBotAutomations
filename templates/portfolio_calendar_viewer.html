@@ -67,7 +67,7 @@
             <i class="fas fa-calendar-check text-gb-cyan text-xl shrink-0"></i>
             <div class="min-w-0">
               <h2 id="calendar-main-heading" class="text-base sm:text-lg font-bold text-white">Unified Schedule &amp; Appointments Calendar</h2>
-              <p id="calendar-main-subheading" class="text-[11px] sm:text-xs text-slate-400">Live Read-Only Sync — Connected Google Calendar/Meet &amp; Zoom Appointments (<span class="text-gb-cyan font-semibold">__HOST_EMAIL__</span>)</p>
+              <p id="calendar-main-subheading" class="text-[11px] sm:text-xs text-slate-400">__SUBHEADING_HTML__</p>
             </div>
           </div>
 
@@ -78,9 +78,9 @@
               <span>Calendars &amp; Meetings</span>
               <span id="cal-subtab-composio-count" class="px-1.5 py-0.5 rounded-full text-[10px] bg-slate-950/25 text-slate-950 font-extrabold">0</span>
             </div>
-            <span class="px-2.5 py-2 rounded-lg text-[11px] font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-400/30 flex items-center gap-1.5 whitespace-nowrap">
-              <i class="fas fa-lock text-[10px]"></i>
-              <span>Read-Only Live</span>
+            <span id="cal-privacy-badge" class="px-2.5 py-2 rounded-lg text-[11px] font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-400/30 flex items-center gap-1.5 whitespace-nowrap">
+              <i class="fas fa-user-shield text-[10px]"></i>
+              <span>__PRIVACY_BADGE_TEXT__</span>
             </span>
             <button type="button" id="cal-theme-toggle-btn" onclick="toggleViewerTheme()" class="px-3 py-2 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-800 border border-slate-700/80 transition-all flex items-center gap-1.5 whitespace-nowrap" title="Switch Dark / Light Mode">
               <i id="cal-theme-toggle-icon" class="fas fa-sun text-amber-300"></i>
@@ -94,7 +94,7 @@
           <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-[11px] font-bold uppercase tracking-wider text-gb-cyan mr-1 flex items-center gap-1.5">
-                <i class="fas fa-key"></i> Single Composio API Hub (SYS-05 Live):
+                <i class="fas fa-key"></i> Single Composio API Hub (__HUB_BADGE_LABEL__):
               </span>
               <div id="cal-composio-accounts-chips" class="flex flex-wrap items-center gap-2 text-xs">
                 <span class="text-[11px] text-slate-400 italic">Loading connected accounts for __HOST_EMAIL__...</span>
@@ -204,6 +204,9 @@
     var INITIAL_THEME = __INITIAL_THEME__;
     var INIT_MONTH = __INIT_MONTH__;
     var INIT_YEAR = __INIT_YEAR__;
+    var API_ENDPOINT = __API_ENDPOINT__;
+    var VIEWER_MODE = __VIEWER_MODE__;
+    var IS_LIVE_AUDIT_PRIVACY = (VIEWER_MODE === 'live_audit');
 
     var monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
     var TZ_OPTIONS = [
@@ -493,11 +496,15 @@
       if (!tooltip || !evObj) return;
       var descPreview = evObj.description
         ? (evObj.description.length > 130 ? evObj.description.substring(0, 130) + '...' : evObj.description)
-        : 'Booked live via SYS-05 AI Voice Receptionist';
+        : (IS_LIVE_AUDIT_PRIVACY
+            ? 'Client name & email hidden for privacy • Time slot reserved'
+            : 'Booked live via SYS-05 AI Voice Receptionist');
       var availUpper = String(evObj.availability || 'busy').toUpperCase();
-      var guestTxt = (evObj.attendee_count && evObj.attendee_count > 0)
-        ? (evObj.attendee_count + ' verified attendee(s) (private email hidden)')
-        : 'Host calendar booking';
+      var guestTxt = IS_LIVE_AUDIT_PRIVACY
+        ? 'Private Client (Name & Email Hidden)'
+        : ((evObj.attendee_count && evObj.attendee_count > 0)
+            ? (evObj.attendee_count + ' verified attendee(s) (private email hidden)')
+            : 'Host calendar booking');
 
       tooltip.innerHTML = ''
         + '<div class="flex items-center justify-between border-b border-slate-800 pb-2 mb-2 gap-3">'
@@ -545,16 +552,22 @@
 
     function buildReadOnlyDayTableHTML(eventsArray, emptyMessage) {
       if (!eventsArray || !eventsArray.length) {
+        var emptyCtaHint = IS_LIVE_AUDIT_PRIVACY
+          ? 'This date is open on __HOST_EMAIL__. Book a Free 15-Min Audit with My AI Receptionist!'
+          : 'This date is open on __HOST_EMAIL__. Call AI Receptionist (Riley) on SYS-05 to test a live booking!';
         return '<div class="flex flex-col items-center justify-center py-14 text-slate-500 opacity-85">'
           + '<i class="fas fa-calendar-check text-4xl mb-3 text-gb-cyan/60"></i>'
           + '<p class="text-sm font-medium text-slate-300">' + escapeHTML(emptyMessage) + '</p>'
-          + '<p class="text-xs text-slate-400 mt-1">This date is open on __HOST_EMAIL__. Call AI Receptionist (Riley) on SYS-05 to test a live booking!</p>'
+          + '<p class="text-xs text-slate-400 mt-1">' + emptyCtaHint + '</p>'
           + '</div>';
       }
       var rowsHTML = eventsArray.map(function(ev, idx) {
         var linkBadge = ev.has_meeting_link
           ? '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/50 text-emerald-300 text-xs font-bold whitespace-nowrap"><i class="fas fa-shield-alt"></i> Invite &amp; Link Issued</span>'
           : '<span class="text-[11px] text-slate-400 italic">Confirmed Slot</span>';
+        var attendeeCellHTML = IS_LIVE_AUDIT_PRIVACY
+          ? '<div class="text-[11px] text-emerald-300 font-medium inline-flex items-center gap-1.5"><i class="fas fa-user-shield text-emerald-400"></i> Private Client (Hidden)</div>'
+          : '<div class="text-[11px] text-slate-200"><i class="fas fa-users text-gb-cyan mr-1"></i>' + Number(ev.attendee_count || 0) + ' guest(s)</div>';
 
         return '<tr class="border-b border-slate-800/80 hover:bg-slate-800/50 transition-colors">'
           + '<td class="py-3 px-4 text-xs font-bold text-slate-500">#' + (idx + 1) + '</td>'
@@ -573,9 +586,7 @@
           +   '<p class="text-[11px] text-slate-400 mt-0.5">' + (ev.description ? escapeHTML(ev.description) : '<span class="italic text-slate-500">No agenda notes</span>') + '</p>'
           + '</td>'
           + '<td class="py-3 px-4 whitespace-nowrap">' + getMeetingConferencingBadge(ev.meeting_platform, ev.is_online_meeting, false) + '</td>'
-          + '<td class="py-3 px-4 whitespace-nowrap">'
-          +   '<div class="text-[11px] text-slate-200"><i class="fas fa-users text-gb-cyan mr-1"></i>' + Number(ev.attendee_count || 0) + ' guest(s)</div>'
-          + '</td>'
+          + '<td class="py-3 px-4 whitespace-nowrap">' + attendeeCellHTML + '</td>'
           + '<td class="py-3 px-4 whitespace-nowrap">' + linkBadge + '</td>'
           + '</tr>';
       }).join('');
@@ -781,7 +792,7 @@
       var icon = document.getElementById('cal-refresh-icon');
       if (icon && forceSync) icon.classList.add('fa-spin');
       try {
-        var res = await fetch('/api/portfolio/calendar/appointments?sync=' + (forceSync ? 'true' : 'false'), { cache: 'no-store' });
+        var res = await fetch(API_ENDPOINT + '?sync=' + (forceSync ? 'true' : 'false'), { cache: 'no-store' });
         if (res.ok) {
           var d = await res.json();
           if (d && d.status === 'success') {

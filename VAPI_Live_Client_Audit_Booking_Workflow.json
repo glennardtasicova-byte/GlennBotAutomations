@@ -1,0 +1,467 @@
+{
+  "name": "VAPI Live 15-Min Client Audit & Appointment v2.xlsx (GlennBot Automations)",
+  "active": true,
+  "events": {
+    "vapi.live_audit_tool_call": true,
+    "vapi.tool_call": false,
+    "voice.received": false,
+    "calendar.scheduled": false,
+    "message.received": false,
+    "comment.received": false,
+    "email.received": false,
+    "sms.received": false,
+    "sms.sent": false
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vapi-live-client-audit-booking",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-vapi-live-audit-webhook-trigger",
+      "name": "Webhook Trigger (Live Client Audit)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        60,
+        300
+      ],
+      "webhookId": "vapi-live-client-audit-booking"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $json.body || $json || {};\nconst data = (raw.data && typeof raw.data === 'object') ? { ...raw.data, ...raw } : raw;\nconst args = (data.arguments && typeof data.arguments === 'object') ? data.arguments : {};\n\nconst toolName = String(data.tool_name || args.tool_name || 'check_calendar_availability').trim();\nconst toolCallId = String(data.tool_call_id || '').trim();\nconst callId = String(data.call_id || '').trim();\nconst HOST_TZ = 'Asia/Manila';\n\nfunction resolveIanaTimezone(rawTz) {\n  const s = String(rawTz || '').trim();\n  if (!s) return HOST_TZ;\n  const key = s.toUpperCase().replace(/[^A-Z0-9/_+-]/g, ' ').replace(/\\s+/g, ' ').trim();\n  const ALIASES = {\n    'PHT': 'Asia/Manila', 'PHST': 'Asia/Manila', 'PHILIPPINES': 'Asia/Manila', 'MANILA': 'Asia/Manila',\n    'UTC': 'UTC', 'GMT': 'UTC', 'Z': 'UTC',\n    'EST': 'America/New_York', 'EDT': 'America/New_York', 'ET': 'America/New_York', 'EASTERN': 'America/New_York', 'NEW YORK': 'America/New_York', 'US/EASTERN': 'America/New_York',\n    'CST': 'America/Chicago', 'CDT': 'America/Chicago', 'CT': 'America/Chicago', 'CENTRAL': 'America/Chicago', 'US/CENTRAL': 'America/Chicago',\n    'MST': 'America/Denver', 'MDT': 'America/Denver', 'MT': 'America/Denver', 'MOUNTAIN': 'America/Denver', 'US/MOUNTAIN': 'America/Denver',\n    'PST': 'America/Los_Angeles', 'PDT': 'America/Los_Angeles', 'PT': 'America/Los_Angeles', 'PACIFIC': 'America/Los_Angeles', 'LOS ANGELES': 'America/Los_Angeles', 'CALIFORNIA': 'America/Los_Angeles', 'US/PACIFIC': 'America/Los_Angeles',\n    'UK': 'Europe/London', 'BST': 'Europe/London', 'LONDON': 'Europe/London',\n    'CET': 'Europe/Berlin', 'CEST': 'Europe/Berlin', 'PARIS': 'Europe/Paris', 'BERLIN': 'Europe/Berlin', 'EUROPE': 'Europe/Berlin',\n    'GST': 'Asia/Dubai', 'DUBAI': 'Asia/Dubai', 'UAE': 'Asia/Dubai',\n    'AST': 'Asia/Riyadh', 'RIYADH': 'Asia/Riyadh', 'SAUDI': 'Asia/Riyadh',\n    'IST': 'Asia/Kolkata', 'INDIA': 'Asia/Kolkata',\n    'SGT': 'Asia/Singapore', 'SINGAPORE': 'Asia/Singapore',\n    'HKT': 'Asia/Hong_Kong', 'HONG KONG': 'Asia/Hong_Kong',\n    'JST': 'Asia/Tokyo', 'TOKYO': 'Asia/Tokyo', 'JAPAN': 'Asia/Tokyo',\n    'KST': 'Asia/Seoul', 'SEOUL': 'Asia/Seoul', 'KOREA': 'Asia/Seoul',\n    'AEST': 'Australia/Sydney', 'AEDT': 'Australia/Sydney', 'SYDNEY': 'Australia/Sydney', 'AUSTRALIA': 'Australia/Sydney',\n    'AWST': 'Australia/Perth', 'PERTH': 'Australia/Perth',\n    'NZST': 'Pacific/Auckland', 'NZDT': 'Pacific/Auckland', 'AUCKLAND': 'Pacific/Auckland', 'NEW ZEALAND': 'Pacific/Auckland',\n    'TORONTO': 'America/Toronto', 'VANCOUVER': 'America/Vancouver', 'CANADA': 'America/Toronto'\n  };\n  const candidate = ALIASES[key] || s;\n  try {\n    new Intl.DateTimeFormat('en-US', { timeZone: candidate }).format(new Date());\n    return candidate;\n  } catch (e) {\n    return HOST_TZ;\n  }\n}\n\nfunction getDatePartsInTz(ms, tz) {\n  const fmt = new Intl.DateTimeFormat('en-US', {\n    timeZone: tz,\n    year: 'numeric',\n    month: '2-digit',\n    day: '2-digit',\n    hour: '2-digit',\n    minute: '2-digit',\n    second: '2-digit',\n    hourCycle: 'h23'\n  });\n  const parts = {};\n  for (const p of fmt.formatToParts(new Date(ms))) {\n    if (p.type !== 'literal') parts[p.type] = p.value;\n  }\n  const hourNum = parseInt(parts.hour || '0', 10) % 24;\n  return {\n    year: parseInt(parts.year, 10),\n    month: parseInt(parts.month, 10),\n    day: parseInt(parts.day, 10),\n    hour: hourNum,\n    minute: parseInt(parts.minute || '0', 10),\n    second: parseInt(parts.second || '0', 10),\n    dateStr: `${parts.year}-${parts.month}-${parts.day}`,\n    time24: `${String(hourNum).padStart(2, '0')}:${parts.minute}`\n  };\n}\n\nfunction zonedLocalToUtcMs(dateStr, hhmm, tz) {\n  if (!dateStr || !hhmm) return NaN;\n  const dm = String(dateStr).match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);\n  const tm = String(hhmm).match(/^(\\d{2}):(\\d{2})$/);\n  if (!dm || !tm) return NaN;\n  const targetAsUtc = Date.UTC(parseInt(dm[1], 10), parseInt(dm[2], 10) - 1, parseInt(dm[3], 10), parseInt(tm[1], 10), parseInt(tm[2], 10), 0);\n  let guess = targetAsUtc;\n  for (let i = 0; i < 2; i++) {\n    const p = getDatePartsInTz(guess, tz);\n    const seenAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);\n    const diff = targetAsUtc - seenAsUtc;\n    guess += diff;\n    if (diff === 0) break;\n  }\n  return guess;\n}\n\nfunction normalizeDateStr(val) {\n  const s = String(val || '').trim();\n  if (!s) return '';\n  const mIso = s.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})/);\n  if (mIso) {\n    return `${mIso[1]}-${mIso[2].padStart(2, '0')}-${mIso[3].padStart(2, '0')}`;\n  }\n  const parsed = new Date(s);\n  if (!isNaN(parsed.getTime())) {\n    const y = parsed.getFullYear();\n    const mo = String(parsed.getMonth() + 1).padStart(2, '0');\n    const d = String(parsed.getDate()).padStart(2, '0');\n    return `${y}-${mo}-${d}`;\n  }\n  return '';\n}\n\nfunction normalizeTime24(val) {\n  const s = String(val || '').trim().toUpperCase();\n  if (!s) return '';\n  const m24 = s.match(/^(\\d{1,2}):(\\d{2})(?::\\d{2})?$/);\n  if (m24) {\n    const hh = parseInt(m24[1], 10);\n    const mm = parseInt(m24[2], 10);\n    if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {\n      return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;\n    }\n  }\n  const m12 = s.match(/^(\\d{1,2})(?::(\\d{2}))?\\s*(AM|PM)$/);\n  if (m12) {\n    let hh = parseInt(m12[1], 10);\n    const mm = parseInt(m12[2] || '0', 10);\n    const ap = m12[3];\n    if (hh >= 1 && hh <= 12 && mm >= 0 && mm <= 59) {\n      if (ap === 'PM' && hh !== 12) hh += 12;\n      if (ap === 'AM' && hh === 12) hh = 0;\n      return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;\n    }\n  }\n  return '';\n}\n\nfunction toMinutes(hhmm) {\n  const parts = String(hhmm || '').split(':');\n  if (parts.length < 2) return -1;\n  return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);\n}\n\nfunction formatTime12(hhmm) {\n  const parts = String(hhmm || '').split(':');\n  if (parts.length < 2) return hhmm;\n  let hh = parseInt(parts[0], 10);\n  const mm = String(parts[1]).padStart(2, '0');\n  const ap = hh >= 12 ? 'PM' : 'AM';\n  hh = hh % 12;\n  if (hh === 0) hh = 12;\n  return `${hh}:${mm} ${ap}`;\n}\n\nconst nowMs = Date.now();\nconst timezone = resolveIanaTimezone(args.timezone || data.timezone || HOST_TZ);\nconst nowCaller = getDatePartsInTz(nowMs, timezone);\nconst nowHost = getDatePartsInTz(nowMs, HOST_TZ);\nconst todayCallerStr = nowCaller.dateStr;\nconst todayPhStr = nowHost.dateStr;\n\nconst rawDateStr = normalizeDateStr(args.date || data.date || '');\nlet dateStr = rawDateStr;\nlet yearAutoCorrected = false;\n\nif (dateStr) {\n  const dp = dateStr.split('-');\n  const parsedY = parseInt(dp[0], 10);\n  const parsedMo = dp[1];\n  const parsedDay = dp[2];\n  if (parsedY && parsedY < nowCaller.year) {\n    const candidateThisYear = `${nowCaller.year}-${parsedMo}-${parsedDay}`;\n    dateStr = candidateThisYear >= todayCallerStr ? candidateThisYear : `${nowCaller.year + 1}-${parsedMo}-${parsedDay}`;\n    yearAutoCorrected = true;\n  }\n}\n\nconst startTime = normalizeTime24(args.start_time || args.from_time || args.from || data.start_time || '');\nconst endTime = normalizeTime24(args.end_time || args.to_time || args.to || data.end_time || '');\n\nconst rawPlatform = String(args.meeting_platform || args.platform || data.meeting_platform || 'google_meet').trim().toLowerCase();\nconst meetingPlatform = rawPlatform.includes('zoom') ? 'zoom' : 'google_meet';\nconst platformLabel = meetingPlatform === 'zoom' ? 'Zoom' : 'Google Meet';\n\nconst callerName = String(args.caller_name || args.full_name || args.name || data.caller_name || '').trim();\nconst callerPhone = String(args.phone || args.phone_number || data.phone || '').trim();\nconst callerEmail = String(args.email || args.email_address || data.email || '').trim().toLowerCase();\nconst notes = String(args.notes || args.purpose || args.agenda || data.notes || '').trim();\n\nconst reqStartMs = (dateStr && startTime) ? zonedLocalToUtcMs(dateStr, startTime, timezone) : NaN;\nconst reqEndMs = (dateStr && endTime) ? zonedLocalToUtcMs(dateStr, endTime, timezone) : NaN;\n\nconst hostStartParts = !isNaN(reqStartMs) ? getDatePartsInTz(reqStartMs, HOST_TZ) : null;\nconst hostEndParts = !isNaN(reqEndMs) ? getDatePartsInTz(reqEndMs, HOST_TZ) : null;\nconst isInternationalTz = timezone !== HOST_TZ;\n\nlet queryYear = nowHost.year;\nlet queryMonth = nowHost.month;\nif (hostStartParts) {\n  queryYear = hostStartParts.year;\n  queryMonth = hostStartParts.month;\n} else if (dateStr) {\n  const dp = dateStr.split('-');\n  queryYear = parseInt(dp[0], 10) || nowHost.year;\n  queryMonth = parseInt(dp[1], 10) || nowHost.month;\n}\n\nlet validationError = '';\nconst isBooking = toolName === 'book_calendar_meeting';\nconst isSupportedTool = toolName === 'check_calendar_availability' || toolName === 'book_calendar_meeting';\n\nif (!isSupportedTool) {\n  validationError = `Unsupported VAPI calendar tool '${toolName}'. Please use check_calendar_availability or book_calendar_meeting.`;\n} else if (!dateStr) {\n  validationError = `Please ask the client for the exact audit date (YYYY-MM-DD). Today in ${timezone} is ${todayCallerStr}.`;\n} else if (dateStr < todayCallerStr) {\n  validationError = `The requested date (${dateStr}) is already in the past in ${timezone}. Today in ${timezone} is ${todayCallerStr}. Please ask the client for a date today or in the future.`;\n} else if (!startTime || !endTime) {\n  validationError = 'Please ask the client to confirm BOTH the exact start time (From) and end time (To) for the 15-minute audit session.';\n} else if (toMinutes(endTime) <= toMinutes(startTime)) {\n  validationError = `The requested end time (${formatTime12(endTime)}) must be later than the start time (${formatTime12(startTime)}). Please ask the client to clarify the From and To times.`;\n} else if (!isNaN(reqStartMs) && reqStartMs < (nowMs - 5 * 60 * 1000)) {\n  validationError = `The requested time (${dateStr} ${formatTime12(startTime)} ${timezone}) has already passed. Current time in ${timezone} is ${todayCallerStr} ${formatTime12(nowCaller.time24)}. Please ask the client for an upcoming time slot.`;\n} else if (isBooking) {\n  const missing = [];\n  if (!callerName || callerName.length < 2) missing.push('Full Name');\n  if (!callerPhone || callerPhone.replace(/[^0-9+]/g, '').length < 7) missing.push('Phone Number');\n  const emailValid = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(callerEmail);\n  if (!emailValid) missing.push('verified Email Address (spelled letter-by-letter)');\n  if (missing.length > 0) {\n    validationError = `Before booking, please collect and verify the client's ${missing.join(', ')}.`;\n  }\n}\n\nconst callerTimeRange = (startTime && endTime) ? `${formatTime12(startTime)} - ${formatTime12(endTime)} (${timezone})` : '';\nconst hostTimeRange = (hostStartParts && hostEndParts)\n  ? `${hostStartParts.dateStr} ${formatTime12(hostStartParts.time24)} - ${formatTime12(hostEndParts.time24)} (${HOST_TZ})`\n  : '';\nconst meetingTimeLabel = (isInternationalTz && hostTimeRange)\n  ? `${callerTimeRange} | Host: ${hostTimeRange}`\n  : callerTimeRange;\n\nconst timestampLabel = `${nowHost.dateStr} ${formatTime12(nowHost.time24)}`;\n\nreturn [{\n  json: {\n    toolName,\n    toolCallId,\n    callId,\n    isBooking,\n    isSupportedTool,\n    validationError,\n    todayCallerStr,\n    todayPhStr,\n    rawDateStr,\n    yearAutoCorrected,\n    dateStr,\n    startTime,\n    endTime,\n    startMinutes: toMinutes(startTime),\n    endMinutes: toMinutes(endTime),\n    reqStartMs: isNaN(reqStartMs) ? null : reqStartMs,\n    reqEndMs: isNaN(reqEndMs) ? null : reqEndMs,\n    timezone,\n    hostTimezone: HOST_TZ,\n    isInternationalTz,\n    callerTimeRange,\n    hostTimeRange,\n    meetingPlatform,\n    platformLabel,\n    meetingTimeLabel,\n    callerName,\n    callerPhone,\n    callerEmail,\n    notes,\n    queryMonth,\n    queryYear,\n    timestampLabel,\n    targetOrganizerEmail: 'glennardtasico@gmail.com'\n  }\n}];"
+      },
+      "id": "node-vapi-live-audit-normalize",
+      "name": "Normalize Live Audit Tool Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://glennbot.2.29.196.54.sslip.io/api/v1/calendar/events?month={{ $json.queryMonth }}&year={{ $json.queryYear }}&sync=true",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "node-vapi-live-audit-read-calendar",
+      "name": "Read Personal Calendar & Meetings (GlennBot)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 600,
+      "onError": "continueRegularOutput",
+      "position": [
+        580,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $('Normalize Live Audit Tool Request').first().json || {};\nconst calResp = $json || {};\nconst events = Array.isArray(calResp.events) ? calResp.events : [];\nconst accounts = Array.isArray(calResp.accounts) ? calResp.accounts : [];\n\nconst TARGET_EMAIL = 'glennardtasico@gmail.com';\nconst CALLER_TZ = String(req.timezone || 'Asia/Manila').trim() || 'Asia/Manila';\n\nfunction formatTime12InTz(ms, tz) {\n  try {\n    return new Intl.DateTimeFormat('en-US', {\n      timeZone: tz,\n      hour: 'numeric',\n      minute: '2-digit',\n      hour12: true\n    }).format(new Date(ms));\n  } catch (e) {\n    const d = new Date(ms + 8 * 60 * 60 * 1000);\n    let hh = d.getUTCHours();\n    const mm = String(d.getUTCMinutes()).padStart(2, '0');\n    const ap = hh >= 12 ? 'PM' : 'AM';\n    hh = hh % 12;\n    if (hh === 0) hh = 12;\n    return `${hh}:${mm} ${ap}`;\n  }\n}\n\nfunction parseIsoToMs(isoStr) {\n  const s = String(isoStr || '').trim();\n  if (!s) return NaN;\n  const hasTz = /([zZ]|[+-]\\d{2}:?\\d{2})$/.test(s);\n  const normalized = hasTz ? s : `${s}+08:00`;\n  return Date.parse(normalized);\n}\n\nfunction buildHostWindowMs(dateStr, hhmm) {\n  if (!dateStr || !hhmm) return NaN;\n  return Date.parse(`${dateStr}T${hhmm}:00+08:00`);\n}\n\nconst reqStartMs = (typeof req.reqStartMs === 'number' && !isNaN(req.reqStartMs))\n  ? req.reqStartMs\n  : buildHostWindowMs(req.dateStr, req.startTime);\nconst reqEndMs = (typeof req.reqEndMs === 'number' && !isNaN(req.reqEndMs))\n  ? req.reqEndMs\n  : buildHostWindowMs(req.dateStr, req.endTime);\n\n// Strictly target Glennard's real personal email glennardtasico@gmail.com\nconst targetAccounts = accounts.filter(acc => {\n  const em = String((acc && acc.email_address) || '').trim().toLowerCase();\n  const cid = String((acc && acc.composio_connection_id) || '').trim();\n  return em === TARGET_EMAIL && cid.length > 0;\n});\n\nconst gcalTargetAcc = targetAccounts.find(acc => String(acc.provider || '').toLowerCase() === 'google_calendar') || null;\nconst zoomTargetAcc = targetAccounts.find(acc => String(acc.provider || '').toLowerCase() === 'zoom') || null;\nconst targetAccountIds = new Set(targetAccounts.map(acc => String(acc.id || '').trim()).filter(Boolean));\n\nconst preferredAcc = req.meetingPlatform === 'zoom' ? zoomTargetAcc : gcalTargetAcc;\nconst accountConnected = Boolean(preferredAcc && preferredAcc.composio_connection_id);\nconst targetAccountId = preferredAcc ? String(preferredAcc.id || '') : '';\n\n// Check overlapping events strictly on glennardtasico@gmail.com so SYS-05 demo bookings never block real clients\nconst conflicts = [];\nif (!req.validationError && !isNaN(reqStartMs) && !isNaN(reqEndMs)) {\n  for (const ev of events) {\n    if (!ev || typeof ev !== 'object') continue;\n    const evAid = String(ev.account_id || '').trim();\n    const evEm = String(ev.email_address || ev.organizer_email || '').trim().toLowerCase();\n    const belongsToTarget = (evAid && targetAccountIds.has(evAid)) || (evEm === TARGET_EMAIL);\n    if (!belongsToTarget && (evAid || evEm)) continue;\n\n    const statusLow = String(ev.status || '').trim().toLowerCase();\n    const availLow = String(ev.availability || '').trim().toLowerCase();\n    if (statusLow === 'cancelled' || statusLow === 'canceled' || availLow === 'free') continue;\n\n    let evStartMs = parseIsoToMs(ev.start_iso);\n    let evEndMs = parseIsoToMs(ev.end_iso);\n    if (isNaN(evStartMs) && ev.date_str && ev.time_str) {\n      evStartMs = buildHostWindowMs(String(ev.date_str).trim(), String(ev.time_str).trim().slice(0, 5));\n    }\n    if (isNaN(evEndMs) && !isNaN(evStartMs)) {\n      const durMin = Math.max(15, parseInt(ev.duration_minutes || 60, 10) || 60);\n      evEndMs = evStartMs + durMin * 60 * 1000;\n    }\n    if (isNaN(evStartMs) || isNaN(evEndMs)) continue;\n\n    if (evStartMs < reqEndMs && evEndMs > reqStartMs) {\n      const callerRange = `${formatTime12InTz(evStartMs, CALLER_TZ)} - ${formatTime12InTz(evEndMs, CALLER_TZ)} (${CALLER_TZ})`;\n      conflicts.push({\n        subject: 'Reserved Slot',\n        timeRange: callerRange\n      });\n    }\n  }\n}\n\nconst isAvailable = !req.validationError && conflicts.length === 0;\nconst conflictRanges = conflicts.map(c => c.timeRange).filter(Boolean).join(', ');\n\nlet shouldScheduleLive = false;\nlet shouldLogPending = false;\nlet spokenResult = '';\n\nif (req.validationError) {\n  spokenResult = req.validationError;\n} else if (!isAvailable) {\n  spokenResult = `NOT AVAILABLE: ${req.dateStr} (${req.meetingTimeLabel}) conflicts with an existing booked slot (${conflictRanges || 'another scheduled session'}) on Glennard's calendar. Politely tell the client this slot is not available and ask them to suggest another date or From-to-To time window.`;\n} else if (!req.isBooking) {\n  if (accountConnected) {\n    spokenResult = `AVAILABLE: ${req.dateStr} (${req.meetingTimeLabel}) is open for a ${req.platformLabel} 15-minute automation audit, and Glennard's ${TARGET_EMAIL} account is signed in to send the live invite. Tell the client the slot is available in their timezone (${CALLER_TZ}), then ask for and verify their Full Name, Phone Number, and Email Address (spell the email letter-by-letter and confirm) before calling book_calendar_meeting.`;\n  } else {\n    spokenResult = `AVAILABLE (ACCOUNT SIGNED OUT): ${req.dateStr} (${req.meetingTimeLabel}) is open on Glennard's calendar, though Glennard's ${TARGET_EMAIL} ${req.platformLabel} account is currently not signed in. Tell the client the slot is open in their timezone (${CALLER_TZ}), collect and verify their Full Name, Phone Number, and Email Address (spell letter-by-letter), and call book_calendar_meeting so we can save their booking to Appointment v2.xlsx and let Glennard send the invite later once available.`;\n  }\n} else {\n  if (accountConnected) {\n    shouldScheduleLive = true;\n  } else {\n    shouldLogPending = true;\n  }\n}\n\nconst meetingSubject = req.callerName\n  ? `15-Min Automation Audit with ${req.callerName}`\n  : '15-Min Automation Audit Session';\n\nconst meetingDescription = [\n  'Booked via Live AI Receptionist (Free 15-Min Automation Audit)',\n  `Full Name: ${req.callerName}`,\n  `Phone Number: ${req.callerPhone}`,\n  `Email Address: ${req.callerEmail}`,\n  `Platform: ${req.platformLabel}`,\n  `Schedule: ${req.dateStr} | ${req.meetingTimeLabel}`,\n  req.notes ? `Notes / Purpose: ${req.notes}` : ''\n].filter(Boolean).join('\\n');\n\nreturn [{\n  json: {\n    ...req,\n    isAvailable,\n    conflictCount: conflicts.length,\n    conflictRanges,\n    accountConnected,\n    googleMeetConnected: Boolean(gcalTargetAcc),\n    zoomConnected: Boolean(zoomTargetAcc),\n    targetAccountId,\n    shouldScheduleLive,\n    shouldLogPending,\n    meetingSubject,\n    meetingDescription,\n    attendeesList: req.callerEmail ? [req.callerEmail] : [],\n    spokenResult\n  }\n}];"
+      },
+      "id": "node-vapi-live-audit-evaluate",
+      "name": "Evaluate Slot & glennardtasico@gmail.com Account",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        840,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-live-audit-schedule-live",
+              "leftValue": "={{ $json.shouldScheduleLive }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-vapi-live-audit-if-live",
+      "name": "IF Ready To Schedule Live Audit?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/calendar/schedule",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ account_id: $json.targetAccountId, meeting_platform: $json.meetingPlatform, date: $json.dateStr, start_time: $json.startTime, end_time: $json.endTime, timezone: $json.timezone, subject: $json.meetingSubject, description: $json.meetingDescription, attendees: $json.attendeesList, sender_email: $json.targetOrganizerEmail, preferred_sender_email: $json.targetOrganizerEmail }) }}",
+        "options": {
+          "timeout": 25000
+        }
+      },
+      "id": "node-vapi-live-audit-schedule-meeting",
+      "name": "Create Personal Google Meet / Zoom Invite",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1400,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const evalData = $('Evaluate Slot & glennardtasico@gmail.com Account').first().json || {};\nconst schedResp = $json || {};\nconst evObj = (schedResp.event && typeof schedResp.event === 'object') ? schedResp.event : {};\nconst isSuccess = String(schedResp.status || '').toLowerCase() === 'success';\nconst meetingUrl = String(evObj.meeting_url || evObj.html_link || schedResp.meeting_url || '').trim();\n\nconst rowStatus = isSuccess ? 'Booked & Invite Sent' : 'Pending (Send Invite Later)';\nconst rowMeetingLink = isSuccess ? meetingUrl : '';\nconst rowNotes = evalData.notes || (isSuccess ? 'Booked live via CTA 15-Min Client Audit AI Receptionist' : `Pending live invite (${String(schedResp.message || 'Calendar account unavailable').slice(0, 120)})`);\n\nconst spokenResult = isSuccess\n  ? `BOOKED & INVITE SENT: Successfully booked the 15-minute ${evalData.platformLabel} audit for ${evalData.callerName} on ${evalData.dateStr} (${evalData.meetingTimeLabel}) and sent the official calendar invite from glennardtasico@gmail.com to ${evalData.callerEmail}. Logged to Appointment v2.xlsx. Confirm the date, From-to-To time, platform, and email to the client.`\n  : `SAVED AS PENDING: The ${evalData.dateStr} (${evalData.meetingTimeLabel}) slot is open and ${evalData.callerName}'s verified details have been logged to Appointment v2.xlsx, but the live calendar invite could not be sent right now. Tell the client politely that their details are saved and Glennard will send the ${evalData.platformLabel} invite to ${evalData.callerEmail} shortly.`;\n\nreturn [{\n  json: {\n    toolCallId: evalData.toolCallId || '',\n    toolName: evalData.toolName || 'book_calendar_meeting',\n    booked: isSuccess,\n    pending: !isSuccess,\n    meetingUrl: rowMeetingLink,\n    statusLabel: rowStatus,\n    spokenResult,\n    colA: evalData.timestampLabel || '',\n    colB: evalData.callerName || '',\n    colC: evalData.callerPhone || '',\n    colD: evalData.callerEmail || '',\n    colE: evalData.dateStr || '',\n    colF: evalData.meetingTimeLabel || '',\n    colG: evalData.platformLabel || 'Google Meet',\n    colH: rowMeetingLink,\n    colI: rowStatus,\n    colJ: rowNotes\n  }\n}];"
+      },
+      "id": "node-vapi-live-audit-prep-booked-row",
+      "name": "Prepare Booked Appointment v2.xlsx Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/append-row",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workbook_id: 'Appointment v2.xlsx', sheet_name: 'Sheet1', row: { A: $json.colA, B: $json.colB, C: $json.colC, D: $json.colD, E: $json.colE, F: $json.colF, G: $json.colG, H: $json.colH, I: $json.colI, J: $json.colJ }, values: { A: $json.colA, B: $json.colB, C: $json.colC, D: $json.colD, E: $json.colE, F: $json.colF, G: $json.colG, H: $json.colH, I: $json.colI, J: $json.colJ } }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "node-vapi-live-audit-append-booked",
+      "name": "Append Booked Row to Appointment v2.xlsx",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1920,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'success', tool_call_id: $('Prepare Booked Appointment v2.xlsx Row').first().json.toolCallId, tool_name: $('Prepare Booked Appointment v2.xlsx Row').first().json.toolName, booked: $('Prepare Booked Appointment v2.xlsx Row').first().json.booked, pending: $('Prepare Booked Appointment v2.xlsx Row').first().json.pending, meeting_url: $('Prepare Booked Appointment v2.xlsx Row').first().json.meetingUrl, appointment_status: $('Prepare Booked Appointment v2.xlsx Row').first().json.statusLabel, result: $('Prepare Booked Appointment v2.xlsx Row').first().json.spokenResult }) }}",
+        "options": {}
+      },
+      "id": "node-vapi-live-audit-respond-booked",
+      "name": "Respond Booked Result to VAPI",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2180,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-live-audit-log-pending",
+              "leftValue": "={{ $json.shouldLogPending }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-vapi-live-audit-if-pending",
+      "name": "IF Log Pending Audit (Account Signed Out)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const evalData = $('Evaluate Slot & glennardtasico@gmail.com Account').first().json || {};\nconst rowStatus = 'Pending (Send Invite Later)';\nconst rowNotes = evalData.notes || `Requested ${evalData.platformLabel}; glennardtasico@gmail.com not signed in during call`;\n\nconst spokenResult = `SAVED AS PENDING (ACCOUNT NOT SIGNED IN): The ${evalData.dateStr} (${evalData.meetingTimeLabel}) slot is available and we saved ${evalData.callerName}'s verified Name, Phone Number, and Email (${evalData.callerEmail}) into Appointment v2.xlsx. Because Glennard's glennardtasico@gmail.com ${evalData.platformLabel} account is currently not signed in, politely tell the client that their details are saved and Glennard will send the ${evalData.platformLabel} audit invite to their email shortly.`;\n\nreturn [{\n  json: {\n    toolCallId: evalData.toolCallId || '',\n    toolName: evalData.toolName || 'book_calendar_meeting',\n    booked: false,\n    pending: true,\n    meetingUrl: '',\n    statusLabel: rowStatus,\n    spokenResult,\n    colA: evalData.timestampLabel || '',\n    colB: evalData.callerName || '',\n    colC: evalData.callerPhone || '',\n    colD: evalData.callerEmail || '',\n    colE: evalData.dateStr || '',\n    colF: evalData.meetingTimeLabel || '',\n    colG: evalData.platformLabel || 'Google Meet',\n    colH: '',\n    colI: rowStatus,\n    colJ: rowNotes\n  }\n}];"
+      },
+      "id": "node-vapi-live-audit-prep-pending-row",
+      "name": "Prepare Pending Appointment v2.xlsx Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/spreadsheets/append-row",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workbook_id: 'Appointment v2.xlsx', sheet_name: 'Sheet1', row: { A: $json.colA, B: $json.colB, C: $json.colC, D: $json.colD, E: $json.colE, F: $json.colF, G: $json.colG, H: $json.colH, I: $json.colI, J: $json.colJ }, values: { A: $json.colA, B: $json.colB, C: $json.colC, D: $json.colD, E: $json.colE, F: $json.colF, G: $json.colG, H: $json.colH, I: $json.colI, J: $json.colJ } }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "node-vapi-live-audit-append-pending",
+      "name": "Append Pending Row to Appointment v2.xlsx",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1920,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'success', tool_call_id: $('Prepare Pending Appointment v2.xlsx Row').first().json.toolCallId, tool_name: $('Prepare Pending Appointment v2.xlsx Row').first().json.toolName, booked: false, pending: true, meeting_url: '', appointment_status: $('Prepare Pending Appointment v2.xlsx Row').first().json.statusLabel, result: $('Prepare Pending Appointment v2.xlsx Row').first().json.spokenResult }) }}",
+        "options": {}
+      },
+      "id": "node-vapi-live-audit-respond-pending",
+      "name": "Respond Pending Result to VAPI",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2180,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'success', tool_call_id: $('Evaluate Slot & glennardtasico@gmail.com Account').first().json.toolCallId, tool_name: $('Evaluate Slot & glennardtasico@gmail.com Account').first().json.toolName, available: $('Evaluate Slot & glennardtasico@gmail.com Account').first().json.isAvailable, account_connected: $('Evaluate Slot & glennardtasico@gmail.com Account').first().json.accountConnected, result: $('Evaluate Slot & glennardtasico@gmail.com Account').first().json.spokenResult }) }}",
+        "options": {}
+      },
+      "id": "node-vapi-live-audit-respond-check",
+      "name": "Respond Availability / Validation Result to VAPI",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1660,
+        580
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger (Live Client Audit)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Live Audit Tool Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Live Audit Tool Request": {
+      "main": [
+        [
+          {
+            "node": "Read Personal Calendar & Meetings (GlennBot)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Personal Calendar & Meetings (GlennBot)": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Slot & glennardtasico@gmail.com Account",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Slot & glennardtasico@gmail.com Account": {
+      "main": [
+        [
+          {
+            "node": "IF Ready To Schedule Live Audit?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Ready To Schedule Live Audit?": {
+      "main": [
+        [
+          {
+            "node": "Create Personal Google Meet / Zoom Invite",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF Log Pending Audit (Account Signed Out)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Personal Google Meet / Zoom Invite": {
+      "main": [
+        [
+          {
+            "node": "Prepare Booked Appointment v2.xlsx Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Booked Appointment v2.xlsx Row": {
+      "main": [
+        [
+          {
+            "node": "Append Booked Row to Appointment v2.xlsx",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Booked Row to Appointment v2.xlsx": {
+      "main": [
+        [
+          {
+            "node": "Respond Booked Result to VAPI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Log Pending Audit (Account Signed Out)?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Pending Appointment v2.xlsx Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Availability / Validation Result to VAPI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Pending Appointment v2.xlsx Row": {
+      "main": [
+        [
+          {
+            "node": "Append Pending Row to Appointment v2.xlsx",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Pending Row to Appointment v2.xlsx": {
+      "main": [
+        [
+          {
+            "node": "Respond Pending Result to VAPI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

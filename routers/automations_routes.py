@@ -147,10 +147,20 @@ def _canonical_automation_slot(wf_obj_or_name: Any) -> str:
   or ""
   ).strip().lower()
   raw_id = str(wf_obj_or_name.get("id") or "").strip().lower()
-  wf_json_str = json.dumps(wf_obj_or_name.get("workflow_json") or wf_obj_or_name, ensure_ascii=False).lower()
+  wf_inner = wf_obj_or_name.get("workflow_json") if isinstance(wf_obj_or_name.get("workflow_json"), dict) else wf_obj_or_name
+  wf_inner_no_evts = {k: v for k, v in wf_inner.items() if k != "events"} if isinstance(wf_inner, dict) else wf_inner
+  wf_ev_map = {}
+  if isinstance(wf_obj_or_name.get("events"), dict):
+   wf_ev_map.update(wf_obj_or_name.get("events") or {})
+  if isinstance(wf_inner, dict) and isinstance(wf_inner.get("events"), dict):
+   for _ek, _ev in (wf_inner.get("events") or {}).items():
+    if _ek not in wf_ev_map:
+     wf_ev_map[_ek] = _ev
+  wf_json_str = json.dumps(wf_inner_no_evts, ensure_ascii=False).lower()
  else:
   raw_name = str(wf_obj_or_name or "").strip().lower()
   raw_id = ""
+  wf_ev_map = {}
   wf_json_str = ""
  norm = re.sub(r"[^a-z0-9]+", " ", raw_name).strip()
  if (
@@ -190,7 +200,18 @@ def _canonical_automation_slot(wf_obj_or_name: Any) -> str:
  ):
   return "glennbot_portfolio_paid_customer"
  if (
+ raw_id == "auto_wf_glennbot_live_audit_vapi_booking"
+ or bool(wf_ev_map.get("vapi.live_audit_tool_call", False))
+ or "vapi-live-client-audit-booking" in wf_json_str
+ or "vapi_live_client_audit_booking" in wf_json_str
+ or "vapi.live_audit_tool_call" in wf_json_str
+ or "appointment v2.xlsx" in wf_json_str
+ or ("live" in norm and "audit" in norm and ("vapi" in norm or "booking" in norm or "client" in norm))
+ ):
+  return "glennbot_vapi_live_audit_booking"
+ if (
  raw_id == "auto_wf_glennbot_portfolio_sys05_vapi_booking"
+ or bool(wf_ev_map.get("vapi.tool_call", False))
  or "vapi-calendar-appointment-booking" in wf_json_str
  or "vapi_calendar_appointment_booking" in wf_json_str
  or "appointment.xlsx" in wf_json_str
@@ -3057,24 +3078,41 @@ wait_for_completion: bool = False
     continue
    if event_type == "payment.completed" and not is_paid_customer_wf and not evts.get("payment.completed", False):
     continue
+   wf_slot_now = _canonical_automation_slot(wf)
+   is_vapi_live_audit_wf = (
+   wf_slot_now == "glennbot_vapi_live_audit_booking"
+   or bool(evts.get("vapi.live_audit_tool_call", False))
+   or "vapi.live_audit_tool_call" in raw_wf_low
+   or "vapi-live-client-audit-booking" in raw_wf_low
+   or "appointment v2.xlsx" in raw_wf_low
+   )
    is_vapi_tool_wf = (
-   bool(evts.get("vapi.tool_call", False))
+   not is_vapi_live_audit_wf
+   and (
+   wf_slot_now == "glennbot_vapi_calendar_booking"
+   or bool(evts.get("vapi.tool_call", False))
    or "vapi.tool_call" in raw_wf_low
    or "vapi-calendar-appointment" in raw_wf_low
    or "check_calendar_availability" in raw_wf_low
    or "book_calendar_meeting" in raw_wf_low
    )
+   )
+   is_any_vapi_wf = is_vapi_live_audit_wf or is_vapi_tool_wf
+   if is_vapi_live_audit_wf and event_type not in ("vapi.live_audit_tool_call", "n8n.test"):
+    continue
+   if event_type == "vapi.live_audit_tool_call" and not is_vapi_live_audit_wf and not evts.get("vapi.live_audit_tool_call", False):
+    continue
    if is_vapi_tool_wf and event_type not in ("vapi.tool_call", "n8n.test"):
     continue
    if event_type == "vapi.tool_call" and not is_vapi_tool_wf and not evts.get("vapi.tool_call", False):
     continue
-   if is_voice_wf and not is_vapi_tool_wf and event_type not in ("voice.received", "n8n.test"):
+   if is_voice_wf and not is_any_vapi_wf and event_type not in ("voice.received", "n8n.test"):
     continue
-   if event_type == "voice.received" and (is_vapi_tool_wf or (not is_voice_wf and not evts.get("voice.received", False))):
+   if event_type == "voice.received" and (is_any_vapi_wf or (not is_voice_wf and not evts.get("voice.received", False))):
     continue
    is_comment_wf = (
    not has_explicit_evts
-   and not is_vapi_tool_wf
+   and not is_any_vapi_wf
    and event_type == "comment.received"
    and any(k in raw_wf_low for k in ("comment", "author_name", "author_id", "savvy finds"))
    )
@@ -3083,7 +3121,8 @@ wait_for_completion: bool = False
    or evts.get(event_type, False)
    or (event_type == "email.batch" and (is_batch_email_wf or has_batch_evt))
    or (event_type == "payment.completed" and is_paid_customer_wf)
-   or (event_type == "voice.received" and is_voice_wf and not is_vapi_tool_wf)
+   or (event_type == "voice.received" and is_voice_wf and not is_any_vapi_wf)
+   or (event_type == "vapi.live_audit_tool_call" and is_vapi_live_audit_wf)
    or (event_type == "vapi.tool_call" and is_vapi_tool_wf)
    or (is_sms_evt and evts.get("message.received", False))
    or is_comment_wf
@@ -6996,11 +7035,26 @@ def _resolve_public_portfolio_spreadsheet_sync(
  refresh: bool = False
 ) -> Dict[str, Any]:
  from routers.spreadsheet_routes import _load_spreadsheets_store, _find_workbook_by_query
+ def _is_private_client_workbook(wb_obj: Any) -> bool:
+  if not isinstance(wb_obj, dict):
+   return False
+  t_low = str(wb_obj.get("title") or "").strip().lower()
+  return ("v2" in t_low and "appointment" in t_low) or "live client" in t_low or "live_audit" in t_low
+
+ raw_slot_low = str(slot or "").strip().lower()
+ if "v2" in raw_slot_low or "live_audit" in raw_slot_low or "live-audit" in raw_slot_low:
+  return {
+   "status": "error",
+   "read_only": True,
+   "slot": "private",
+   "message": "Private client spreadsheets are not publicly accessible.",
+  }
+
  norm_slot = _normalize_public_spreadsheet_slot(slot)
  slot_cfg = _PUBLIC_PORTFOLIO_SPREADSHEET_SLOTS[norm_slot]
  wb_query = slot_cfg["workbook_query"]
  store = _load_spreadsheets_store(force_cloud=bool(refresh))
- workbooks = list(store.get("workbooks") or [])
+ workbooks = [w for w in (store.get("workbooks") or []) if not _is_private_client_workbook(w)]
  matched_wb = _find_workbook_by_query(workbooks, wb_query)
  # Fallback for dev/preview containers where Google Drive credentials are not in local .env:
  if not matched_wb:
@@ -7016,8 +7070,9 @@ def _resolve_public_portfolio_spreadsheet_sync(
       _PUBLIC_SPREADSHEET_REMOTE_CACHE["fetched_at"] = now_ts
    except Exception:
     pass
-  matched_wb = _find_workbook_by_query(_PUBLIC_SPREADSHEET_REMOTE_CACHE.get("workbooks") or [], wb_query)
- if not matched_wb:
+  rem_safe = [w for w in (_PUBLIC_SPREADSHEET_REMOTE_CACHE.get("workbooks") or []) if not _is_private_client_workbook(w)]
+  matched_wb = _find_workbook_by_query(rem_safe, wb_query)
+ if not matched_wb or _is_private_client_workbook(matched_wb):
   return {
    "status": "error",
    "read_only": True,

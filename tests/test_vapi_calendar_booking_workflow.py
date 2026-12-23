@@ -20,6 +20,9 @@ from tests.test_rbac_3tier_isolation import MiniASGIClient
 
 
 WORKFLOW_JSON_PATH = os.path.join(ROOT_DIR, "VAPI_Calendar_Appointment_Booking_Workflow.json")
+LIVE_AUDIT_WORKFLOW_JSON_PATH = os.path.join(ROOT_DIR, "VAPI_Live_Client_Audit_Booking_Workflow.json")
+DEMO_HOST_EMAIL = "glennard.tasico.va@gmail.com"
+LIVE_AUDIT_HOST_EMAIL = "glennardtasico@gmail.com"
 
 
 def _mock_http_response(status_code=200, payload=None):
@@ -42,6 +45,8 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         cls.hdr_admin = {"X-GlennBot-Session": cls.admin_tok}
         with open(WORKFLOW_JSON_PATH, "r", encoding="utf-8") as f:
             cls.workflow_json = json.load(f)
+        with open(LIVE_AUDIT_WORKFLOW_JSON_PATH, "r", encoding="utf-8") as f:
+            cls.live_audit_workflow_json = json.load(f)
 
     def setUp(self):
         vapi_routes._VAPI_ASSISTANT_CACHE.update({"assistant_id": "", "fetched_at": 0.0, "data": None})
@@ -50,13 +55,23 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         raw_text = json.dumps(self.workflow_json)
         self.assertIn("gb_live_YOUR_GLENNBOT_API_KEY", raw_text)
         self.assertIn("Appointment.xlsx", raw_text)
-        self.assertIn("glennardtasico@gmail.com", raw_text)
+        self.assertIn(DEMO_HOST_EMAIL, raw_text)
         self.assertNotIn("9c62a40e-baa9-4032-aa2d-c57125ee8ea3", raw_text)
 
         analysis = internal_routes._analyze_n8n_workflow_json(self.workflow_json)
         events = analysis.get("events") or {}
         self.assertTrue(events.get("vapi.tool_call"), "Must classify as vapi.tool_call=True")
+        self.assertFalse(events.get("vapi.live_audit_tool_call"), "SYS-05 demo must NOT classify as live_audit")
         self.assertFalse(events.get("calendar.scheduled"), "Must NOT misfire on calendar.scheduled")
+
+        live_raw = json.dumps(self.live_audit_workflow_json)
+        self.assertIn("gb_live_YOUR_GLENNBOT_API_KEY", live_raw)
+        self.assertIn("Appointment v2.xlsx", live_raw)
+        self.assertIn(LIVE_AUDIT_HOST_EMAIL, live_raw)
+        live_analysis = internal_routes._analyze_n8n_workflow_json(self.live_audit_workflow_json)
+        live_events = live_analysis.get("events") or {}
+        self.assertTrue(live_events.get("vapi.live_audit_tool_call"), "Live Audit JSON must classify as vapi.live_audit_tool_call=True")
+        self.assertFalse(live_events.get("vapi.tool_call"), "Live Audit JSON must NOT misfire on SYS-05 vapi.tool_call")
 
     def test_02_webhook_auth_size_cap_and_paused_workflow_invariant(self):
         fake_env = {
@@ -126,7 +141,16 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
                 mock_append.assert_not_called()
                 mock_sched.assert_not_called()
 
-    def _run_native_workflow(self, tool_name, arguments, cal_events, cal_accounts, schedule_side_effect=None):
+    def _run_native_workflow(
+        self,
+        tool_name,
+        arguments,
+        cal_events,
+        cal_accounts,
+        schedule_side_effect=None,
+        workflow_json=None,
+        event_type="vapi.tool_call",
+    ):
         captured_appends = []
         captured_schedules = []
 
@@ -175,22 +199,27 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
             patch("routers.calendar_booking_routes._schedule_composio_calendar_event_sync", side_effect=_fake_schedule),
         ):
             res = auto_routes._execute_n8n_workflow_json_natively(
-                self.workflow_json,
-                "vapi.tool_call",
+                workflow_json or self.workflow_json,
+                event_type,
                 event_data,
                 is_test_run=False,
             )
         return res, captured_schedules, captured_appends
 
     def test_03_availability_conflict_and_from_to_validation(self):
+        from datetime import datetime, timedelta
+        from core.config import MANILA_TZ
+
+        target_date = (datetime.now(MANILA_TZ) + timedelta(days=2)).strftime("%Y-%m-%d")
         busy_events = [
             {
                 "id": "ev_busy_1",
                 "account_id": "cal_gcal_glennard",
                 "provider": "google_calendar",
-                "subject": "Existing Client Call",
-                "start_iso": "2026-12-23T10:00:00+08:00",
-                "end_iso": "2026-12-23T11:00:00+08:00",
+                "email_address": DEMO_HOST_EMAIL,
+                "subject": "Existing Demo Call",
+                "start_iso": f"{target_date}T10:00:00+08:00",
+                "end_iso": f"{target_date}T11:00:00+08:00",
                 "status": "confirmed",
                 "availability": "busy",
             }
@@ -199,7 +228,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
             {
                 "id": "cal_gcal_glennard",
                 "provider": "google_calendar",
-                "email_address": "glennardtasico@gmail.com",
+                "email_address": DEMO_HOST_EMAIL,
                 "composio_connection_id": "ca_gcal_live_001",
             }
         ]
@@ -207,7 +236,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         # 1. Overlapping slot (10:30 - 11:30 overlaps 10:00 - 11:00) -> NOT AVAILABLE
         res_busy, scheds, appends = self._run_native_workflow(
             "check_calendar_availability",
-            {"date": "2026-12-23", "start_time": "10:30", "end_time": "11:30", "meeting_platform": "google_meet"},
+            {"date": target_date, "start_time": "10:30", "end_time": "11:30", "meeting_platform": "google_meet"},
             busy_events,
             signed_in_accounts,
         )
@@ -221,7 +250,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         # 2. Missing end_time (must enforce From -> To, no fixed duration!)
         res_no_end, scheds2, appends2 = self._run_native_workflow(
             "check_calendar_availability",
-            {"date": "2026-12-23", "start_time": "14:00", "meeting_platform": "google_meet"},
+            {"date": target_date, "start_time": "14:00", "meeting_platform": "google_meet"},
             busy_events,
             signed_in_accounts,
         )
@@ -233,7 +262,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         # 3. Free slot (14:00 - 15:30) -> AVAILABLE
         res_ok, scheds3, appends3 = self._run_native_workflow(
             "check_calendar_availability",
-            {"date": "2026-12-23", "start_time": "14:00", "end_time": "15:30", "meeting_platform": "google_meet"},
+            {"date": target_date, "start_time": "14:00", "end_time": "15:30", "meeting_platform": "google_meet"},
             busy_events,
             signed_in_accounts,
         )
@@ -249,13 +278,13 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
             {
                 "id": "cal_gcal_glennard",
                 "provider": "google_calendar",
-                "email_address": "glennardtasico@gmail.com",
+                "email_address": DEMO_HOST_EMAIL,
                 "composio_connection_id": "ca_gcal_live_001",
             },
             {
                 "id": "cal_zoom_glennard",
                 "provider": "zoom",
-                "email_address": "glennardtasico@gmail.com",
+                "email_address": DEMO_HOST_EMAIL,
                 "composio_connection_id": "ca_zoom_live_002",
             },
         ]
@@ -290,7 +319,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         self.assertEqual(s_body["start_time"], "14:00")
         self.assertEqual(s_body["end_time"], "15:30")
         self.assertEqual(s_body["attendees"], ["maria.santos@example.com"])
-        self.assertEqual(s_body["sender_email"], "glennardtasico@gmail.com")
+        self.assertEqual(s_body["sender_email"], DEMO_HOST_EMAIL)
 
         self.assertEqual(len(appends_gm), 1)
         a_body = appends_gm[0]
@@ -422,7 +451,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
                         {
                             "id": "cal_gcal_glennard",
                             "provider": "google_calendar",
-                            "email_address": "glennardtasico@gmail.com",
+                            "email_address": DEMO_HOST_EMAIL,
                             "composio_connection_id": "ca_gcal_live_001",
                         }
                     ],
@@ -534,7 +563,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
             {
                 "id": "cal_gcal_glennard",
                 "provider": "google_calendar",
-                "email_address": "glennardtasico@gmail.com",
+                "email_address": DEMO_HOST_EMAIL,
                 "composio_connection_id": "ca_gcal_live_001",
             }
         ]
@@ -589,7 +618,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
             {
                 "id": "cal_gcal_glennard",
                 "provider": "google_calendar",
-                "email_address": "glennardtasico@gmail.com",
+                "email_address": DEMO_HOST_EMAIL,
                 "composio_connection_id": "ca_gcal_live_001",
             }
         ]
@@ -721,9 +750,9 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
                 {
                     "accounts": [
                         {
-                            "id": "cal_gcal_glennard",
+                            "id": "cal_gcal_glennard_va",
                             "provider": "google_calendar",
-                            "email_address": "glennardtasico@gmail.com",
+                            "email_address": DEMO_HOST_EMAIL,
                             "composio_connection_id": "ca_live_gcal_01",
                         }
                     ]
@@ -743,6 +772,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
             self.assertEqual(cfg_body["assistant_id"], "asst_sys05_test_999")
             self.assertTrue(cfg_body["booking_automation_active"])
             self.assertTrue(cfg_body["calendar_connected"])
+            self.assertEqual(cfg_body["calendar_host_email"], DEMO_HOST_EMAIL)
             self.assertNotIn("priv_super_secret_must_never_leak", raw_cfg)
             self.assertNotIn("whsec_must_never_leak_999", raw_cfg)
             self.assertNotIn("private_key", raw_cfg.lower())
@@ -780,8 +810,173 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
             # 4. Whitelist check: non-whitelisted workbook slot never loads Accounts.xlsx
             self.assertEqual(auto_routes._normalize_public_spreadsheet_slot("Accounts.xlsx"), "sys02")
 
+    def test_11_dual_track_live_audit_workflow_isolation_and_appointment_v2_privacy(self):
+        import routers.spreadsheet_routes as sheet_routes
+        from datetime import datetime, timedelta
+        from core.config import MANILA_TZ
+
+        target_date = (datetime.now(MANILA_TZ) + timedelta(days=3)).strftime("%Y-%m-%d")
+
+        # 1. Separate canonical slots so both workflows coexist in Automations Canvas without overwriting each other
+        slot_demo = auto_routes._canonical_automation_slot({
+            "id": "wf_demo",
+            "name": self.workflow_json["name"],
+            "workflow_json": self.workflow_json,
+        })
+        slot_live = auto_routes._canonical_automation_slot({
+            "id": "wf_live",
+            "name": self.live_audit_workflow_json["name"],
+            "workflow_json": self.live_audit_workflow_json,
+        })
+        self.assertEqual(slot_demo, "glennbot_vapi_calendar_booking")
+        self.assertEqual(slot_live, "glennbot_vapi_live_audit_booking")
+
+        # 2. Exact .xlsx lookup NEVER fuzzy-matches Appointment v2.xlsx when querying Appointment.xlsx!
+        only_v2 = [{"id": "wb_v2", "title": "Appointment v2.xlsx", "sheets": []}]
+        self.assertIsNone(sheet_routes._find_workbook_by_query(only_v2, "Appointment.xlsx"))
+        self.assertIsNotNone(sheet_routes._find_workbook_by_query(only_v2, "Appointment v2.xlsx"))
+        only_v1 = [{"id": "wb_v1", "title": "Appointment.xlsx", "sheets": []}]
+        self.assertIsNone(sheet_routes._find_workbook_by_query(only_v1, "Appointment v2.xlsx"))
+
+        # 3. Public spreadsheet endpoint NEVER exposes Appointment v2.xlsx (even if Appointment.xlsx is missing or requested directly)
+        with patch.object(sheet_routes, "_load_spreadsheets_store", return_value={"workbooks": only_v2}):
+            r_v2_direct = self.client.get("/api/v1/automations/public-spreadsheet?slot=Appointment%20v2.xlsx")
+            self.assertEqual(r_v2_direct.status_code, 404)
+            r_live_slot = self.client.get("/api/v1/automations/public-spreadsheet?slot=live_audit")
+            self.assertEqual(r_live_slot.status_code, 404)
+
+        # 4. Live Client Audit workflow schedules on glennardtasico@gmail.com, appends to Appointment v2.xlsx,
+        #    and IGNORES dummy events sitting on glennard.tasico.va@gmail.com at the exact same time!
+        both_accounts = [
+            {
+                "id": "cal_demo_va_gcal",
+                "provider": "google_calendar",
+                "email_address": DEMO_HOST_EMAIL,
+                "composio_connection_id": "ca_demo_va_01",
+            },
+            {
+                "id": "cal_real_personal_gcal",
+                "provider": "google_calendar",
+                "email_address": LIVE_AUDIT_HOST_EMAIL,
+                "composio_connection_id": "ca_real_personal_01",
+            },
+        ]
+        dummy_only_busy = [
+            {
+                "id": "ev_dummy_busy_same_time",
+                "account_id": "cal_demo_va_gcal",
+                "provider": "google_calendar",
+                "email_address": DEMO_HOST_EMAIL,
+                "subject": "Dummy Demo Call",
+                "start_iso": f"{target_date}T10:00:00+08:00",
+                "end_iso": f"{target_date}T10:15:00+08:00",
+                "status": "confirmed",
+                "availability": "busy",
+            }
+        ]
+        res_live, scheds_live, appends_live = self._run_native_workflow(
+            "book_calendar_meeting",
+            {
+                "date": target_date,
+                "start_time": "10:00",
+                "end_time": "10:15",
+                "timezone": "Asia/Manila",
+                "meeting_platform": "google_meet",
+                "caller_name": "Real VIP Client",
+                "phone": "+639178889999",
+                "email": "vip.client@realcompany.com",
+                "notes": "15-Min Free AI Workflow Audit",
+            },
+            dummy_only_busy,
+            both_accounts,
+            workflow_json=self.live_audit_workflow_json,
+            event_type="vapi.live_audit_tool_call",
+        )
+        wh_live = res_live.get("webhook_response") or {}
+        self.assertTrue(wh_live.get("booked"))
+        self.assertEqual(len(scheds_live), 1)
+        self.assertEqual(scheds_live[0]["body"]["account_id"], "cal_real_personal_gcal")
+        self.assertEqual(scheds_live[0]["body"]["sender_email"], LIVE_AUDIT_HOST_EMAIL)
+        self.assertEqual(len(appends_live), 1)
+        self.assertEqual(appends_live[0]["workbook_id"], "Appointment v2.xlsx")
+        self.assertEqual(appends_live[0]["row"]["B"], "Real VIP Client")
+        self.assertEqual(appends_live[0]["row"]["D"], "vip.client@realcompany.com")
+
+        # 5. Simultaneous active workflows: /api/webhooks/vapi/live-audit-tool-calls ONLY fires Live Audit,
+        #    while /api/webhooks/vapi/tool-calls ONLY fires SYS-05 Demo (zero cross-triggering!)
+        fake_env = {
+            "VAPI_PRIVATE_KEY": "priv_dual_key",
+            "VAPI_TOOL_WEBHOOK_SECRET": "dual_secret_999",
+        }
+        demo_entry = {
+            "id": "wf_demo_active",
+            "name": self.workflow_json["name"],
+            "active": True,
+            "events": {"vapi.tool_call": True, "vapi.live_audit_tool_call": False},
+            "workflow_json": self.workflow_json,
+        }
+        live_entry = {
+            "id": "wf_live_active",
+            "name": self.live_audit_workflow_json["name"],
+            "active": True,
+            "events": {"vapi.live_audit_tool_call": True, "vapi.tool_call": False},
+            "workflow_json": self.live_audit_workflow_json,
+        }
+        payload_check = {
+            "message": {
+                "type": "tool-calls",
+                "call": {"id": "call_dual_test"},
+                "toolCallList": [
+                    {
+                        "id": "tc_dual_1",
+                        "type": "function",
+                        "function": {
+                            "name": "check_calendar_availability",
+                            "arguments": {
+                                "date": target_date,
+                                "start_time": "10:00",
+                                "end_time": "10:15",
+                                "meeting_platform": "google_meet",
+                            },
+                        },
+                    }
+                ],
+            }
+        }
+        with (
+            patch.dict(os.environ, fake_env, clear=False),
+            patch.dict(auto_routes.AUTOMATIONS_CANVAS_STATE, {"workflows": [demo_entry, live_entry], "executions": []}, clear=False),
+            patch.object(auto_routes, "_load_automations_canvas_state", return_value=auto_routes.AUTOMATIONS_CANVAS_STATE),
+            patch.object(auto_routes, "_save_automations_canvas_state", return_value=True),
+            patch.object(cal_sync_routes, "_load_calendar_hub_state", return_value=None),
+            patch.object(cal_sync_routes, "_sync_external_composio_calendar_events", return_value=None),
+            patch.dict(
+                cal_sync_routes.CALENDAR_HUB_STATE,
+                {"accounts": both_accounts, "events": dummy_only_busy, "last_live_sync_ts": 9999999999.0},
+                clear=False,
+            ),
+        ):
+            # Demo webhook sees the dummy conflict on glennard.tasico.va@gmail.com -> NOT AVAILABLE
+            r_demo = self.client.post(
+                "/api/webhooks/vapi/tool-calls",
+                headers={"x-vapi-secret": "dual_secret_999"},
+                json=payload_check,
+            )
+            self.assertEqual(r_demo.status_code, 200)
+            self.assertIn("NOT AVAILABLE", r_demo.json()["results"][0]["result"])
+
+            # Live Audit webhook checks glennardtasico@gmail.com (which is free!) -> AVAILABLE
+            r_live = self.client.post(
+                "/api/webhooks/vapi/live-audit-tool-calls",
+                headers={"x-vapi-secret": "dual_secret_999"},
+                json=payload_check,
+            )
+            self.assertEqual(r_live.status_code, 200)
+            self.assertIn("AVAILABLE:", r_live.json()["results"][0]["result"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 
 

@@ -39,6 +39,7 @@ def _get_vapi_env_config() -> Dict[str, str]:
         "private_key": str(os.getenv("VAPI_PRIVATE_KEY") or "").strip(),
         "public_key": str(os.getenv("VAPI_PUBLIC_KEY") or "").strip(),
         "assistant_id": str(os.getenv("VAPI_ASSISTANT_ID") or "").strip(),
+        "live_audit_assistant_id": str(os.getenv("VAPI_LIVE_AUDIT_ASSISTANT_ID") or "").strip(),
     }
 
 
@@ -1789,13 +1790,20 @@ def dispatch_vapi_tool_call_via_workflow(
     call_meta: Optional[Dict[str, Any]] = None,
     automations_exec_fn: Optional[Callable[..., List[Dict[str, Any]]]] = None,
     n8n_dispatch_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+    event_type: str = "vapi.tool_call",
 ) -> Dict[str, Any]:
     """
     Pure JSON-Driven VAPI Tool Bridge (ZERO booking/business logic in Python):
-    1) Executes Active `vapi.tool_call` workflow in Automations Modal (wait_for_completion=True).
-    2) Otherwise dispatches `vapi.tool_call` to Enabled external n8n workflow (`Respond to Webhook`).
+    1) Executes Active workflow matching `event_type` (`vapi.tool_call` for SYS-05 Demo,
+       or `vapi.live_audit_tool_call` for CTA Live Client Audit) in Automations Modal.
+    2) Otherwise dispatches `event_type` to Enabled external n8n workflow (`Respond to Webhook`).
     3) If paused/uninstalled in BOTH, executes NOTHING and returns a clean inactive tool result.
     """
+    norm_event_type = (
+        "vapi.live_audit_tool_call"
+        if str(event_type or "").strip().lower() in ("vapi.live_audit_tool_call", "live_audit", "live-audit", "audit", "cta")
+        else "vapi.tool_call"
+    )
     tc_id = str(tool_call.get("id") or "tc_1").strip()
     tc_name = str(tool_call.get("name") or "").strip()
     args_dict = tool_call.get("arguments") if isinstance(tool_call.get("arguments"), dict) else {}
@@ -1804,7 +1812,7 @@ def dispatch_vapi_tool_call_via_workflow(
 
     event_payload: Dict[str, Any] = {
         **args_dict,
-        "event": "vapi.tool_call",
+        "event": norm_event_type,
         "tool_call_id": tc_id,
         "tool_name": tc_name,
         "arguments": dict(args_dict),
@@ -1818,7 +1826,7 @@ def dispatch_vapi_tool_call_via_workflow(
         from routers.automations_routes import _execute_active_dashboard_automations_for_event
         automations_exec_fn = _execute_active_dashboard_automations_for_event
 
-    auto_results = automations_exec_fn("vapi.tool_call", event_payload, wait_for_completion=True) or []
+    auto_results = automations_exec_fn(norm_event_type, event_payload, wait_for_completion=True) or []
     if auto_results:
         first_auto = auto_results[0] if isinstance(auto_results[0], dict) else {}
         wh_resp = first_auto.get("webhook_response")
@@ -1838,7 +1846,7 @@ def dispatch_vapi_tool_call_via_workflow(
         from routers.internal_api_routes import _dispatch_outbound_n8n_webhook_sync
         n8n_dispatch_fn = _dispatch_outbound_n8n_webhook_sync
 
-    n8n_res = n8n_dispatch_fn("vapi.tool_call", event_payload) or {}
+    n8n_res = n8n_dispatch_fn(norm_event_type, event_payload) or {}
     if n8n_res.get("dispatched"):
         resp_json = n8n_res.get("response_json")
         if not isinstance(resp_json, dict):
@@ -1865,13 +1873,10 @@ def dispatch_vapi_tool_call_via_workflow(
     }
 
 
-@router.post("/api/webhooks/vapi/tool-calls")
-async def api_vapi_tool_calls_webhook(request: Request):
-    """
-    Generic VAPI Server Tool webhook receiver.
-    Validates shared secret header, emits `vapi.tool_call` to Active Automations Modal
-    or Enabled n8n JSON workflow, and returns VAPI's `{results: [{toolCallId, result}]}` contract.
-    """
+async def _handle_vapi_tool_calls_webhook(
+    request: Request,
+    forced_event_type: str = "",
+):
     cfg = _get_vapi_env_config()
     expected_secret = _get_vapi_tool_webhook_secret(cfg)
     if expected_secret:
@@ -1912,23 +1917,67 @@ async def api_vapi_tool_calls_webhook(request: Request):
     if not tool_calls:
         return {"status": "ignored", "results": []}
 
+    resolved_event_type = str(forced_event_type or "").strip()
+    if not resolved_event_type:
+        channel_q = str(request.query_params.get("channel") or "").strip().lower()
+        live_audit_asst = str(cfg.get("live_audit_assistant_id") or "").strip()
+        demo_asst = str(cfg.get("assistant_id") or "").strip()
+        call_asst = str((call_meta or {}).get("assistantId") or "").strip()
+        if channel_q in ("live_audit", "live-audit", "audit", "cta", "client"):
+            resolved_event_type = "vapi.live_audit_tool_call"
+        elif live_audit_asst and call_asst and call_asst == live_audit_asst and live_audit_asst != demo_asst:
+            resolved_event_type = "vapi.live_audit_tool_call"
+        else:
+            resolved_event_type = "vapi.tool_call"
+
     results: List[Dict[str, Any]] = []
     for tc in tool_calls:
-        res_item = await run_in_threadpool(lambda _tc=tc: dispatch_vapi_tool_call_via_workflow(_tc, call_meta))
+        res_item = await run_in_threadpool(
+            lambda _tc=tc, _ev=resolved_event_type: dispatch_vapi_tool_call_via_workflow(
+                _tc,
+                call_meta,
+                event_type=_ev,
+            )
+        )
         results.append(res_item)
 
     return {"results": results}
 
 
+@router.post("/api/webhooks/vapi/tool-calls")
+async def api_vapi_tool_calls_webhook(request: Request):
+    """
+    Generic VAPI Server Tool webhook receiver (SYS-05 Demo default, or Live Audit when
+    `?channel=live_audit` or `VAPI_LIVE_AUDIT_ASSISTANT_ID` matches).
+    """
+    return await _handle_vapi_tool_calls_webhook(request, forced_event_type="")
+
+
+@router.post("/api/webhooks/vapi/live-audit-tool-calls")
+async def api_vapi_live_audit_tool_calls_webhook(request: Request):
+    """
+    Dedicated VAPI Server Tool webhook receiver for the Portfolio CTA
+    ('Book a Free 15-Min Audit with My AI Receptionist'). Strictly emits
+    `vapi.live_audit_tool_call` so real client bookings target glennardtasico@gmail.com
+    and Appointment v2.xlsx with zero overlap with SYS-05 demo bookings.
+    """
+    return await _handle_vapi_tool_calls_webhook(request, forced_event_type="vapi.live_audit_tool_call")
+
+
 def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
     """
-    Computes strictly browser-safe public status for Portfolio SYS-05 (VAPI Live Appointment Booking).
+    Computes strictly browser-safe public status for BOTH:
+    1. Portfolio SYS-05 Demo Showcase (glennard.tasico.va@gmail.com + Appointment.xlsx + Workflow/JSON)
+    2. Portfolio CTA Live Client Audit (glennardtasico@gmail.com + Privacy-Masked Calendar ONLY —
+       ZERO Appointment v2.xlsx, ZERO Workflow Viewer, ZERO Copy JSON exposed).
     NEVER exposes VAPI_PRIVATE_KEY, VAPI_TOOL_WEBHOOK_SECRET, internal API keys, call logs, or PII.
     """
     cfg = _get_vapi_env_config()
     public_key = str(cfg.get("public_key") or "").strip()
     assistant_id = str(cfg.get("assistant_id") or "").strip()
+    live_audit_assistant_id = str(cfg.get("live_audit_assistant_id") or "").strip()
     can_start_web_call = bool(public_key and assistant_id)
+    can_start_live_audit_call = bool(public_key and (live_audit_assistant_id or assistant_id))
 
     assistant_name = "Riley"
     cached_data = _VAPI_ASSISTANT_CACHE.get("data")
@@ -1936,6 +1985,7 @@ def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
         assistant_name = str(cached_data.get("name") or "").strip()
 
     has_active_automations_modal = False
+    has_live_audit_automations_modal = False
     try:
         from routers.automations_routes import (
             _canonical_automation_slot,
@@ -1948,17 +1998,25 @@ def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
             ev_map = wf.get("events") if isinstance(wf.get("events"), dict) else {}
             wf_json = wf.get("workflow_json") if isinstance(wf.get("workflow_json"), dict) else {}
             wf_ev_map = wf_json.get("events") if isinstance(wf_json.get("events"), dict) else {}
+            slot_name = _canonical_automation_slot(wf)
             if (
-                bool(ev_map.get("vapi.tool_call"))
+                slot_name == "glennbot_vapi_live_audit_booking"
+                or bool(ev_map.get("vapi.live_audit_tool_call"))
+                or bool(wf_ev_map.get("vapi.live_audit_tool_call"))
+            ):
+                has_live_audit_automations_modal = True
+            elif (
+                slot_name == "glennbot_vapi_calendar_booking"
+                or bool(ev_map.get("vapi.tool_call"))
                 or bool(wf_ev_map.get("vapi.tool_call"))
-                or _canonical_automation_slot(wf) == "glennbot_vapi_calendar_booking"
             ):
                 has_active_automations_modal = True
-                break
     except Exception:
         has_active_automations_modal = False
+        has_live_audit_automations_modal = False
 
     has_active_n8n = False
+    has_live_audit_n8n = False
     try:
         from routers.internal_api_routes import _load_internal_api_state
         api_state = _load_internal_api_state(force_cloud=False) or {}
@@ -1968,38 +2026,58 @@ def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
             ev_map = n8n_w.get("events") if isinstance(n8n_w.get("events"), dict) else {}
             wf_str = json.dumps(n8n_w.get("workflow_json") or {}, ensure_ascii=False).lower()
             if (
+                bool(ev_map.get("vapi.live_audit_tool_call"))
+                or "vapi-live-client-audit-booking" in wf_str
+                or "appointment v2.xlsx" in wf_str
+            ):
+                has_live_audit_n8n = True
+            elif (
                 bool(ev_map.get("vapi.tool_call"))
                 or "vapi-calendar-appointment-booking" in wf_str
                 or "book_calendar_meeting" in wf_str
             ):
                 has_active_n8n = True
-                break
     except Exception:
         has_active_n8n = False
+        has_live_audit_n8n = False
 
     calendar_connected = False
     calendar_providers: List[str] = []
+    live_audit_calendar_connected = False
+    live_audit_calendar_providers: List[str] = []
     try:
         from routers.calendar_sync_routes import (
             CALENDAR_HUB_STATE,
+            PORTFOLIO_LIVE_AUDIT_HOST_EMAIL,
             PORTFOLIO_SYS05_HOST_EMAIL,
+            _is_portfolio_live_audit_host_calendar_account,
             _is_portfolio_sys05_host_calendar_account,
             _load_calendar_hub_state,
         )
         _load_calendar_hub_state()
         seen_cal_provs = set()
+        seen_live_provs = set()
         for acc in (CALENDAR_HUB_STATE.get("accounts") or []):
+            prov = str(acc.get("provider") or "").strip().lower()
             if _is_portfolio_sys05_host_calendar_account(acc):
-                prov = str(acc.get("provider") or "").strip().lower()
                 if prov and prov not in seen_cal_provs:
                     seen_cal_provs.add(prov)
                     calendar_providers.append(prov)
                 calendar_connected = True
+            if _is_portfolio_live_audit_host_calendar_account(acc):
+                if prov and prov not in seen_live_provs:
+                    seen_live_provs.add(prov)
+                    live_audit_calendar_providers.append(prov)
+                live_audit_calendar_connected = True
         calendar_providers.sort()
+        live_audit_calendar_providers.sort()
     except Exception:
         calendar_connected = False
         calendar_providers = []
-        PORTFOLIO_SYS05_HOST_EMAIL = "glennardtasico@gmail.com"
+        live_audit_calendar_connected = False
+        live_audit_calendar_providers = []
+        PORTFOLIO_SYS05_HOST_EMAIL = "glennard.tasico.va@gmail.com"
+        PORTFOLIO_LIVE_AUDIT_HOST_EMAIL = "glennardtasico@gmail.com"
 
     return {
         "status": "success",
@@ -2024,6 +2102,22 @@ def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
             "calendar_viewer": "/api/v1/portfolio/calendar/viewer",
             "calendar_json": "/api/v1/portfolio/calendar/appointments",
         },
+        "live_audit": {
+            "configured": can_start_live_audit_call,
+            "public_key": public_key,
+            "assistant_id": live_audit_assistant_id or assistant_id,
+            "dedicated_assistant_configured": bool(live_audit_assistant_id),
+            "booking_automation_active": bool(has_live_audit_automations_modal or has_live_audit_n8n),
+            "has_active_automations_modal": has_live_audit_automations_modal,
+            "has_active_n8n": has_live_audit_n8n,
+            "calendar_connected": live_audit_calendar_connected,
+            "calendar_host_email": PORTFOLIO_LIVE_AUDIT_HOST_EMAIL,
+            "calendar_providers": live_audit_calendar_providers,
+            "privacy_protected": True,
+            "supported_platforms": ["google_meet", "zoom"],
+            "calendar_viewer_url": "/api/v1/portfolio/live-audit/calendar/viewer",
+            "calendar_json_url": "/api/v1/portfolio/live-audit/calendar/appointments",
+        },
     }
 
 
@@ -2031,9 +2125,10 @@ def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
 @router.get("/api/v1/portfolio/vapi/config")
 async def api_portfolio_vapi_public_config():
     """
-    Public Read-Only showcase config for Portfolio SYS-05 (VAPI Live Appointment Booking).
+    Public Read-Only showcase config for Portfolio SYS-05 (VAPI Live Appointment Booking)
+    and Portfolio CTA ('Book a Free 15-Min Audit with My AI Receptionist').
     Exposes strictly browser-safe VAPI WebRTC public_key, assistant_id, live workflow status,
-    and SYS-05 bubble-menu viewer URLs. Never exposes VAPI_PRIVATE_KEY or private call data.
+    and safe viewer URLs. Never exposes VAPI_PRIVATE_KEY, private spreadsheets, or client PII.
     """
     return await run_in_threadpool(_build_portfolio_vapi_showcase_status)
 

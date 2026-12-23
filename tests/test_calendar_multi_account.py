@@ -458,9 +458,17 @@ class TestCalendarMultiAccountSupport(unittest.TestCase):
             ],
         )
 
-    def test_portfolio_sys05_remains_locked_to_glennardtasico_gmail_with_multi_accounts(self):
+    def test_portfolio_sys05_remains_locked_to_host_emails_with_multi_accounts(self):
         cal_routes.CALENDAR_HUB_STATE["last_live_sync_ts"] = 9999999999.0
         cal_routes.CALENDAR_HUB_STATE["accounts"] = [
+            {
+                "id": "cal_gcal_demo_va",
+                "provider": "google_calendar",
+                "toolkit_slug": "googlecalendar",
+                "email_address": "glennard.tasico.va@gmail.com",
+                "composio_entity_id": "glennbot_cal_google_calendar_demo_va",
+                "status": "ACTIVE",
+            },
             {
                 "id": "cal_gcal_host",
                 "provider": "google_calendar",
@@ -488,13 +496,24 @@ class TestCalendarMultiAccountSupport(unittest.TestCase):
         ]
         cal_routes.CALENDAR_HUB_STATE["events"] = [
             {
+                "id": "ev_demo_va",
+                "account_id": "cal_gcal_demo_va",
+                "provider": "google_calendar",
+                "email_address": "glennard.tasico.va@gmail.com",
+                "subject": "SYS-05 Demo Slot",
+                "start_iso": "2026-12-24T09:00:00+08:00",
+                "end_iso": "2026-12-24T10:00:00+08:00",
+                "meeting_platform": "google_meet",
+                "status": "confirmed",
+            },
+            {
                 "id": "ev_host",
                 "account_id": "cal_gcal_host",
                 "provider": "google_calendar",
                 "email_address": "glennardtasico@gmail.com",
-                "subject": "Public Host Slot",
+                "subject": "Real Client Audit: Private Name",
                 "start_iso": "2026-12-24T10:00:00+08:00",
-                "end_iso": "2026-12-24T11:00:00+08:00",
+                "end_iso": "2026-12-24T10:15:00+08:00",
                 "meeting_platform": "google_meet",
                 "status": "confirmed",
             },
@@ -523,11 +542,19 @@ class TestCalendarMultiAccountSupport(unittest.TestCase):
         ]
 
         with patch.object(cal_routes, "_sync_external_composio_calendar_events", return_value=None):
-            payload = cal_routes._build_portfolio_sys05_calendar_payload_sync()
+            demo_payload = cal_routes._build_portfolio_sys05_calendar_payload_sync()
+            live_payload = cal_routes._build_portfolio_live_audit_calendar_payload_sync()
 
-        self.assertEqual(len(payload["events"]), 1)
-        self.assertEqual(payload["events"][0]["subject"], "Public Host Slot")
-        self.assertEqual(payload["host_email"], "glennardtasico@gmail.com")
+        # SYS-05 Demo strictly locked to glennard.tasico.va@gmail.com
+        self.assertEqual(len(demo_payload["events"]), 1)
+        self.assertEqual(demo_payload["events"][0]["subject"], "SYS-05 Demo Slot")
+        self.assertEqual(demo_payload["host_email"], "glennard.tasico.va@gmail.com")
+
+        # CTA Live Audit strictly locked to glennardtasico@gmail.com with client PII masked
+        self.assertEqual(len(live_payload["events"]), 1)
+        self.assertEqual(live_payload["host_email"], "glennardtasico@gmail.com")
+        self.assertEqual(live_payload["events"][0]["subject"], "Reserved 15-Min Audit • Google Meet")
+        self.assertNotIn("Private Name", str(live_payload))
 
     def test_schedule_modal_template_and_js_contain_multi_account_picker(self):
         root = pathlib.Path(__file__).resolve().parent.parent

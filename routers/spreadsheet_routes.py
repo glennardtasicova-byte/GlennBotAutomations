@@ -4067,6 +4067,7 @@ def _find_workbook_by_query(workbooks: List[Dict[str, Any]], query: str) -> Opti
   )
   is_partial = (
   not is_exact
+  and not q_low.endswith((".xlsx", ".xls"))
   and bool(q_stem)
   and (q_low in title_low or q_stem in title_stem)
   )

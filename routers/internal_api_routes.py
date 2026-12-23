@@ -131,7 +131,8 @@ INTERNAL_API_STATE: Dict[str, Any] = {
 "email.batch": True,
 "payment.completed": True,
 "voice.received": True,
-"vapi.tool_call": True
+"vapi.tool_call": True,
+"vapi.live_audit_tool_call": True
 },
 "n8n_workflows": [],
 "deleted_workflow_ids": [],
@@ -154,7 +155,8 @@ def _default_n8n_events_dict(default_val: bool = False) -> Dict[str, bool]:
  "email.batch": bool(default_val),
  "payment.completed": bool(default_val),
  "voice.received": bool(default_val),
- "vapi.tool_call": bool(default_val)
+ "vapi.tool_call": bool(default_val),
+ "vapi.live_audit_tool_call": bool(default_val)
  }
 def _get_active_internal_api_key_token() -> str:
  with INTERNAL_API_LOCK:
@@ -688,15 +690,18 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
    if p_val and not webhook_path:
     webhook_path = p_val
    p_low = p_val.lower()
-   if any(w in p_low for w in ("vapi-tool", "vapi_tool", "vapi-calendar", "vapi_calendar", "vapi.tool_call")):
+   if any(w in p_low for w in ("vapi-live-client-audit", "vapi_live_client_audit", "live-audit", "live_audit", "vapi.live_audit_tool_call")):
+    explicit_trigger_events["vapi.live_audit_tool_call"] = True
+   elif any(w in p_low for w in ("vapi-tool", "vapi_tool", "vapi-calendar", "vapi_calendar", "vapi.tool_call")):
     explicit_trigger_events["vapi.tool_call"] = True
-   if any(w in p_low for w in ("voice-call", "voice_call", "voice-agent", "voice_agent", "voice-ai", "voice.received")) and not explicit_trigger_events["vapi.tool_call"]:
+   has_any_vapi_trig = bool(explicit_trigger_events["vapi.tool_call"] or explicit_trigger_events["vapi.live_audit_tool_call"])
+   if any(w in p_low for w in ("voice-call", "voice_call", "voice-agent", "voice_agent", "voice-ai", "voice.received")) and not has_any_vapi_trig:
     explicit_trigger_events["voice.received"] = True
-   if "cancel" in p_low and any(w in p_low for w in ("cal", "meet", "appoint", "zoom", "team")) and not explicit_trigger_events["vapi.tool_call"]:
+   if "cancel" in p_low and any(w in p_low for w in ("cal", "meet", "appoint", "zoom", "team")) and not has_any_vapi_trig:
     explicit_trigger_events["calendar.cancelled"] = True
-   if "resched" in p_low and not explicit_trigger_events["vapi.tool_call"]:
+   if "resched" in p_low and not has_any_vapi_trig:
     explicit_trigger_events["calendar.rescheduled"] = True
-   if any(w in p_low for w in ("calendar", "appointment", "meeting")) and "cancel" not in p_low and "resched" not in p_low and not explicit_trigger_events["vapi.tool_call"]:
+   if any(w in p_low for w in ("calendar", "appointment", "meeting")) and "cancel" not in p_low and "resched" not in p_low and not has_any_vapi_trig:
     explicit_trigger_events["calendar.scheduled"] = True
    if "comment" in p_low:
     explicit_trigger_events["comment.received"] = True
@@ -708,9 +713,9 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
     explicit_trigger_events["email.batch"] = True
    if any(w in p_low for w in ("paypal", "paid-customer", "paid_customer", "payment", "sys04")):
     explicit_trigger_events["payment.completed"] = True
-   if any(w in p_low for w in ("email", "gmail")) and not explicit_trigger_events["email.batch"] and not explicit_trigger_events["payment.completed"] and not explicit_trigger_events["voice.received"] and not explicit_trigger_events["vapi.tool_call"] and "calendar" not in p_low and "appoint" not in p_low and "portfolio" not in p_low and "sys03" not in p_low and "compose" not in p_low and "paypal" not in p_low and "paid" not in p_low:
+   if any(w in p_low for w in ("email", "gmail")) and not explicit_trigger_events["email.batch"] and not explicit_trigger_events["payment.completed"] and not explicit_trigger_events["voice.received"] and not has_any_vapi_trig and "calendar" not in p_low and "appoint" not in p_low and "portfolio" not in p_low and "sys03" not in p_low and "compose" not in p_low and "paypal" not in p_low and "paid" not in p_low:
     explicit_trigger_events["email.received"] = True
-   if any(w in p_low for w in ("message", "dm", "inbox")) and not explicit_trigger_events["voice.received"] and not explicit_trigger_events["vapi.tool_call"]:
+   if any(w in p_low for w in ("message", "dm", "inbox")) and not explicit_trigger_events["voice.received"] and not has_any_vapi_trig:
     explicit_trigger_events["message.received"] = True
    if any(w in p_low for w in ("contact", "crm")):
     explicit_trigger_events["contact.saved"] = True
@@ -800,13 +805,16 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
  if '"portfolio.batch_email"' in raw_dump_low or "'portfolio.batch_email'" in raw_dump_low:
   explicit_trigger_events["email.batch"] = True
  if not any(explicit_trigger_events.values()):
-  if any(k in raw_dump_low for k in ("vapi.tool_call", "check_calendar_availability", "book_calendar_meeting", "vapi-calendar-appointment", "body.tool_name", "body.tool_call_id")):
+  if any(k in raw_dump_low for k in ("vapi.live_audit_tool_call", "vapi-live-client-audit-booking", "appointment v2.xlsx")):
+   explicit_trigger_events["vapi.live_audit_tool_call"] = True
+  elif any(k in raw_dump_low for k in ("vapi.tool_call", "check_calendar_availability", "book_calendar_meeting", "vapi-calendar-appointment", "body.tool_name", "body.tool_call_id")):
    explicit_trigger_events["vapi.tool_call"] = True
-  if not explicit_trigger_events["vapi.tool_call"] and any(f"body.{k}" in raw_dump_low for k in ("cancellation_reason", "meeting_url_status")):
+  has_any_vapi_exp = bool(explicit_trigger_events["vapi.tool_call"] or explicit_trigger_events["vapi.live_audit_tool_call"])
+  if not has_any_vapi_exp and any(f"body.{k}" in raw_dump_low for k in ("cancellation_reason", "meeting_url_status")):
    explicit_trigger_events["calendar.cancelled"] = True
-  if not explicit_trigger_events["vapi.tool_call"] and any(f"body.{k}" in raw_dump_low for k in ("reschedule_reason", "restructured_message_body", "previous_date_str", "previous_display_date", "old_display_date")):
+  if not has_any_vapi_exp and any(f"body.{k}" in raw_dump_low for k in ("reschedule_reason", "restructured_message_body", "previous_date_str", "previous_display_date", "old_display_date")):
    explicit_trigger_events["calendar.rescheduled"] = True
-  if not explicit_trigger_events["vapi.tool_call"] and any(f"body.{k}" in raw_dump_low for k in ("meeting_platform", "primary_guest_email", "start_iso", "date_str")) and not explicit_trigger_events["calendar.cancelled"] and not explicit_trigger_events["calendar.rescheduled"]:
+  if not has_any_vapi_exp and any(f"body.{k}" in raw_dump_low for k in ("meeting_platform", "primary_guest_email", "start_iso", "date_str")) and not explicit_trigger_events["calendar.cancelled"] and not explicit_trigger_events["calendar.rescheduled"]:
    explicit_trigger_events["calendar.scheduled"] = True
   if any(f"body.{k}" in raw_dump_low for k in ("comment_id", "is_own_comment", "is_reply_to_comment")):
    explicit_trigger_events["comment.received"] = True
@@ -818,11 +826,11 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
    explicit_trigger_events["email.batch"] = True
   if any(k in raw_dump_low for k in ("paid customer.xlsx", "portfolio_sys04_paypal_paid_customer", "paypal-paid-customer", "body.order_id", "body.capture_id", "paypal_order_id")):
    explicit_trigger_events["payment.completed"] = True
-  if not explicit_trigger_events["vapi.tool_call"] and any(k in raw_dump_low for k in ("voice-call-ai-agent", "/api/v1/voice/transcribe", "/api/v1/voice/synthesize", "voice.received", "body.audio_base64", "body.caller_name")):
+  if not has_any_vapi_exp and any(k in raw_dump_low for k in ("voice-call-ai-agent", "/api/v1/voice/transcribe", "/api/v1/voice/synthesize", "voice.received", "body.audio_base64", "body.caller_name")):
    explicit_trigger_events["voice.received"] = True
-  if not explicit_trigger_events["payment.completed"] and not explicit_trigger_events["email.batch"] and not explicit_trigger_events["voice.received"] and not explicit_trigger_events["vapi.tool_call"] and any(f"body.{k}" in raw_dump_low for k in ("thread_id", "account_email", "sender_email")):
+  if not explicit_trigger_events["payment.completed"] and not explicit_trigger_events["email.batch"] and not explicit_trigger_events["voice.received"] and not has_any_vapi_exp and any(f"body.{k}" in raw_dump_low for k in ("thread_id", "account_email", "sender_email")):
    explicit_trigger_events["email.received"] = True
-  if any(f"body.{k}" in raw_dump_low for k in ("conversation_id", "participant_id")) and not explicit_trigger_events["sms.sent"] and not explicit_trigger_events["sms.received"] and not explicit_trigger_events["voice.received"] and not explicit_trigger_events["vapi.tool_call"]:
+  if any(f"body.{k}" in raw_dump_low for k in ("conversation_id", "participant_id")) and not explicit_trigger_events["sms.sent"] and not explicit_trigger_events["sms.received"] and not explicit_trigger_events["voice.received"] and not has_any_vapi_exp:
    explicit_trigger_events["message.received"] = True
   if "body.contact" in raw_dump_low:
    explicit_trigger_events["contact.saved"] = True
@@ -831,21 +839,24 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
  if any(explicit_trigger_events.values()):
   detected_events.update(explicit_trigger_events)
  else:
-  if any(k in raw_dump_low for k in ("vapi.tool_call", "check_calendar_availability", "book_calendar_meeting", "vapi-calendar-appointment")):
+  if any(k in raw_dump_low for k in ("vapi.live_audit_tool_call", "vapi-live-client-audit-booking", "appointment v2.xlsx")):
+   detected_events["vapi.live_audit_tool_call"] = True
+  elif any(k in raw_dump_low for k in ("vapi.tool_call", "check_calendar_availability", "book_calendar_meeting", "vapi-calendar-appointment")):
    detected_events["vapi.tool_call"] = True
-  if not detected_events["vapi.tool_call"] and any(k in raw_dump_low for k in ("voice-call-ai-agent", "/api/v1/voice/transcribe", "/api/v1/voice/synthesize", "voice.received")):
+  has_any_vapi_det = bool(detected_events["vapi.tool_call"] or detected_events["vapi.live_audit_tool_call"])
+  if not has_any_vapi_det and any(k in raw_dump_low for k in ("voice-call-ai-agent", "/api/v1/voice/transcribe", "/api/v1/voice/synthesize", "voice.received")):
    detected_events["voice.received"] = True
   if any(k in raw_dump_low for k in ("compose.xlsx", "portfolio_sys03", "portfolio-sys03", "save_custom_message", "queue_batch_waiting", "send_and_mark_done", "portfolio.batch_email", "email.batch")):
    detected_events["email.batch"] = True
   if any(k in raw_dump_low for k in ("paid customer.xlsx", "portfolio_sys04", "paypal-paid-customer", "payment.completed")):
    detected_events["payment.completed"] = True
-  if not detected_events["vapi.tool_call"] and any(k in raw_dump_low for k in ("calendar.cancelled", "/calendar/cancel", "cancellation_reason", "appointment_cancelled")):
+  if not has_any_vapi_det and any(k in raw_dump_low for k in ("calendar.cancelled", "/calendar/cancel", "cancellation_reason", "appointment_cancelled")):
    detected_events["calendar.cancelled"] = True
-  if not detected_events["vapi.tool_call"] and any(k in raw_dump_low for k in ("calendar.rescheduled", "/calendar/reschedule", "old_display_date", "reschedule_reason", "appointment_rescheduled")):
+  if not has_any_vapi_det and any(k in raw_dump_low for k in ("calendar.rescheduled", "/calendar/reschedule", "old_display_date", "reschedule_reason", "appointment_rescheduled")):
    detected_events["calendar.rescheduled"] = True
-  if not detected_events["vapi.tool_call"] and any(k in raw_dump_low for k in ("calendar.scheduled", "/calendar/schedule", "appointment_booked", "meeting_scheduled")) and not detected_events["calendar.cancelled"] and not detected_events["calendar.rescheduled"]:
+  if not has_any_vapi_det and any(k in raw_dump_low for k in ("calendar.scheduled", "/calendar/schedule", "appointment_booked", "meeting_scheduled")) and not detected_events["calendar.cancelled"] and not detected_events["calendar.rescheduled"]:
    detected_events["calendar.scheduled"] = True
-  if not detected_events["vapi.tool_call"] and any(k in raw_dump_low for k in ("/api/v1/calendar", "google_meet", "microsoft_teams", "zoom")) and not any(detected_events[k] for k in ("calendar.scheduled", "calendar.rescheduled", "calendar.cancelled")):
+  if not has_any_vapi_det and any(k in raw_dump_low for k in ("/api/v1/calendar", "google_meet", "microsoft_teams", "zoom")) and not any(detected_events[k] for k in ("calendar.scheduled", "calendar.rescheduled", "calendar.cancelled")):
    detected_events["calendar.scheduled"] = True
   if any(k in raw_dump_low for k in ("/comments/reply", "/comments/like", "/comments/hide", "/comments/thread-status", "/api/v1/comments", "comment_id", "is_own_comment", "comment.received", "glennbot-comment", "comment-autodm")):
    detected_events["comment.received"] = True
@@ -1426,28 +1437,39 @@ override_secret: Optional[str] = None
    is_payment_evt = (event_type == "payment.completed")
    is_voice_evt = (event_type == "voice.received")
    is_vapi_tool_evt = (event_type == "vapi.tool_call")
+   is_vapi_live_audit_evt = (event_type == "vapi.live_audit_tool_call")
    wf_j_raw = wf.get("workflow_json") if isinstance(wf.get("workflow_json"), dict) else {}
    wf_j_no_evts = {k: v for k, v in wf_j_raw.items() if k != "events"}
    wf_raw_low = (
    f"{wf.get('name', '')} {wf_path} {wf_url} {json.dumps(wf_j_no_evts, ensure_ascii=False)}"
    ).lower()
-   is_vapi_tool_wf = any(
+   is_vapi_live_audit_wf = (
+   bool(wf_evts.get("vapi.live_audit_tool_call", False))
+   or any(k in wf_raw_low for k in ("vapi.live_audit_tool_call", "vapi-live-client-audit-booking", "appointment v2.xlsx"))
+   )
+   is_vapi_tool_wf = (not is_vapi_live_audit_wf) and any(
    k in wf_raw_low for k in ("vapi.tool_call", "vapi-calendar-appointment", "check_calendar_availability", "book_calendar_meeting")
    )
-   is_voice_wf = (not is_vapi_tool_wf) and any(
+   is_any_vapi_wf = is_vapi_live_audit_wf or is_vapi_tool_wf
+   is_voice_wf = (not is_any_vapi_wf) and any(
    k in wf_raw_low for k in ("voice-call-ai-agent", "/api/v1/voice/transcribe", "/api/v1/voice/synthesize", "auto reply to voice")
    )
-   is_batch_email_wf = (not is_voice_wf and not is_vapi_tool_wf) and any(
+   is_batch_email_wf = (not is_voice_wf and not is_any_vapi_wf) and any(
    k in wf_raw_low for k in ("compose.xlsx", "portfolio_sys03", "portfolio-sys03", "save_custom_message", "queue_batch_waiting", "send_and_mark_done", "batchrowkey", "email.batch")
    )
-   is_payment_wf = (not is_voice_wf and not is_vapi_tool_wf) and any(
+   is_payment_wf = (not is_voice_wf and not is_any_vapi_wf) and any(
    k in wf_raw_low for k in ("paid customer.xlsx", "portfolio_sys04", "paypal-paid-customer", "paypal_paid_customer")
    )
    has_batch_evt_flag = bool(wf_evts.get("email.batch", False) or wf_evts.get("portfolio.batch_email", False))
    has_payment_evt_flag = bool(wf_evts.get("payment.completed", False))
    has_voice_evt_flag = bool(wf_evts.get("voice.received", False))
    has_vapi_tool_evt_flag = bool(wf_evts.get("vapi.tool_call", False))
+   has_vapi_live_audit_evt_flag = bool(wf_evts.get("vapi.live_audit_tool_call", False))
    # Guard against mis-tagged batch email, payment, voice, or VAPI tool workflows firing on unrelated events
+   if is_vapi_live_audit_wf and event_type not in ("vapi.live_audit_tool_call", "n8n.test"):
+    continue
+   if is_vapi_live_audit_evt and not (is_vapi_live_audit_wf or has_vapi_live_audit_evt_flag):
+    continue
    if is_vapi_tool_wf and event_type not in ("vapi.tool_call", "n8n.test"):
     continue
    if is_vapi_tool_evt and not (is_vapi_tool_wf or has_vapi_tool_evt_flag):
@@ -1463,13 +1485,14 @@ override_secret: Optional[str] = None
    has_sms_signature = is_sms_evt and any(
    k in wf_raw_low for k in ("sms.sent", "sms.received", "/sms/send", "/sms/thread-status", "textbee", "recipient_phone", "sender_phone")
    )
-   has_cal_signature = (not is_vapi_tool_wf) and is_cal_evt and any(
+   has_cal_signature = (not is_any_vapi_wf) and is_cal_evt and any(
    k in wf_raw_low for k in ("calendar.scheduled", "calendar.rescheduled", "calendar.cancelled", "/calendar/", "appointment", "reschedule", "meeting_platform", "start_iso")
    )
    has_batch_email_signature = is_batch_email_evt and (is_batch_email_wf or has_batch_evt_flag)
    has_payment_signature = is_payment_evt and (is_payment_wf or has_payment_evt_flag)
    has_voice_signature = is_voice_evt and (is_voice_wf or has_voice_evt_flag)
    has_vapi_tool_signature = is_vapi_tool_evt and (is_vapi_tool_wf or has_vapi_tool_evt_flag)
+   has_vapi_live_audit_signature = is_vapi_live_audit_evt and (is_vapi_live_audit_wf or has_vapi_live_audit_evt_flag)
    if (
    event_type == "n8n.test"
    or wf_evts.get(event_type, False)
@@ -1480,6 +1503,7 @@ override_secret: Optional[str] = None
    or has_payment_signature
    or has_voice_signature
    or has_vapi_tool_signature
+   or has_vapi_live_audit_signature
    ):
     if wf_url not in seen_urls:
      seen_urls.add(wf_url)

@@ -1329,8 +1329,8 @@ async def api_get_calendar_accounts(request: Request, discover: bool = False):
  def _acc_visible_to_caller(acc_obj: Dict[str, Any]) -> bool:
   if _account_belongs_to_owner_scope(acc_obj, caller_scope):
    return True
-  # Ensure Base Client account (caller_scope == "") always shares Admin's connected glennardtasico@gmail.com Google Meet & Zoom calendars
-  if caller_scope == "" and _is_portfolio_sys05_host_calendar_account(acc_obj):
+  # Ensure Base Client account (caller_scope == "") always shares Admin's connected portfolio host Google Meet & Zoom calendars
+  if caller_scope == "" and _is_portfolio_any_host_calendar_account(acc_obj):
    return True
   return False
  scoped_now = [a for a in (CALENDAR_HUB_STATE.get("accounts") or []) if _acc_visible_to_caller(a)]
@@ -2019,7 +2019,7 @@ sync: bool = True
  def _acc_visible_to_caller(acc_obj: Dict[str, Any]) -> bool:
   if _account_belongs_to_owner_scope(acc_obj, caller_scope):
    return True
-  if caller_scope == "" and _is_portfolio_sys05_host_calendar_account(acc_obj):
+  if caller_scope == "" and _is_portfolio_any_host_calendar_account(acc_obj):
    return True
   return False
  last_ts = float(CALENDAR_HUB_STATE.get("last_live_sync_ts") or 0.0)
@@ -2075,11 +2075,14 @@ sync: bool = True
 
 
 # ==============================================================================
-# PORTFOLIO SYS-05 PUBLIC READ-ONLY CALENDAR APPOINTMENTS VIEWER
-# Strictly scoped to glennardtasico@gmail.com (Google Calendar/Meet + Zoom ONLY)
+# PORTFOLIO PUBLIC READ-ONLY CALENDAR APPOINTMENTS VIEWERS (DUAL-TRACK)
+# 1. SYS-05 Demo Showcase: glennard.tasico.va@gmail.com (Google Calendar/Meet + Zoom ONLY)
+# 2. CTA Live Client Audit: glennardtasico@gmail.com (Google Calendar/Meet + Zoom ONLY,
+#    STRICT CLIENT PRIVACY — Client Name, Email, Phone & Private Agenda completely hidden!)
 # ==============================================================================
 
-PORTFOLIO_SYS05_HOST_EMAIL = "glennardtasico@gmail.com"
+PORTFOLIO_SYS05_HOST_EMAIL = "glennard.tasico.va@gmail.com"
+PORTFOLIO_LIVE_AUDIT_HOST_EMAIL = "glennardtasico@gmail.com"
 PORTFOLIO_SYS05_ALLOWED_PROVIDERS = ("google_calendar", "zoom")
 _PORTFOLIO_SYS05_CAL_DISCOVER_TS = 0.0
 _EMAIL_REDACT_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -2089,10 +2092,10 @@ _MEETING_URL_REDACT_RE = re.compile(
 )
 
 
-def _is_portfolio_sys05_host_calendar_account(acc: Optional[Dict[str, Any]]) -> bool:
+def _is_portfolio_host_calendar_account(acc: Optional[Dict[str, Any]], target_email: str) -> bool:
     """
     Strictly matches ONLY active Google Calendar/Meet or Zoom accounts belonging to
-    glennardtasico@gmail.com. Excludes Outlook/Teams, other emails, and disconnected rows.
+    `target_email`. Excludes Outlook/Teams, other emails, and disconnected rows.
     """
     if not isinstance(acc, dict):
         return False
@@ -2100,7 +2103,7 @@ def _is_portfolio_sys05_host_calendar_account(acc: Optional[Dict[str, Any]]) -> 
     if prov not in PORTFOLIO_SYS05_ALLOWED_PROVIDERS:
         return False
     email_addr = str(acc.get("email_address") or "").strip().lower()
-    if email_addr != PORTFOLIO_SYS05_HOST_EMAIL:
+    if email_addr != str(target_email or "").strip().lower():
         return False
     status = str(acc.get("status") or "ACTIVE").strip().upper()
     if status in ("DISCONNECTED", "INACTIVE", "EXPIRED", "REVOKED"):
@@ -2108,14 +2111,30 @@ def _is_portfolio_sys05_host_calendar_account(acc: Optional[Dict[str, Any]]) -> 
     return True
 
 
-def _sanitize_public_calendar_description(raw_text: str) -> str:
+def _is_portfolio_sys05_host_calendar_account(acc: Optional[Dict[str, Any]]) -> bool:
+    """Strictly matches ONLY active Google Calendar/Meet or Zoom accounts for SYS-05 Demo host (glennard.tasico.va@gmail.com)."""
+    return _is_portfolio_host_calendar_account(acc, PORTFOLIO_SYS05_HOST_EMAIL)
+
+
+def _is_portfolio_live_audit_host_calendar_account(acc: Optional[Dict[str, Any]]) -> bool:
+    """Strictly matches ONLY active Google Calendar/Meet or Zoom accounts for CTA Live Audit host (glennardtasico@gmail.com)."""
+    return _is_portfolio_host_calendar_account(acc, PORTFOLIO_LIVE_AUDIT_HOST_EMAIL)
+
+
+def _is_portfolio_any_host_calendar_account(acc: Optional[Dict[str, Any]]) -> bool:
+    """Matches either portfolio host account (for Base Client shared read visibility inside GlennBot)."""
+    return _is_portfolio_live_audit_host_calendar_account(acc) or _is_portfolio_sys05_host_calendar_account(acc)
+
+
+def _sanitize_public_calendar_description(raw_text: str, host_email: str = PORTFOLIO_SYS05_HOST_EMAIL) -> str:
     """Redacts private emails and live meeting join URLs from public calendar descriptions."""
     text_val = str(raw_text or "").strip()
     if not text_val:
         return ""
+    norm_host = str(host_email or PORTFOLIO_SYS05_HOST_EMAIL).strip().lower()
     text_val = _MEETING_URL_REDACT_RE.sub("[Private Meeting Link Issued]", text_val)
     text_val = _EMAIL_REDACT_RE.sub(
-        lambda m: PORTFOLIO_SYS05_HOST_EMAIL if m.group(0).lower() == PORTFOLIO_SYS05_HOST_EMAIL else "[verified attendee]",
+        lambda m: norm_host if m.group(0).lower() == norm_host else "[verified attendee]",
         text_val,
     )
     text_val = re.sub(r"\s+", " ", text_val).strip()
@@ -2124,8 +2143,17 @@ def _sanitize_public_calendar_description(raw_text: str) -> str:
     return text_val
 
 
-def _sanitize_portfolio_sys05_calendar_event(ev: Dict[str, Any]) -> Dict[str, Any]:
-    """Produces a strictly read-only, privacy-safe public calendar appointment record."""
+def _sanitize_portfolio_calendar_event(
+    ev: Dict[str, Any],
+    host_email: str = PORTFOLIO_SYS05_HOST_EMAIL,
+    privacy_mask_clients: bool = False,
+) -> Dict[str, Any]:
+    """
+    Produces a strictly read-only, privacy-safe public calendar appointment record.
+    When `privacy_mask_clients=True` (Portfolio CTA Live Client Audit), client Name,
+    Email Address, Phone Number, and raw Agenda notes are COMPLETELY replaced server-side
+    so zero client PII can ever leak in the UI or raw JSON response.
+    """
     enriched = _enrich_calendar_event_date_fields(dict(ev))
     prov = str(enriched.get("provider") or "google_calendar").strip().lower()
     raw_mp = str(enriched.get("meeting_platform") or "").strip().lower()
@@ -2140,52 +2168,93 @@ def _sanitize_portfolio_sys05_calendar_event(ev: Dict[str, Any]) -> Dict[str, An
         norm_platform = "google_calendar"
         platform_label = "Google Calendar"
 
-    attendees_raw = enriched.get("attendees")
-    attendee_count = len(attendees_raw) if isinstance(attendees_raw, list) else 0
-    subject_clean = _EMAIL_REDACT_RE.sub("[guest]", str(enriched.get("subject") or "Scheduled Appointment").strip())
-    if len(subject_clean) > 160:
-        subject_clean = subject_clean[:157].rstrip() + "..."
+    norm_host = str(host_email or PORTFOLIO_SYS05_HOST_EMAIL).strip().lower()
+
+    if privacy_mask_clients:
+        if norm_platform == "google_meet":
+            subject_clean = "Reserved 15-Min Audit • Google Meet"
+        elif norm_platform == "zoom":
+            subject_clean = "Reserved 15-Min Audit • Zoom"
+        else:
+            subject_clean = "Reserved Audit Session"
+        description_clean = "Client name & email hidden for privacy • Time slot reserved"
+        attendee_count = 0
+    else:
+        attendees_raw = enriched.get("attendees")
+        attendee_count = len(attendees_raw) if isinstance(attendees_raw, list) else 0
+        subject_clean = _EMAIL_REDACT_RE.sub("[guest]", str(enriched.get("subject") or "Scheduled Appointment").strip())
+        if len(subject_clean) > 160:
+            subject_clean = subject_clean[:157].rstrip() + "..."
+        description_clean = _sanitize_public_calendar_description(str(enriched.get("description") or ""), host_email=norm_host)
 
     return {
         "id": str(enriched.get("id") or ""),
         "subject": subject_clean,
-        "description": _sanitize_public_calendar_description(str(enriched.get("description") or "")),
+        "description": description_clean,
         "start_iso": str(enriched.get("start_iso") or ""),
         "end_iso": str(enriched.get("end_iso") or ""),
         "date_str": str(enriched.get("date_str") or ""),
         "time_label": str(enriched.get("time_label") or ""),
         "timezone": str(enriched.get("timezone") or "Asia/Manila"),
-        "duration_minutes": int(enriched.get("duration_minutes") or 60),
+        "duration_minutes": int(enriched.get("duration_minutes") or (15 if privacy_mask_clients else 60)),
         "provider": prov,
         "meeting_platform": norm_platform,
         "platform_label": platform_label,
         "is_online_meeting": bool(enriched.get("is_online_meeting") or norm_platform in ("google_meet", "zoom")),
         "has_meeting_link": bool(raw_url),
         "attendee_count": attendee_count,
-        "organizer_email": PORTFOLIO_SYS05_HOST_EMAIL,
+        "organizer_email": norm_host,
         "availability": str(enriched.get("availability") or "busy"),
         "status": str(enriched.get("status") or "confirmed"),
+        "privacy_masked": bool(privacy_mask_clients),
     }
 
 
-def _build_portfolio_sys05_calendar_payload_sync(
+def _sanitize_portfolio_sys05_calendar_event(ev: Dict[str, Any]) -> Dict[str, Any]:
+    """Backward-compatible wrapper for SYS-05 Demo calendar event sanitization."""
+    return _sanitize_portfolio_calendar_event(
+        ev,
+        host_email=PORTFOLIO_SYS05_HOST_EMAIL,
+        privacy_mask_clients=False,
+    )
+
+
+def _normalize_portfolio_calendar_mode(raw_mode: str = "sys05") -> str:
+    m = str(raw_mode or "sys05").strip().lower()
+    if m in ("live_audit", "live-audit", "audit", "cta", "live_client", "live-client"):
+        return "live_audit"
+    return "sys05"
+
+
+def _build_portfolio_calendar_payload_sync(
     month: Optional[int] = None,
     year: Optional[int] = None,
     platform: str = "all",
     sync: bool = True,
+    mode: str = "sys05",
 ) -> Dict[str, Any]:
     """
-    Builds the public read-only Calendar Appointments payload for Portfolio SYS-05.
-    Strictly filters to connected Google Calendar/Meet and Zoom accounts for
-    glennardtasico@gmail.com only. Zero Composio credentials, zero private join links,
-    zero attendee emails, zero other users' calendars.
+    Builds the public read-only Calendar Appointments payload for either:
+    - `mode="sys05"`: SYS-05 Demo Showcase -> glennard.tasico.va@gmail.com (Google Calendar/Meet + Zoom)
+    - `mode="live_audit"`: Portfolio CTA Live Client Audit -> glennardtasico@gmail.com (Google Calendar/Meet + Zoom,
+      strict server-side client Name & Email privacy masking).
+    Zero Composio credentials, zero private join links, zero attendee emails, zero other users' calendars.
     """
     global _PORTFOLIO_SYS05_CAL_DISCOVER_TS
     _load_calendar_hub_state()
     now_ts = time.time()
 
+    norm_mode = _normalize_portfolio_calendar_mode(mode)
+    is_live_audit = (norm_mode == "live_audit")
+    target_host_email = PORTFOLIO_LIVE_AUDIT_HOST_EMAIL if is_live_audit else PORTFOLIO_SYS05_HOST_EMAIL
+    host_matcher = (
+        _is_portfolio_live_audit_host_calendar_account
+        if is_live_audit
+        else _is_portfolio_sys05_host_calendar_account
+    )
+
     all_accounts_pre = list(CALENDAR_HUB_STATE.get("accounts") or [])
-    host_accounts_pre = [a for a in all_accounts_pre if _is_portfolio_sys05_host_calendar_account(a)]
+    host_accounts_pre = [a for a in all_accounts_pre if host_matcher(a)]
 
     # Auto-discover active Composio calendar connections if none cached yet (rate-limited to 45s)
     if (not host_accounts_pre) and (now_ts - _PORTFOLIO_SYS05_CAL_DISCOVER_TS > 45.0):
@@ -2193,9 +2262,9 @@ def _build_portfolio_sys05_calendar_payload_sync(
         try:
             _discover_composio_calendar_accounts()
         except Exception as e:
-            print(f"[PortfolioSYS05Calendar] Discover warning: {e}")
+            print(f"[PortfolioCalendar:{norm_mode}] Discover warning: {e}")
         all_accounts_pre = list(CALENDAR_HUB_STATE.get("accounts") or [])
-        host_accounts_pre = [a for a in all_accounts_pre if _is_portfolio_sys05_host_calendar_account(a)]
+        host_accounts_pre = [a for a in all_accounts_pre if host_matcher(a)]
 
     # Rate-limited live Composio sync (max once every 10s) so newly booked VAPI appointments appear live
     last_sync_ts = float(CALENDAR_HUB_STATE.get("last_live_sync_ts") or 0.0)
@@ -2204,10 +2273,10 @@ def _build_portfolio_sys05_calendar_payload_sync(
         try:
             _sync_external_composio_calendar_events(month=month, year=year)
         except Exception as e:
-            print(f"[PortfolioSYS05Calendar] Live sync warning: {e}")
+            print(f"[PortfolioCalendar:{norm_mode}] Live sync warning: {e}")
 
     all_accounts = list(CALENDAR_HUB_STATE.get("accounts") or [])
-    host_accounts = [a for a in all_accounts if _is_portfolio_sys05_host_calendar_account(a)]
+    host_accounts = [a for a in all_accounts if host_matcher(a)]
     allowed_acc_ids = {str(a.get("id") or "").strip() for a in host_accounts if str(a.get("id") or "").strip()}
 
     connected_providers_set = {str(a.get("provider") or "").strip().lower() for a in host_accounts}
@@ -2224,7 +2293,7 @@ def _build_portfolio_sys05_calendar_payload_sync(
         safe_accounts.append({
             "provider": prov,
             "label": "Zoom Cloud Meetings" if prov == "zoom" else "Google Calendar & Meet",
-            "email_address": PORTFOLIO_SYS05_HOST_EMAIL,
+            "email_address": target_host_email,
             "status": str(a.get("status") or "ACTIVE").upper(),
         })
 
@@ -2242,7 +2311,7 @@ def _build_portfolio_sys05_calendar_payload_sync(
         if ev_aid:
             return ev_aid in allowed_acc_ids
         ev_em = str(ev.get("email_address") or ev.get("organizer_email") or "").strip().lower()
-        return ev_em == PORTFOLIO_SYS05_HOST_EMAIL
+        return ev_em == target_host_email
 
     raw_host_events = [
         _enrich_calendar_event_date_fields(ev)
@@ -2250,7 +2319,14 @@ def _build_portfolio_sys05_calendar_payload_sync(
         if _is_host_event(ev)
     ]
     deduped_events = _deduplicate_mirrored_calendar_events(raw_host_events)
-    sanitized_events = [_sanitize_portfolio_sys05_calendar_event(ev) for ev in deduped_events]
+    sanitized_events = [
+        _sanitize_portfolio_calendar_event(
+            ev,
+            host_email=target_host_email,
+            privacy_mask_clients=is_live_audit,
+        )
+        for ev in deduped_events
+    ]
 
     # Optional platform filter
     clean_platform = str(platform or "all").strip().lower()
@@ -2281,8 +2357,9 @@ def _build_portfolio_sys05_calendar_payload_sync(
     return {
         "status": "success",
         "read_only": True,
-        "slot": "sys05",
-        "host_email": PORTFOLIO_SYS05_HOST_EMAIL,
+        "slot": norm_mode,
+        "privacy_masked": is_live_audit,
+        "host_email": target_host_email,
         "google_calendar_connected": google_connected,
         "zoom_connected": zoom_connected,
         "connected_providers": sorted(connected_providers_set),
@@ -2293,6 +2370,104 @@ def _build_portfolio_sys05_calendar_payload_sync(
     }
 
 
+def _build_portfolio_sys05_calendar_payload_sync(
+    month: Optional[int] = None,
+    year: Optional[int] = None,
+    platform: str = "all",
+    sync: bool = True,
+) -> Dict[str, Any]:
+    """SYS-05 Demo Showcase payload (glennard.tasico.va@gmail.com)."""
+    return _build_portfolio_calendar_payload_sync(
+        month=month,
+        year=year,
+        platform=platform,
+        sync=sync,
+        mode="sys05",
+    )
+
+
+def _build_portfolio_live_audit_calendar_payload_sync(
+    month: Optional[int] = None,
+    year: Optional[int] = None,
+    platform: str = "all",
+    sync: bool = True,
+) -> Dict[str, Any]:
+    """Portfolio CTA Live Client Audit payload (glennardtasico@gmail.com, client PII hidden)."""
+    return _build_portfolio_calendar_payload_sync(
+        month=month,
+        year=year,
+        platform=platform,
+        sync=sync,
+        mode="live_audit",
+    )
+
+
+def _render_portfolio_calendar_viewer_html(
+    initial_data: Dict[str, Any],
+    theme: str = "dark",
+    month: Optional[int] = None,
+    year: Optional[int] = None,
+    mode: str = "sys05",
+) -> HTMLResponse:
+    norm_mode = _normalize_portfolio_calendar_mode(mode)
+    is_live_audit = (norm_mode == "live_audit")
+    target_host_email = PORTFOLIO_LIVE_AUDIT_HOST_EMAIL if is_live_audit else PORTFOLIO_SYS05_HOST_EMAIL
+    api_endpoint = (
+        "/api/portfolio/live-audit/calendar/appointments"
+        if is_live_audit
+        else "/api/portfolio/calendar/appointments"
+    )
+    hub_badge_label = (
+        "Live Client Audit • Client Privacy Protected"
+        if is_live_audit
+        else "SYS-05 Live Demo"
+    )
+    privacy_badge_text = (
+        "Privacy Mode • Name & Email Hidden"
+        if is_live_audit
+        else "Read-Only Live"
+    )
+    subheading_html = (
+        f'Live Read-Only Sync — Real Client Audit Slots (<span class="text-gb-cyan font-semibold">{py_html.escape(target_host_email)}</span>) • Client Name &amp; Email Hidden for Privacy'
+        if is_live_audit
+        else f'Live Read-Only Sync — Connected Google Calendar/Meet &amp; Zoom Appointments (<span class="text-gb-cyan font-semibold">{py_html.escape(target_host_email)}</span>)'
+    )
+
+    raw_theme = str(theme or "dark").strip().lower()
+    initial_theme = "light" if raw_theme == "light" else ("dark" if raw_theme == "dark" else "auto")
+    safe_initial_data = (
+        json.dumps(initial_data, ensure_ascii=False)
+        .replace("</", "<\\/")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+    safe_theme = json.dumps(initial_theme)
+    safe_init_month = json.dumps(int(month) if (month is not None and 1 <= int(month) <= 12) else None)
+    safe_init_year = json.dumps(int(year) if (year is not None and 2000 <= int(year) <= 2100) else None)
+    safe_api_endpoint = json.dumps(api_endpoint)
+    safe_viewer_mode = json.dumps(norm_mode)
+    host_email_esc = py_html.escape(target_host_email)
+
+    tpl_path = os.path.join(BASE_DIR, "templates", "portfolio_calendar_viewer.html")
+    with open(tpl_path, "r", encoding="utf-8") as tf:
+        html_doc = tf.read()
+
+    html_doc = (
+        html_doc
+        .replace("__HOST_EMAIL__", host_email_esc)
+        .replace("__SUBHEADING_HTML__", subheading_html)
+        .replace("__HUB_BADGE_LABEL__", py_html.escape(hub_badge_label))
+        .replace("__PRIVACY_BADGE_TEXT__", py_html.escape(privacy_badge_text))
+        .replace("__API_ENDPOINT__", safe_api_endpoint)
+        .replace("__VIEWER_MODE__", safe_viewer_mode)
+        .replace("__INITIAL_DATA__", safe_initial_data)
+        .replace("__INITIAL_THEME__", safe_theme)
+        .replace("__INIT_MONTH__", safe_init_month)
+        .replace("__INIT_YEAR__", safe_init_year)
+    )
+    return HTMLResponse(content=html_doc)
+
+
 @router.get("/api/portfolio/calendar/appointments")
 @router.get("/api/v1/portfolio/calendar/appointments")
 async def api_get_public_portfolio_sys05_calendar_appointments(
@@ -2300,14 +2475,39 @@ async def api_get_public_portfolio_sys05_calendar_appointments(
     year: Optional[int] = None,
     platform: str = "all",
     sync: bool = True,
+    mode: str = "sys05",
 ):
     """
     Public Read-Only JSON endpoint for Portfolio SYS-05 'View Calendar Appointments'.
-    Returns ONLY live Google Calendar/Meet and Zoom bookings for glennardtasico@gmail.com
-    with strict privacy redaction (no secrets, no attendee emails, no raw private join links).
+    Defaults to SYS-05 Demo (glennard.tasico.va@gmail.com). Supports `mode=live_audit`
+    for privacy-masked live client slots on glennardtasico@gmail.com.
     """
     return await run_in_threadpool(
-        lambda: _build_portfolio_sys05_calendar_payload_sync(
+        lambda: _build_portfolio_calendar_payload_sync(
+            month=month,
+            year=year,
+            platform=platform,
+            sync=sync,
+            mode=mode,
+        )
+    )
+
+
+@router.get("/api/portfolio/live-audit/calendar/appointments")
+@router.get("/api/v1/portfolio/live-audit/calendar/appointments")
+async def api_get_public_portfolio_live_audit_calendar_appointments(
+    month: Optional[int] = None,
+    year: Optional[int] = None,
+    platform: str = "all",
+    sync: bool = True,
+):
+    """
+    Public Read-Only JSON endpoint for Portfolio CTA 'Book a Free 15-Min Audit with My AI Receptionist'.
+    Strictly scoped to glennardtasico@gmail.com (Google Calendar/Meet + Zoom ONLY) with
+    client Name, Email Address, Phone Number, and private Agenda completely hidden server-side.
+    """
+    return await run_in_threadpool(
+        lambda: _build_portfolio_live_audit_calendar_payload_sync(
             month=month,
             year=year,
             platform=platform,
@@ -2322,44 +2522,57 @@ async def api_portfolio_sys05_readonly_calendar_viewer(
     theme: str = "dark",
     month: Optional[int] = None,
     year: Optional[int] = None,
+    mode: str = "sys05",
 ):
     """
-    Public Read-Only Calendar Appointments Viewer for Portfolio SYS-05.
-    1:1 visual match of GlennBot's Unified Schedule & Appointments Calendar modal UI
-    (templates/portfolio_calendar_viewer.html), strictly read-only and scoped to
-    glennardtasico@gmail.com (Google Calendar/Meet + Zoom ONLY), with Dark/Light auto-adaptation.
+    Public Read-Only Calendar Appointments Viewer for Portfolio SYS-05 Demo
+    (glennard.tasico.va@gmail.com, Google Calendar/Meet + Zoom ONLY).
+    1:1 visual match of GlennBot's Unified Schedule & Appointments Calendar modal UI.
+    """
+    norm_mode = _normalize_portfolio_calendar_mode(mode)
+    initial_data = await run_in_threadpool(
+        lambda: _build_portfolio_calendar_payload_sync(
+            month=None,
+            year=None,
+            platform="all",
+            sync=True,
+            mode=norm_mode,
+        )
+    )
+    return _render_portfolio_calendar_viewer_html(
+        initial_data=initial_data,
+        theme=theme,
+        month=month,
+        year=year,
+        mode=norm_mode,
+    )
+
+
+@router.get("/api/portfolio/live-audit/calendar/viewer", response_class=HTMLResponse)
+@router.get("/api/v1/portfolio/live-audit/calendar/viewer", response_class=HTMLResponse)
+async def api_portfolio_live_audit_readonly_calendar_viewer(
+    theme: str = "dark",
+    month: Optional[int] = None,
+    year: Optional[int] = None,
+):
+    """
+    Public Read-Only Calendar Appointments Viewer for Portfolio CTA
+    ('Book a Free 15-Min Audit with My AI Receptionist').
+    1:1 visual match of GlennBot's Unified Schedule & Appointments Calendar modal UI,
+    scoped to glennardtasico@gmail.com with Client Name & Email strictly hidden for privacy.
     """
     initial_data = await run_in_threadpool(
-        lambda: _build_portfolio_sys05_calendar_payload_sync(
+        lambda: _build_portfolio_live_audit_calendar_payload_sync(
             month=None,
             year=None,
             platform="all",
             sync=True,
         )
     )
-    raw_theme = str(theme or "dark").strip().lower()
-    initial_theme = "light" if raw_theme == "light" else ("dark" if raw_theme == "dark" else "auto")
-    safe_initial_data = (
-        json.dumps(initial_data, ensure_ascii=False)
-        .replace("</", "<\\/")
-        .replace("\u2028", "\\u2028")
-        .replace("\u2029", "\\u2029")
+    return _render_portfolio_calendar_viewer_html(
+        initial_data=initial_data,
+        theme=theme,
+        month=month,
+        year=year,
+        mode="live_audit",
     )
-    safe_theme = json.dumps(initial_theme)
-    safe_init_month = json.dumps(int(month) if (month is not None and 1 <= int(month) <= 12) else None)
-    safe_init_year = json.dumps(int(year) if (year is not None and 2000 <= int(year) <= 2100) else None)
-    host_email_esc = py_html.escape(PORTFOLIO_SYS05_HOST_EMAIL)
-
-    tpl_path = os.path.join(BASE_DIR, "templates", "portfolio_calendar_viewer.html")
-    with open(tpl_path, "r", encoding="utf-8") as tf:
-        html_doc = tf.read()
-
-    html_doc = (
-        html_doc
-        .replace("__HOST_EMAIL__", host_email_esc)
-        .replace("__INITIAL_DATA__", safe_initial_data)
-        .replace("__INITIAL_THEME__", safe_theme)
-        .replace("__INIT_MONTH__", safe_init_month)
-        .replace("__INIT_YEAR__", safe_init_year)
-    )
-    return HTMLResponse(content=html_doc)
