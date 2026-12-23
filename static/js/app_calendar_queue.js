@@ -116,14 +116,20 @@
   function renderComposioCalendarAccountsToolbar() {
    const chipsEl = document.getElementById('cal-composio-accounts-chips');
    const filterSel = document.getElementById('cal-composio-account-filter');
-   // Filter out any legacy standalone google_meet / microsoft_teams or placeholder entries if real account exists
-   const cleanAccounts = (composioCalendarAccounts || []).filter(acc => {
+   // Filter out any legacy standalone google_meet / microsoft_teams entries
+   const filteredRaw = (composioCalendarAccounts || []).filter(acc => {
     const p = String(acc.provider || '').toLowerCase();
     return !['google_meet', 'microsoft_teams'].includes(p);
-   }).map(acc => {
+   });
+   const hasRealAdminGoogle = filteredRaw.some(acc => {
+    const p = String(acc.provider || '').toLowerCase();
+    const em = String(acc.email_address || '').trim().toLowerCase();
+    return p.includes('google') && em === 'glennardtasico@gmail.com';
+   });
+   const cleanAccounts = filteredRaw.map(acc => {
     const em = String(acc.email_address || '').trim();
     const p = String(acc.provider || '').toLowerCase();
-    if (!acc.owner_username && (em.endsWith('@connected.account') || em.endsWith('@connected.local')) && p.includes('google')) {
+    if (!hasRealAdminGoogle && !acc.owner_username && (em.endsWith('@connected.account') || em.endsWith('@connected.local')) && p.includes('google')) {
      return { ...acc, email_address: 'glennardtasico@gmail.com' };
     }
     return acc;
@@ -211,7 +217,7 @@
   }
   async function startCalendarOAuthPopup(provider) {
    const label = formatCalendarProviderLabel(provider);
-   const popup = window.open('about:blank', `glennbot_cal_oauth_${provider}`, 'width=560,height=680,menubar=no,toolbar=no,location=no,status=no');
+   const popup = window.open('about:blank', `glennbot_cal_oauth_${provider}_${Date.now()}`, 'width=560,height=680,menubar=no,toolbar=no,location=no,status=no');
    if (popup) {
     try {
      popup.document.write(`<!DOCTYPE html>
@@ -462,20 +468,65 @@
     targetProvider = 'zoom';
    }
    if (hiddenProv) hiddenProv.value = targetProvider;
-   const matchedAcc = (composioCalendarAccounts || []).find(a => String(a.provider || '') === targetProvider);
-   if (hiddenAcc) hiddenAcc.value = matchedAcc ? matchedAcc.id : '';
+   const matchedAccounts = (composioCalendarAccounts || []).filter(a => String(a.provider || '') === targetProvider);
+   const selectWrap = document.getElementById('sched-cal-account-select-wrap');
+   const selectEl = document.getElementById('sched-cal-account-select');
+   const toolbarFilterVal = document.getElementById('cal-composio-account-filter')?.value || '';
+   const prevSelectedId = (selectEl && selectEl.value) ? selectEl.value : (hiddenAcc ? hiddenAcc.value : '');
+
+   let selectedAcc = null;
+   if (matchedAccounts.length > 0) {
+    selectedAcc =
+     matchedAccounts.find(a => String(a.id) === String(prevSelectedId))
+     || matchedAccounts.find(a => String(a.id) === String(toolbarFilterVal))
+     || matchedAccounts[0];
+   }
+
+   if (selectEl && selectWrap) {
+    if (matchedAccounts.length > 0) {
+     selectEl.innerHTML = matchedAccounts.map(acc => {
+      const ownerTag = acc.owner_username ? ` • ${acc.owner_username}` : '';
+      return `<option value="${escapeHTML(acc.id)}">${escapeHTML(acc.email_address || acc.id)}${escapeHTML(ownerTag)}</option>`;
+     }).join('');
+     selectEl.value = selectedAcc ? selectedAcc.id : matchedAccounts[0].id;
+     selectWrap.classList.remove('hidden');
+     selectWrap.classList.add('flex');
+    } else {
+     selectEl.innerHTML = '';
+     selectWrap.classList.add('hidden');
+     selectWrap.classList.remove('flex');
+    }
+   }
+
+   if (hiddenAcc) hiddenAcc.value = selectedAcc ? selectedAcc.id : '';
    if (autoText && autoBanner) {
-    if (matchedAcc) {
-     const senderNote = ` • Calendar Account: ${matchedAcc.email_address}`;
-     autoText.innerHTML = `<span class="text-emerald-300"><i class="fas fa-check-circle mr-1"></i>${escapeHTML(matchedAcc.email_address)}</span> <span class="text-slate-400">(${escapeHTML(formatCalendarProviderLabel(targetProvider))}${escapeHTML(senderNote)})</span>`;
-     autoBanner.className = 'p-3 rounded-xl bg-slate-900/95 border border-emerald-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2';
+    if (selectedAcc) {
+     const multiBadge = matchedAccounts.length > 1 ? ` • ${matchedAccounts.length} accounts connected` : '';
+     autoText.innerHTML = `<span class="text-emerald-300"><i class="fas fa-check-circle mr-1"></i>${escapeHTML(selectedAcc.email_address)}</span> <span class="text-slate-400">(${escapeHTML(formatCalendarProviderLabel(targetProvider))}${escapeHTML(multiBadge)})</span>`;
+     autoBanner.className = 'p-3 rounded-xl bg-slate-900/95 border border-emerald-500/40 flex flex-col gap-2.5';
     } else {
      const connectLabel = formatCalendarProviderLabel(targetProvider);
      autoText.innerHTML = `<span class="text-amber-300"><i class="fas fa-exclamation-triangle mr-1"></i>${escapeHTML(connectLabel)} is not connected yet.</span> <button type="button" onclick="startCalendarOAuthPopup('${targetProvider}')" class="ml-2 underline text-gb-cyan font-bold hover:text-white">+ Connect ${escapeHTML(connectLabel)} Now</button>`;
-     autoBanner.className = 'p-3 rounded-xl bg-amber-950/30 border border-amber-500/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2';
+     autoBanner.className = 'p-3 rounded-xl bg-amber-950/30 border border-amber-500/50 flex flex-col gap-2.5';
     }
    }
-   populateCalendarSenderEmailSelect('sched-cal-sender-email', matchedAcc ? matchedAcc.email_address : '', targetProvider);
+   populateCalendarSenderEmailSelect('sched-cal-sender-email', selectedAcc ? selectedAcc.email_address : '', targetProvider);
+  }
+  function onScheduleMeetingAccountSelectChange() {
+   const selectEl = document.getElementById('sched-cal-account-select');
+   const hiddenAcc = document.getElementById('sched-cal-account');
+   const hiddenProv = document.getElementById('sched-cal-provider');
+   const autoText = document.getElementById('sched-cal-auto-text');
+   const selectedId = selectEl ? String(selectEl.value || '') : '';
+   const targetProvider = hiddenProv ? String(hiddenProv.value || 'google_calendar') : 'google_calendar';
+   const matchedAccounts = (composioCalendarAccounts || []).filter(a => String(a.provider || '') === targetProvider);
+   const selectedAcc = matchedAccounts.find(a => String(a.id) === selectedId) || matchedAccounts[0] || null;
+   if (hiddenAcc) hiddenAcc.value = selectedAcc ? selectedAcc.id : '';
+   if (autoText && selectedAcc) {
+    const multiBadge = matchedAccounts.length > 1 ? ` • ${matchedAccounts.length} accounts connected` : '';
+    autoText.innerHTML = `<span class="text-emerald-300"><i class="fas fa-check-circle mr-1"></i>${escapeHTML(selectedAcc.email_address)}</span> <span class="text-slate-400">(${escapeHTML(formatCalendarProviderLabel(targetProvider))}${escapeHTML(multiBadge)})</span>`;
+   }
+   populateCalendarSenderEmailSelect('sched-cal-sender-email', selectedAcc ? selectedAcc.email_address : '', targetProvider);
   }
   async function populateCalendarSenderEmailSelect(selectId, preferredOrganizerEmail = '', provider = 'google_calendar') {
    const sel = document.getElementById(selectId);

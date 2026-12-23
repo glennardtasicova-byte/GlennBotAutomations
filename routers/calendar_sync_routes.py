@@ -254,24 +254,29 @@ def _prune_deprecated_or_placeholder_calendar_accounts():
    return _extract_composio_owner_scope(
     str(acc_obj.get("composio_entity_id") or acc_obj.get("entity_id") or acc_obj.get("id") or "")
    )
-  real_providers = {
-  (_cal_acc_scope(a), str(a.get("provider") or "").lower())
+  real_claimed_emails = {
+  (_cal_acc_scope(a), str(a.get("provider") or "").lower(), str(a.get("email_address") or "").strip().lower())
   for a in current_accounts
   if not _is_placeholder_connected_email(str(a.get("email_address") or ""))
   and str(a.get("provider") or "").lower() in ("google_calendar", "outlook_calendar", "zoom")
   }
   cleaned = []
   seen_provider_email = set()
+  seen_conn_ids = set()
   for a in current_accounts:
    aid = str(a.get("id") or "")
    acc_scope = _cal_acc_scope(a)
    prov = str(a.get("provider") or "").lower()
    tk = str(a.get("toolkit_slug") or "").lower()
    em = str(a.get("email_address") or "").strip().lower()
+   cid = str(a.get("composio_connection_id") or "").strip()
    if prov in ("google_meet", "microsoft_teams") or tk in ("googlemeet", "microsoft_teams"):
     to_delete_ids.append(aid)
     continue
-   if _is_placeholder_connected_email(em) and (acc_scope, prov) in real_providers:
+   if cid and cid in seen_conn_ids:
+    to_delete_ids.append(aid)
+    continue
+   if _is_placeholder_connected_email(em) and not cid:
     to_delete_ids.append(aid)
     continue
    if _is_placeholder_connected_email(em) and prov == "google_calendar":
@@ -284,7 +289,7 @@ def _prune_deprecated_or_placeholder_calendar_accounts():
        and _account_belongs_to_owner_scope(em_acc, acc_scope)
       ):
        cand_gm = str(em_acc.get("email_address") or "").strip().lower()
-       if "@" in cand_gm and not _is_placeholder_connected_email(cand_gm):
+       if "@" in cand_gm and not _is_placeholder_connected_email(cand_gm) and (acc_scope, prov, cand_gm) not in real_claimed_emails:
         fallback_gm = cand_gm
         break
     except Exception:
@@ -293,15 +298,18 @@ def _prune_deprecated_or_placeholder_calendar_accounts():
      try:
       gd_state = _load_gdrive_auth_store(force_cloud=False)
       cand_gd = str(gd_state.get("connected_email") or "").strip().lower()
-      if "@" in cand_gd and not _is_placeholder_connected_email(cand_gd):
+      if "@" in cand_gd and not _is_placeholder_connected_email(cand_gd) and (acc_scope, prov, cand_gd) not in real_claimed_emails:
        fallback_gm = cand_gd
      except Exception:
       pass
     if not fallback_gm and acc_scope == "":
-     fallback_gm = str(os.getenv("ADMIN_GOOGLE_EMAIL") or "glennardtasico@gmail.com").strip().lower()
+     cand_admin = str(os.getenv("ADMIN_GOOGLE_EMAIL") or "glennardtasico@gmail.com").strip().lower()
+     if "@" in cand_admin and (acc_scope, prov, cand_admin) not in real_claimed_emails:
+      fallback_gm = cand_admin
     if fallback_gm and "@" in fallback_gm:
      em = fallback_gm
      a["email_address"] = fallback_gm
+     real_claimed_emails.add((acc_scope, prov, fallback_gm))
      if not a.get("display_name") or _is_placeholder_connected_email(a.get("display_name")) or "google_calendar_" in str(a.get("display_name") or ""):
       a["display_name"] = fallback_gm.split("@")[0]
      healed_records.append(dict(a))
@@ -311,6 +319,8 @@ def _prune_deprecated_or_placeholder_calendar_accounts():
     continue
    if em:
     seen_provider_email.add(dedup_key)
+   if cid:
+    seen_conn_ids.add(cid)
    cleaned.append(a)
   CALENDAR_HUB_STATE["accounts"] = cleaned
  if to_delete_ids or healed_records:
@@ -444,6 +454,7 @@ def _upsert_calendar_account_in_db(acc: dict, sync_cloud: bool = True):
  clean_email = str(acc.get("email_address") or "").strip().lower()
  clean_provider, clean_tk = _normalize_calendar_provider_key(acc.get("provider") or acc.get("toolkit_slug") or "google_calendar")
  acc_scope = _extract_composio_owner_scope(str(acc.get("composio_entity_id") or acc.get("entity_id") or acc_id))
+ acc_conn_id = str(acc.get("composio_connection_id") or "").strip()
  duplicate_ids = []
  with CALENDAR_HUB_LOCK:
   for existing_a in CALENDAR_HUB_STATE["accounts"]:
@@ -451,11 +462,18 @@ def _upsert_calendar_account_in_db(acc: dict, sync_cloud: bool = True):
    ex_prov = str(existing_a.get("provider") or "").lower()
    ex_email = str(existing_a.get("email_address") or "").strip().lower()
    ex_scope = _extract_composio_owner_scope(str(existing_a.get("composio_entity_id") or existing_a.get("entity_id") or ex_id))
+   ex_conn_id = str(existing_a.get("composio_connection_id") or "").strip()
    if ex_id != acc_id and ex_prov == clean_provider and ex_scope == acc_scope:
-    # Keep strictly the newest connected account per (owner_scope, calendar provider) so stale accounts never linger while preserving other tenants' calendars
-    if clean_email and not _is_placeholder_connected_email(clean_email):
-     duplicate_ids.append(ex_id)
-    elif _is_placeholder_connected_email(ex_email):
+    # Support MULTIPLE distinct accounts per platform (Google Calendar/Meet, Outlook/Teams, Zoom):
+    # Only replace an existing row if it represents the SAME email address or the SAME Composio connection_id.
+    same_conn = bool(acc_conn_id and ex_conn_id and acc_conn_id == ex_conn_id)
+    same_real_email = bool(
+     clean_email
+     and not _is_placeholder_connected_email(clean_email)
+     and ex_email
+     and ex_email == clean_email
+    )
+    if same_conn or same_real_email:
      duplicate_ids.append(ex_id)
   if duplicate_ids:
    CALENDAR_HUB_STATE["accounts"] = [
@@ -880,8 +898,16 @@ def _resolve_real_email_for_calendar_toolkit(tk_slug: str, conn_id: str, entity_
       break
     except Exception:
      pass
-  # Layer 1D: Same-owner authenticated Google account fallback (never cross-contaminate Admin's email onto a registered user)
+  # Layer 1D: Same-owner authenticated Google account fallback (never cross-contaminate Admin's email onto a registered user OR onto a 2nd Google Calendar account!)
   entity_owner_scope = _extract_composio_owner_scope(entity_id)
+  claimed_gcal_emails = {
+   str(a.get("email_address") or "").strip().lower()
+   for a in (CALENDAR_HUB_STATE.get("accounts") or [])
+   if str(a.get("provider") or "").lower() == "google_calendar"
+   and str(a.get("composio_connection_id") or "").strip() != str(conn_id or "").strip()
+   and _extract_composio_owner_scope(str(a.get("composio_entity_id") or a.get("id") or "")) == entity_owner_scope
+   and not _is_placeholder_connected_email(str(a.get("email_address") or ""))
+  }
   if not email_addr or _is_placeholder_connected_email(email_addr):
    try:
     for em_acc in (EMAIL_HUB_STATE.get("accounts") or []):
@@ -891,7 +917,7 @@ def _resolve_real_email_for_calendar_toolkit(tk_slug: str, conn_id: str, entity_
       and _account_belongs_to_owner_scope(em_acc, entity_owner_scope)
      ):
       cand_gm = str(em_acc.get("email_address") or "").strip().lower()
-      if "@" in cand_gm and not _is_placeholder_connected_email(cand_gm):
+      if "@" in cand_gm and not _is_placeholder_connected_email(cand_gm) and cand_gm not in claimed_gcal_emails:
        email_addr = cand_gm
        if not display_name:
         display_name = str(em_acc.get("display_name") or "").strip()
@@ -902,13 +928,13 @@ def _resolve_real_email_for_calendar_toolkit(tk_slug: str, conn_id: str, entity_
    try:
     gd_state = _load_gdrive_auth_store(force_cloud=False)
     gd_em = str(gd_state.get("connected_email") or "").strip().lower()
-    if "@" in gd_em and not _is_placeholder_connected_email(gd_em):
+    if "@" in gd_em and not _is_placeholder_connected_email(gd_em) and gd_em not in claimed_gcal_emails:
      email_addr = gd_em
    except Exception:
     pass
   if (not email_addr or _is_placeholder_connected_email(email_addr)) and entity_owner_scope == "":
    admin_em = str(os.getenv("ADMIN_GOOGLE_EMAIL") or "glennardtasico@gmail.com").strip().lower()
-   if "@" in admin_em:
+   if "@" in admin_em and admin_em not in claimed_gcal_emails:
     email_addr = admin_em
     if not display_name:
      display_name = "Glennard Tasico"
@@ -1031,23 +1057,20 @@ def _discover_composio_calendar_accounts() -> List[Dict[str, Any]]:
      conn.execute(text("DELETE FROM glennbot_calendar_accounts WHERE id = :id"), {"id": sid})
   except Exception:
    pass
- seen_owner_providers = set()
+ seen_owner_provider_emails = set()
+ seen_conn_ids = set()
  for item in sorted_items:
   status = str(item.get("status") or "").upper()
   conn_id = str(item.get("id") or "").strip()
   tk_slug = str((item.get("toolkit") or {}).get("slug") or "").lower()
-  if not conn_id or tk_slug not in supported_toolkits or status != "ACTIVE":
+  if not conn_id or conn_id in seen_conn_ids or tk_slug not in supported_toolkits or status != "ACTIVE":
    continue
   provider = supported_toolkits[tk_slug]
   entity_id = str(item.get("user_id") or item.get("entity_id") or item.get("clientUniqueUserId") or "glennbot_calendar_user").strip()
   if entity_id.startswith(("glennbot_admin_oauth_", "glennbot_gcontacts_")):
    continue
-  # Key by (owner_scope, provider) so each user keeps their own newest connection per provider without hiding Admin's or other users' calendars!
+  seen_conn_ids.add(conn_id)
   item_owner_scope = _extract_composio_owner_scope(entity_id)
-  owner_prov_key = (item_owner_scope, provider)
-  if owner_prov_key in seen_owner_providers:
-   continue
-  seen_owner_providers.add(owner_prov_key)
   if conn_id in existing_by_conn_id:
    ex = existing_by_conn_id[conn_id]
    ex["composio_entity_id"] = entity_id
@@ -1058,6 +1081,10 @@ def _discover_composio_calendar_accounts() -> List[Dict[str, Any]]:
    and any(d in ex_email for d in ("@outlook.", "@hotmail.", "@live.", "@msn."))
    )
    if ex_email and not _is_placeholder_connected_email(ex_email) and not is_contaminated_email and ex.get("provider") == provider:
+    owner_email_key = (item_owner_scope, provider, ex_email)
+    if owner_email_key in seen_owner_provider_emails:
+     continue
+    seen_owner_provider_emails.add(owner_email_key)
     _upsert_calendar_account_in_db(ex, sync_cloud=False)
     continue
   email_addr, display_name = _resolve_real_email_for_calendar_toolkit(tk_slug, conn_id, entity_id, item)
@@ -1066,6 +1093,13 @@ def _discover_composio_calendar_accounts() -> List[Dict[str, Any]]:
    email_addr = f"{provider}_{short_id}@connected.account"
   if not display_name:
    display_name = email_addr.split("@")[0] if "@" in email_addr else provider
+  # Allow MULTIPLE distinct accounts per (owner_scope, provider) while keeping only the newest connection per identical email
+  norm_email_key = email_addr.strip().lower()
+  if norm_email_key and not _is_placeholder_connected_email(norm_email_key):
+   owner_email_key = (item_owner_scope, provider, norm_email_key)
+   if owner_email_key in seen_owner_provider_emails:
+    continue
+   seen_owner_provider_emails.add(owner_email_key)
   acc_record = {
   "id": f"cal_{provider}_{conn_id}",
   "provider": provider,
@@ -1106,7 +1140,7 @@ def _create_composio_calendar_oauth_link(provider: str, request: Request) -> Dic
  proto = request.headers.get("x-forwarded-proto") or ("https" if ("ngrok" in host or "onrender" in host or "run.app" in host) else "http")
  base_url = f"{proto}://{host}"
  callback_url = f"{base_url}/api/oauth/calendar/callback?provider={norm_provider}"
- entity_id = _make_composio_entity_id(owner_scope, f"cal_{norm_provider}_{int(time.time())}")
+ entity_id = _make_composio_entity_id(owner_scope, f"cal_{norm_provider}_{int(time.time())}_{uuid.uuid4().hex[:4]}")
  headers = _get_composio_headers()
  for force_flag in (False, True):
   auth_config_id = _get_or_create_calendar_composio_auth_config_id(toolkit_slug, force_lookup=force_flag)
@@ -1626,10 +1660,10 @@ def _sync_external_composio_calendar_events(month: Optional[int] = None, year: O
        "html_link": str(item.get("htmlLink") or "")
        }
        _upsert_calendar_event_in_db(ev_record, sync_cloud=False)
-      # Reconcile external deletions on Google Calendar within the synced time window
+      # Reconcile external deletions strictly for THIS Google Calendar account_id (so multiple Google accounts never wipe each other's events!)
       stale_gcal_ids = []
       for ev in list(CALENDAR_HUB_STATE.get("events") or []):
-       if str(ev.get("account_id") or "") == acc_id or str(ev.get("provider") or "") == "google_calendar":
+       if str(ev.get("account_id") or "") == acc_id:
         ext_ev_id = str(ev.get("external_event_id") or "").strip()
         if ext_ev_id and ext_ev_id not in live_gcal_ext_ids:
          ev_dt = _parse_calendar_iso_datetime(str(ev.get("start_iso") or ""), str(ev.get("timezone") or "Asia/Manila"))
@@ -1748,11 +1782,11 @@ def _sync_external_composio_calendar_events(month: Optional[int] = None, year: O
        "html_link": str(item.get("webLink") or "")
        }
        _upsert_calendar_event_in_db(ev_record, sync_cloud=False)
-      # Reconcile external deletions on Microsoft Outlook Calendar
+      # Reconcile external deletions strictly for THIS Microsoft Outlook Calendar account_id
       stale_ms_ids = [
       str(ev.get("id") or "")
       for ev in list(CALENDAR_HUB_STATE.get("events") or [])
-      if (str(ev.get("account_id") or "") == acc_id or str(ev.get("provider") or "") == "outlook_calendar")
+      if str(ev.get("account_id") or "") == acc_id
       and str(ev.get("external_event_id") or "").strip() not in live_ms_ext_ids
       ]
       if stale_ms_ids:
@@ -1768,10 +1802,12 @@ def _sync_external_composio_calendar_events(month: Optional[int] = None, year: O
      combined_meetings: List[dict] = []
      seen_zoom_ids = set()
      any_zoom_list_ok = False
-     last_z_list_ts = float(CALENDAR_HUB_STATE.get("last_zoom_list_sync_ts") or 0.0)
-     z_rl_until = float(CALENDAR_HUB_STATE.get("zoom_list_rate_limit_until") or 0.0)
+     zoom_list_ts_map = CALENDAR_HUB_STATE.setdefault("zoom_list_sync_ts_by_acc", {})
+     zoom_rl_map = CALENDAR_HUB_STATE.setdefault("zoom_list_rate_limit_until_by_acc", {})
+     last_z_list_ts = float(zoom_list_ts_map.get(acc_id) or 0.0)
+     z_rl_until = float(zoom_rl_map.get(acc_id) or 0.0)
      has_any_zoom_ev = any(
-     str(ev.get("provider") or "") == "zoom"
+     str(ev.get("account_id") or "") == acc_id
      for ev in (CALENDAR_HUB_STATE.get("events") or [])
      )
      should_call_zoom_list = (
@@ -1789,6 +1825,7 @@ def _sync_external_composio_calendar_events(month: Optional[int] = None, year: O
       m_list = d_obj.get("meetings") if isinstance(d_obj, dict) else None
       if res.get("successful", False) and isinstance(m_list, list):
        any_zoom_list_ok = True
+       zoom_list_ts_map[acc_id] = now_ts_sync
        CALENDAR_HUB_STATE["last_zoom_list_sync_ts"] = now_ts_sync
        for m_it in m_list:
         if isinstance(m_it, dict):
@@ -1797,6 +1834,7 @@ def _sync_external_composio_calendar_events(month: Optional[int] = None, year: O
           seen_zoom_ids.add(mid)
           combined_meetings.append(m_it)
       elif res.get("rate_limited") or "429" in str(res.get("error") or "") or "maximum daily rate limit" in str(res.get("error") or ""):
+       zoom_rl_map[acc_id] = now_ts_sync + 900.0
        CALENDAR_HUB_STATE["zoom_list_rate_limit_until"] = now_ts_sync + 900.0
      if any_zoom_list_ok:
       session_cancelled_zoom_ids = set(CALENDAR_HUB_STATE.get("session_cancelled_zoom_ids") or set())
@@ -1895,25 +1933,27 @@ def _sync_external_composio_calendar_events(month: Optional[int] = None, year: O
           )
        except Exception:
         pass
-      # Reconcile external deletions on Zoom
+      # Reconcile external deletions strictly for THIS Zoom account_id
       stale_zoom_ids = [
       str(ev.get("id") or "")
       for ev in list(CALENDAR_HUB_STATE.get("events") or [])
-      if (str(ev.get("account_id") or "") == acc_id or str(ev.get("provider") or "") == "zoom")
+      if str(ev.get("account_id") or "") == acc_id
       and str(ev.get("external_event_id") or "").strip() not in live_zoom_ext_ids
       ]
       if stale_zoom_ids:
        _remove_calendar_event_ids_from_db(stale_zoom_ids)
      else:
       # Lightweight per-meeting live sync via `GET /meetings/{id}` (uses Zoom's Light rate-limit bucket, no daily cap!)
-      last_indiv_ts = float(CALENDAR_HUB_STATE.get("last_zoom_indiv_sync_ts") or 0.0)
+      zoom_indiv_ts_map = CALENDAR_HUB_STATE.setdefault("zoom_indiv_sync_ts_by_acc", {})
+      last_indiv_ts = float(zoom_indiv_ts_map.get(acc_id) or 0.0)
       if now_ts_sync - last_indiv_ts >= 25.0:
+       zoom_indiv_ts_map[acc_id] = now_ts_sync
        CALENDAR_HUB_STATE["last_zoom_indiv_sync_ts"] = now_ts_sync
        session_cancelled_zoom_ids = set(CALENDAR_HUB_STATE.get("session_cancelled_zoom_ids") or set())
        stale_indiv_ids = []
        stored_zoom_evs = [
        ev for ev in list(CALENDAR_HUB_STATE.get("events") or [])
-       if (str(ev.get("account_id") or "") == acc_id or str(ev.get("provider") or "") == "zoom")
+       if str(ev.get("account_id") or "") == acc_id
        ]
        for z_ev in stored_zoom_evs[:15]:
         ext_id = str(z_ev.get("external_event_id") or "").strip()
