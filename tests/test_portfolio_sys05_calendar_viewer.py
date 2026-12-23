@@ -227,10 +227,19 @@ class TestPortfolioSys05CalendarViewer(unittest.TestCase):
 
         self.assertEqual(resp.status_code, 200)
         body = resp.body.decode("utf-8")
-        self.assertIn("SYS-05 • LIVE CALENDAR", body)
+        # 1:1 GlennBot Calendar Modal UI elements
+        self.assertIn("Unified Schedule &amp; Appointments Calendar", body)
+        self.assertIn("/static/css/style.css", body)
+        self.assertIn('id="calendar-grid"', body)
+        self.assertIn('id="gb-tooltip"', body)
+        self.assertIn('id="day-modal"', body)
         self.assertIn("glennardtasico@gmail.com", body)
         self.assertIn("GLENNBOT_THEME_CHANGE", body)
         self.assertIn('var INITIAL_THEME = "light"', body)
+        # Strictly Read-Only: must NOT include write/connect/cancel controls
+        self.assertNotIn("openScheduleMeetingModal", body)
+        self.assertNotIn("startCalendarOAuthPopup", body)
+        self.assertNotIn("deleteComposioCalendarEvent", body)
         # Script closing tag inside event subject MUST be escaped so it cannot break out of inline JSON
         self.assertNotIn("</script>\"", body)
         self.assertIn("<\\/script>", body)

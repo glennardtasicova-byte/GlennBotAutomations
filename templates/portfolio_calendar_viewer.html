@@ -1,0 +1,820 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Unified Schedule &amp; Appointments Calendar — __HOST_EMAIL__</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'sans-serif'] },
+          colors: { gb: { dark: '#050b14', panel: '#0f172a', cyan: '#00f0ff', blue: '#3b82f6' } }
+        }
+      }
+    };
+  </script>
+  <link rel="stylesheet" href="/static/css/style.css?v=20261216" />
+  <style>
+    body {
+      background-color: #050b14;
+      background-image:
+        radial-gradient(at 0% 0%, rgba(0, 240, 255, 0.08) 0px, transparent 50%),
+        radial-gradient(at 100% 100%, rgba(59, 130, 246, 0.10) 0px, transparent 50%);
+      color: #f8fafc;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    #gb-tooltip {
+      position: fixed;
+      z-index: 9999;
+      pointer-events: none;
+      width: 340px;
+      max-width: calc(100vw - 24px);
+      transition: opacity 0.12s ease;
+    }
+    body.gb-theme-light #gb-tooltip {
+      background: rgba(255, 255, 255, 0.98) !important;
+      border-color: #0284c7 !important;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18) !important;
+    }
+    body.gb-theme-light #cal-timezone-select,
+    body.gb-theme-light #day-modal-timezone-select,
+    body.gb-theme-light #cal-month-select,
+    body.gb-theme-light #cal-year-select,
+    body.gb-theme-light #cal-composio-account-filter,
+    body.gb-theme-light #cal-composio-meeting-filter {
+      color-scheme: light !important;
+    }
+    body.gb-theme-light .text-red-300,
+    body.gb-theme-light .text-red-400 {
+      color: #dc2626 !important;
+    }
+  </style>
+</head>
+<body class="min-h-screen lg:h-screen w-full max-w-none overflow-x-hidden overflow-y-auto lg:overflow-hidden flex flex-col p-2 sm:p-3 lg:px-4 lg:py-3">
+
+  <!-- MAIN CALENDAR PANEL (1:1 GLENNBOT UNIFIED CALENDAR MODAL UI — STRICTLY READ-ONLY) -->
+  <div id="view-calendar" class="flex-1 lg:min-h-0 flex flex-col w-full max-w-none mx-auto pb-4 lg:pb-1">
+    <div class="glass-panel rounded-2xl p-3 sm:p-5 flex flex-col lg:h-full lg:min-h-0">
+
+      <!-- TOP HEADER + MODE BADGE + THEME SWITCH -->
+      <div class="flex-none flex flex-col gap-3 pb-3.5 mb-3.5 border-b border-slate-700">
+        <div class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 flex-wrap">
+          <div class="flex items-center gap-3 flex-1 min-w-0">
+            <i class="fas fa-calendar-check text-gb-cyan text-xl shrink-0"></i>
+            <div class="min-w-0">
+              <h2 id="calendar-main-heading" class="text-base sm:text-lg font-bold text-white">Unified Schedule &amp; Appointments Calendar</h2>
+              <p id="calendar-main-subheading" class="text-[11px] sm:text-xs text-slate-400">Live Read-Only Sync — Connected Google Calendar/Meet &amp; Zoom Appointments (<span class="text-gb-cyan font-semibold">__HOST_EMAIL__</span>)</p>
+            </div>
+          </div>
+
+          <!-- RIGHT BADGE BAR (EXACT GLENNBOT CALENDARS & MEETINGS ACTIVE TAB + THEME TOGGLE) -->
+          <div class="flex flex-wrap items-center gap-1.5 bg-slate-900/95 p-1 rounded-xl border border-slate-700 w-full lg:w-auto max-w-full shrink-0">
+            <div class="flex-1 lg:flex-none px-3.5 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 bg-gb-cyan text-slate-950 shadow-[0_0_12px_rgba(0,240,255,0.3)] whitespace-nowrap">
+              <i class="fas fa-video"></i>
+              <span>Calendars &amp; Meetings</span>
+              <span id="cal-subtab-composio-count" class="px-1.5 py-0.5 rounded-full text-[10px] bg-slate-950/25 text-slate-950 font-extrabold">0</span>
+            </div>
+            <span class="px-2.5 py-2 rounded-lg text-[11px] font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-400/30 flex items-center gap-1.5 whitespace-nowrap">
+              <i class="fas fa-lock text-[10px]"></i>
+              <span>Read-Only Live</span>
+            </span>
+            <button type="button" id="cal-theme-toggle-btn" onclick="toggleViewerTheme()" class="px-3 py-2 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-800 border border-slate-700/80 transition-all flex items-center gap-1.5 whitespace-nowrap" title="Switch Dark / Light Mode">
+              <i id="cal-theme-toggle-icon" class="fas fa-sun text-amber-300"></i>
+              <span id="cal-theme-toggle-label">Light</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- COMPOSIO CONNECTED CALENDARS & FILTERS TOOLBAR (EXACT GLENNBOT TOOLBAR STYLE — READ-ONLY) -->
+        <div id="calendar-composio-toolbar" class="flex flex-col gap-2.5 p-3 rounded-xl bg-slate-900/90 border border-gb-cyan/30">
+          <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-[11px] font-bold uppercase tracking-wider text-gb-cyan mr-1 flex items-center gap-1.5">
+                <i class="fas fa-key"></i> Single Composio API Hub (SYS-05 Live):
+              </span>
+              <div id="cal-composio-accounts-chips" class="flex flex-wrap items-center gap-2 text-xs">
+                <span class="text-[11px] text-slate-400 italic">Loading connected accounts for __HOST_EMAIL__...</span>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="cal-composio-account-filter" onchange="renderCalendar()" class="bg-slate-800 border border-slate-600 text-white text-xs rounded-lg px-2.5 py-1.5 focus:border-gb-cyan focus:outline-none cursor-pointer">
+                <option value="all">All Connected Calendars</option>
+              </select>
+              <select id="cal-composio-meeting-filter" onchange="renderCalendar()" class="bg-slate-800 border border-slate-600 text-white text-xs rounded-lg px-2.5 py-1.5 focus:border-gb-cyan focus:outline-none cursor-pointer">
+                <option value="all">All Appointments &amp; Meetings</option>
+                <option value="with_meeting">With Any Video Meeting</option>
+                <option value="without_meeting">Without Video Meeting (Standard)</option>
+                <option value="google_meet">With Google Meet Only</option>
+                <option value="zoom">With Zoom Only</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- LEGEND + TIMEZONE + MONTH / YEAR / TODAY / SYNC BAR -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div id="calendar-legend-bar" class="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+            <span><i class="fas fa-mouse-pointer text-gb-cyan mr-1"></i>Hover any item for rich pop-up bubble</span>
+            <span>•</span>
+            <span><i class="fas fa-expand-alt text-gb-cyan mr-1"></i>Click day or expand icon for full table</span>
+            <span class="hidden md:inline">•</span>
+            <span id="cal-live-sync-label" class="hidden md:inline text-slate-400">Auto-syncing live...</span>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto justify-end">
+            <div class="flex items-center gap-1.5 bg-slate-900 border border-gb-cyan/40 rounded-lg px-2.5 py-1.5 w-full sm:w-auto" title="Auto-detected Time Zone • Convert and arrange Calendar dates &amp; times">
+              <i class="fas fa-globe-asia text-gb-cyan text-xs shrink-0"></i>
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 hidden xl:inline shrink-0">Time Zone:</span>
+              <select id="cal-timezone-select" onchange="onCalendarTimezoneChange(this.value)" class="bg-slate-900 border-none text-white text-xs font-medium focus:outline-none cursor-pointer w-full sm:w-auto [color-scheme:dark]"></select>
+            </div>
+            <button type="button" onclick="changeCalendarMonth(-1)" class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white px-2.5 py-1.5 rounded-lg text-xs transition-all" aria-label="Previous month">
+              <i class="fas fa-chevron-left"></i>
+            </button>
+            <select id="cal-month-select" onchange="onCalendarMonthYearChange()" class="bg-slate-800 border border-slate-600 text-white text-xs sm:text-sm rounded-lg px-2.5 py-1.5 focus:border-gb-cyan focus:outline-none cursor-pointer flex-1 sm:flex-none">
+              <option value="0">January</option><option value="1">February</option><option value="2">March</option>
+              <option value="3">April</option><option value="4">May</option><option value="5">June</option>
+              <option value="6">July</option><option value="7">August</option><option value="8">September</option>
+              <option value="9">October</option><option value="10">November</option><option value="11">December</option>
+            </select>
+            <select id="cal-year-select" onchange="onCalendarMonthYearChange()" class="bg-slate-800 border border-slate-600 text-white text-xs sm:text-sm rounded-lg px-2.5 py-1.5 focus:border-gb-cyan focus:outline-none cursor-pointer"></select>
+            <button type="button" onclick="changeCalendarMonth(1)" class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white px-2.5 py-1.5 rounded-lg text-xs transition-all" aria-label="Next month">
+              <i class="fas fa-chevron-right"></i>
+            </button>
+            <button type="button" onclick="resetCalendarToToday()" class="bg-gb-cyan/10 hover:bg-gb-cyan/20 border border-gb-cyan/40 text-gb-cyan px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all">
+              Today
+            </button>
+            <button type="button" onclick="fetchLiveAppointments(true)" class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-2.5 py-1.5 rounded-lg text-xs transition-all flex items-center gap-1.5" title="Sync &amp; Refresh Calendar">
+              <i id="cal-refresh-icon" class="fas fa-sync-alt"></i>
+              <span class="hidden sm:inline">Sync</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 7-COLUMN CALENDAR GRID (EXACT GLENNBOT GRID) -->
+      <div class="flex-1 lg:min-h-0 overflow-x-auto overflow-y-auto">
+        <div class="min-w-[640px] flex flex-col h-full">
+          <div class="flex-none grid grid-cols-7 gap-2 mb-2 text-center text-xs font-semibold uppercase tracking-wider text-slate-400">
+            <div>Sun</div><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div>
+          </div>
+          <div id="calendar-grid" class="flex-1 grid grid-cols-7 gap-2 pr-1"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FLOATING RICH POP-UP BUBBLE TOOLTIP (EXACT GLENNBOT #gb-tooltip) -->
+  <div id="gb-tooltip" class="hidden opacity-0 bg-slate-950/95 backdrop-blur-md border border-gb-cyan/50 rounded-xl p-3.5 shadow-[0_0_25px_rgba(0,240,255,0.25)] text-xs"></div>
+
+  <!-- EXPANDED CALENDAR DAY MODAL (EXACT GLENNBOT #day-modal TABULAR VIEW — READ-ONLY) -->
+  <div id="day-modal" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4" onclick="if (event.target === this) closeDayModal()">
+    <div class="glass-panel rounded-2xl w-full max-w-6xl max-h-[88vh] flex flex-col overflow-hidden border border-gb-cyan/50 shadow-[0_0_40px_rgba(0,240,255,0.2)]">
+      <div class="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-700 bg-slate-900/90 gap-3 flex-wrap">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-lg bg-gb-cyan/15 border border-gb-cyan/40 flex items-center justify-center text-gb-cyan shrink-0">
+            <i class="fas fa-calendar-day"></i>
+          </div>
+          <div>
+            <h3 id="modal-day-title" class="text-sm sm:text-base md:text-lg font-bold text-white">Appointments</h3>
+            <p id="modal-day-subtitle" class="text-[11px] sm:text-xs text-slate-400">Detailed read-only tabular breakdown</p>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="flex items-center gap-1.5 bg-slate-900 border border-gb-cyan/40 rounded-lg px-2.5 py-1.5" title="Convert Day Modal schedule dates &amp; times">
+            <i class="fas fa-globe-asia text-gb-cyan text-xs shrink-0"></i>
+            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 hidden sm:inline shrink-0">Time Zone:</span>
+            <select id="day-modal-timezone-select" onchange="onCalendarTimezoneChange(this.value)" class="bg-slate-900 border-none text-white text-xs font-medium focus:outline-none cursor-pointer [color-scheme:dark]"></select>
+          </div>
+          <button type="button" onclick="closeDayModal()" class="w-8 h-8 rounded-lg bg-slate-800 hover:bg-rose-900/60 border border-slate-600 hover:border-rose-500 text-slate-300 hover:text-white flex items-center justify-center transition-all shrink-0" aria-label="Close modal">
+            <i class="fas fa-times"></i>
+          </button>
+        </div>
+      </div>
+      <div id="modal-table-container" class="flex-1 overflow-auto p-3 sm:p-5"></div>
+    </div>
+  </div>
+
+  <script>
+    var INITIAL_DATA = __INITIAL_DATA__;
+    var INITIAL_THEME = __INITIAL_THEME__;
+    var INIT_MONTH = __INIT_MONTH__;
+    var INIT_YEAR = __INIT_YEAR__;
+
+    var monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+    var TZ_OPTIONS = [
+      { id: 'Asia/Manila', label: 'GMT+08:00 • Asia/Manila (PHT)' },
+      { id: 'America/New_York', label: 'America/New_York (ET)' },
+      { id: 'America/Chicago', label: 'America/Chicago (CT)' },
+      { id: 'America/Los_Angeles', label: 'America/Los_Angeles (PT)' },
+      { id: 'Europe/London', label: 'Europe/London (UK)' },
+      { id: 'Asia/Dubai', label: 'Asia/Dubai (GST)' },
+      { id: 'Asia/Singapore', label: 'Asia/Singapore (SGT)' },
+      { id: 'Australia/Sydney', label: 'Australia/Sydney (AEST/AEDT)' },
+      { id: 'UTC', label: 'UTC' }
+    ];
+
+    var calData = INITIAL_DATA || { events: [], accounts: [] };
+    var activeTz = 'Asia/Manila';
+    var activeTheme = 'dark';
+    var currentModalDayKey = null;
+
+    function escapeHTML(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function applyTheme(t) {
+      var resolved = t;
+      if (resolved === 'auto') {
+        resolved = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+      }
+      activeTheme = (resolved === 'light') ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', activeTheme);
+      document.body.classList.toggle('gb-theme-light', activeTheme === 'light');
+      var icon = document.getElementById('cal-theme-toggle-icon');
+      var label = document.getElementById('cal-theme-toggle-label');
+      if (icon) {
+        icon.className = (activeTheme === 'light') ? 'fas fa-moon text-sky-600' : 'fas fa-sun text-amber-300';
+      }
+      if (label) {
+        label.textContent = (activeTheme === 'light') ? 'Dark' : 'Light';
+      }
+    }
+
+    function toggleViewerTheme() {
+      applyTheme(activeTheme === 'light' ? 'dark' : 'light');
+    }
+
+    window.addEventListener('message', function(ev) {
+      var d = ev && ev.data;
+      if (d && d.type === 'GLENNBOT_THEME_CHANGE' && (d.theme === 'light' || d.theme === 'dark')) {
+        applyTheme(d.theme);
+      }
+    });
+
+    function detectTimezone() {
+      try {
+        var btz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (btz) {
+          if (!TZ_OPTIONS.some(function(o) { return o.id === btz; })) {
+            TZ_OPTIONS.unshift({ id: btz, label: 'Local • ' + btz });
+          }
+          return btz;
+        }
+      } catch (e) {}
+      return 'Asia/Manila';
+    }
+
+    function populateTimezoneSelects() {
+      ['cal-timezone-select', 'day-modal-timezone-select'].forEach(function(id) {
+        var sel = document.getElementById(id);
+        if (!sel) return;
+        sel.innerHTML = '';
+        TZ_OPTIONS.forEach(function(opt) {
+          var o = document.createElement('option');
+          o.value = opt.id;
+          o.textContent = opt.label;
+          o.className = 'bg-slate-900 text-white';
+          sel.appendChild(o);
+        });
+        sel.value = activeTz;
+      });
+    }
+
+    function onCalendarTimezoneChange(newTz) {
+      if (!newTz) return;
+      activeTz = newTz;
+      ['cal-timezone-select', 'day-modal-timezone-select'].forEach(function(id) {
+        var sel = document.getElementById(id);
+        if (sel && sel.value !== activeTz) sel.value = activeTz;
+      });
+      renderCalendar();
+      if (currentModalDayKey) {
+        openDayModal(currentModalDayKey.day, currentModalDayKey.month, currentModalDayKey.year);
+      }
+    }
+
+    function parseIso(isoStr) {
+      if (!isoStr) return null;
+      var dt = new Date(isoStr);
+      return isNaN(dt.getTime()) ? null : dt;
+    }
+
+    function getDatePartsInTz(dt, tz) {
+      try {
+        var parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: tz,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit'
+        }).formatToParts(dt);
+        var out = { year: 0, month: 0, day: 0 };
+        parts.forEach(function(p) {
+          if (p.type === 'year') out.year = parseInt(p.value, 10);
+          if (p.type === 'month') out.month = parseInt(p.value, 10);
+          if (p.type === 'day') out.day = parseInt(p.value, 10);
+        });
+        if (out.year && out.month && out.day) return out;
+      } catch (e) {}
+      return { year: dt.getFullYear(), month: dt.getMonth() + 1, day: dt.getDate() };
+    }
+
+    function formatTimeInTz(dt, tz) {
+      try {
+        return new Intl.DateTimeFormat('en-US', {
+          timeZone: tz,
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true
+        }).format(dt);
+      } catch (e) {
+        return dt.toISOString().slice(11, 16);
+      }
+    }
+
+    function projectEvent(ev) {
+      var sDt = parseIso(ev.start_iso);
+      var eDt = parseIso(ev.end_iso);
+      var y = 0, m = 0, d = 0;
+      var timeStr = ev.time_label || 'Scheduled';
+      var rangeStr = timeStr;
+      var displayDate = ev.date_str || '';
+      var epochMs = 0;
+
+      if (sDt) {
+        epochMs = sDt.getTime();
+        var dp = getDatePartsInTz(sDt, activeTz);
+        y = dp.year; m = dp.month; d = dp.day;
+        timeStr = formatTimeInTz(sDt, activeTz);
+        rangeStr = eDt ? (timeStr + ' - ' + formatTimeInTz(eDt, activeTz)) : timeStr;
+        displayDate = monthNames[m - 1] + ' ' + d + ', ' + y;
+      } else if (ev.date_str && ev.date_str.length >= 10) {
+        var sp = ev.date_str.slice(0, 10).split('-');
+        y = parseInt(sp[0], 10) || 0;
+        m = parseInt(sp[1], 10) || 0;
+        d = parseInt(sp[2], 10) || 0;
+        if (y && m && d) displayDate = monthNames[m - 1] + ' ' + d + ', ' + y;
+      }
+
+      return Object.assign({}, ev, {
+        year: y,
+        month: m,
+        day: d,
+        time_str: timeStr,
+        time_range_str: rangeStr,
+        display_date: displayDate,
+        epoch_ms: epochMs
+      });
+    }
+
+    function getCalendarProviderBadge(provider, withLabel) {
+      var p = String(provider || '').toLowerCase();
+      if (p.indexOf('google') !== -1) {
+        return '<span class="inline-flex items-center gap-1.5" title="Google Calendar &amp; Meet">'
+          + '<span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-red-500/20 border border-red-400/50 text-red-400 text-[10px] shrink-0"><i class="fab fa-google"></i></span>'
+          + (withLabel ? '<span class="text-xs font-semibold text-red-300">Google Calendar &amp; Meet</span>' : '')
+          + '</span>';
+      }
+      if (p === 'zoom') {
+        return '<span class="inline-flex items-center gap-1.5" title="Zoom Cloud Meetings">'
+          + '<span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-500/20 border border-blue-400/50 text-blue-400 text-[10px] shrink-0"><i class="fas fa-video"></i></span>'
+          + (withLabel ? '<span class="text-xs font-semibold text-blue-300">Zoom Meetings</span>' : '')
+          + '</span>';
+      }
+      return '<span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-800 text-gb-cyan text-[10px] shrink-0"><i class="fas fa-calendar-alt"></i></span>';
+    }
+
+    function getMeetingConferencingBadge(meetingPlatform, isOnlineMeeting, compact) {
+      var mp = String(meetingPlatform || 'none').toLowerCase();
+      if (mp === 'google_meet') {
+        return compact
+          ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[9px] font-bold inline-flex items-center gap-1 shrink-0" title="With Google Meet"><i class="fas fa-video"></i> Meet</span>'
+          : '<span class="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[10px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap"><i class="fas fa-video"></i> With Google Meet</span>';
+      }
+      if (mp === 'zoom') {
+        return compact
+          ? '<span class="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-sky-300 text-[9px] font-bold inline-flex items-center gap-1 shrink-0" title="With Zoom Meeting"><i class="fas fa-video"></i> Zoom</span>'
+          : '<span class="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/50 text-sky-300 text-[10px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap"><i class="fas fa-video"></i> With Zoom</span>';
+      }
+      if (isOnlineMeeting) {
+        return compact
+          ? '<span class="px-1.5 py-0.5 rounded bg-gb-cyan/20 border border-gb-cyan/50 text-gb-cyan text-[9px] font-bold inline-flex items-center gap-1 shrink-0"><i class="fas fa-video"></i> Call</span>'
+          : '<span class="px-2 py-0.5 rounded-md bg-gb-cyan/20 border border-gb-cyan/50 text-gb-cyan text-[10px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap"><i class="fas fa-video"></i> Online Meeting</span>';
+      }
+      return compact
+        ? '<span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-slate-400 text-[9px] font-semibold inline-flex items-center gap-1 shrink-0" title="Standard Calendar Appointment"><i class="far fa-calendar"></i> Event</span>'
+        : '<span class="px-2 py-0.5 rounded-md bg-slate-800/90 border border-slate-700 text-slate-300 text-[10px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"><i class="far fa-calendar-check text-slate-400"></i> Standard Event</span>';
+    }
+
+    function renderConnectedAccountsToolbar() {
+      var chipsEl = document.getElementById('cal-composio-accounts-chips');
+      var filterSel = document.getElementById('cal-composio-account-filter');
+      var accounts = Array.isArray(calData.accounts) ? calData.accounts : [];
+
+      if (filterSel) {
+        var prev = filterSel.value || 'all';
+        filterSel.innerHTML = '';
+        var allOpt = document.createElement('option');
+        allOpt.value = 'all';
+        allOpt.textContent = 'All Connected Calendars (' + accounts.length + ')';
+        filterSel.appendChild(allOpt);
+        accounts.forEach(function(acc) {
+          var o = document.createElement('option');
+          o.value = acc.provider;
+          o.textContent = acc.email_address + ' (' + acc.label + ')';
+          filterSel.appendChild(o);
+        });
+        if (Array.from(filterSel.options).some(function(o) { return o.value === prev; })) {
+          filterSel.value = prev;
+        }
+      }
+
+      if (!chipsEl) return;
+      if (!accounts.length) {
+        chipsEl.innerHTML = '<span class="text-[11px] text-slate-400 italic"><i class="fas fa-info-circle text-gb-cyan mr-1"></i>No Google Calendar/Meet or Zoom accounts connected for __HOST_EMAIL__ right now.</span>';
+        return;
+      }
+      chipsEl.innerHTML = accounts.map(function(acc) {
+        return '<div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-950/90 border border-slate-700 text-xs">'
+          + getCalendarProviderBadge(acc.provider, false)
+          + '<span class="font-semibold text-slate-200 truncate max-w-[260px]">' + escapeHTML(acc.email_address) + '</span>'
+          + '<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">' + escapeHTML(acc.label) + '</span>'
+          + '</div>';
+      }).join('');
+    }
+
+    function getFilteredProjectedEvents() {
+      var accFilter = (document.getElementById('cal-composio-account-filter') || {}).value || 'all';
+      var meetFilter = (document.getElementById('cal-composio-meeting-filter') || {}).value || 'all';
+      var rawList = Array.isArray(calData.events) ? calData.events : [];
+      var filtered = rawList.filter(function(ev) {
+        if (accFilter !== 'all' && String(ev.provider || '') !== accFilter) return false;
+        if (meetFilter === 'with_meeting' && !ev.is_online_meeting) return false;
+        if (meetFilter === 'without_meeting' && ev.is_online_meeting) return false;
+        if ((meetFilter === 'google_meet' || meetFilter === 'zoom') && String(ev.meeting_platform || '') !== meetFilter) return false;
+        return true;
+      });
+      var projected = filtered.map(projectEvent);
+      projected.sort(function(a, b) { return (a.epoch_ms || 0) - (b.epoch_ms || 0); });
+      return projected;
+    }
+
+    function moveTooltip(event) {
+      var tooltip = document.getElementById('gb-tooltip');
+      if (!tooltip) return;
+      var pad = 14;
+      var w = tooltip.offsetWidth || 340;
+      var h = tooltip.offsetHeight || 220;
+      var x = event.clientX + pad;
+      var y = event.clientY + pad;
+      if (x + w > window.innerWidth - 10) x = Math.max(10, event.clientX - w - pad);
+      if (y + h > window.innerHeight - 10) y = Math.max(10, event.clientY - h - pad);
+      tooltip.style.left = x + 'px';
+      tooltip.style.top = y + 'px';
+    }
+
+    function hideTooltip() {
+      var tooltip = document.getElementById('gb-tooltip');
+      if (!tooltip) return;
+      tooltip.classList.add('hidden', 'opacity-0');
+    }
+
+    function showCalendarEventTooltip(event, evObj) {
+      var tooltip = document.getElementById('gb-tooltip');
+      if (!tooltip || !evObj) return;
+      var descPreview = evObj.description
+        ? (evObj.description.length > 130 ? evObj.description.substring(0, 130) + '...' : evObj.description)
+        : 'Booked live via SYS-05 AI Voice Receptionist';
+      var availUpper = String(evObj.availability || 'busy').toUpperCase();
+      var guestTxt = (evObj.attendee_count && evObj.attendee_count > 0)
+        ? (evObj.attendee_count + ' verified attendee(s) (private email hidden)')
+        : 'Host calendar booking';
+
+      tooltip.innerHTML = ''
+        + '<div class="flex items-center justify-between border-b border-slate-800 pb-2 mb-2 gap-3">'
+        +   getCalendarProviderBadge(evObj.provider, true)
+        +   '<span class="text-[11px] font-bold text-gb-cyan"><i class="far fa-clock mr-1"></i>' + escapeHTML(evObj.time_range_str || evObj.time_str) + '</span>'
+        + '</div>'
+        + '<div class="space-y-1.5">'
+        +   '<div>'
+        +     '<span class="text-[10px] uppercase tracking-wider text-slate-400 block">Subject / Appointment Title</span>'
+        +     '<span class="font-bold text-white text-xs sm:text-sm break-words">' + escapeHTML(evObj.subject || '(No Subject)') + '</span>'
+        +   '</div>'
+        +   '<div class="flex items-center justify-between gap-2 pt-1">'
+        +     '<div>'
+        +       '<span class="text-[10px] uppercase tracking-wider text-slate-400 block">Date &amp; Duration</span>'
+        +       '<span class="text-slate-200 font-semibold text-[11px]">' + escapeHTML(evObj.display_date || '') + ' • ' + Number(evObj.duration_minutes || 60) + 'm</span>'
+        +     '</div>'
+        +     '<div class="text-right">'
+        +       '<span class="text-[10px] uppercase tracking-wider text-slate-400 block">Conferencing</span>'
+        +       getMeetingConferencingBadge(evObj.meeting_platform, evObj.is_online_meeting, false)
+        +     '</div>'
+        +   '</div>'
+        +   '<div class="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/80">'
+        +     '<div>'
+        +       '<span class="text-[10px] uppercase tracking-wider text-slate-400 block">Calendar Account</span>'
+        +       '<span class="text-[11px] text-gb-cyan font-medium truncate block">' + escapeHTML(evObj.organizer_email || '__HOST_EMAIL__') + '</span>'
+        +     '</div>'
+        +     '<div class="text-right">'
+        +       '<span class="text-[10px] uppercase tracking-wider text-slate-400 block">Status</span>'
+        +       '<span class="text-[10px] font-bold text-emerald-300">' + escapeHTML(availUpper) + ' • ✓ ' + escapeHTML(evObj.status || 'confirmed').toUpperCase() + '</span>'
+        +     '</div>'
+        +   '</div>'
+        +   '<div class="pt-1 border-t border-slate-800/80">'
+        +     '<span class="text-[10px] uppercase tracking-wider text-slate-400 block"><i class="fas fa-users text-gb-cyan mr-1"></i>Attendees</span>'
+        +     '<span class="text-[11px] text-slate-300 break-words">' + escapeHTML(guestTxt) + '</span>'
+        +   '</div>'
+        +   '<div class="pt-1 border-t border-slate-800/80">'
+        +     '<span class="text-[10px] uppercase tracking-wider text-slate-400 block">Agenda / Notes</span>'
+        +     '<p class="text-[11px] text-slate-300 italic">' + escapeHTML(descPreview) + '</p>'
+        +   '</div>'
+        + '</div>';
+
+      tooltip.classList.remove('hidden', 'opacity-0');
+      moveTooltip(event);
+    }
+
+    function buildReadOnlyDayTableHTML(eventsArray, emptyMessage) {
+      if (!eventsArray || !eventsArray.length) {
+        return '<div class="flex flex-col items-center justify-center py-14 text-slate-500 opacity-85">'
+          + '<i class="fas fa-calendar-check text-4xl mb-3 text-gb-cyan/60"></i>'
+          + '<p class="text-sm font-medium text-slate-300">' + escapeHTML(emptyMessage) + '</p>'
+          + '<p class="text-xs text-slate-400 mt-1">This date is open on __HOST_EMAIL__. Call AI Receptionist (Riley) on SYS-05 to test a live booking!</p>'
+          + '</div>';
+      }
+      var rowsHTML = eventsArray.map(function(ev, idx) {
+        var linkBadge = ev.has_meeting_link
+          ? '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/50 text-emerald-300 text-xs font-bold whitespace-nowrap"><i class="fas fa-shield-alt"></i> Invite &amp; Link Issued</span>'
+          : '<span class="text-[11px] text-slate-400 italic">Confirmed Slot</span>';
+
+        return '<tr class="border-b border-slate-800/80 hover:bg-slate-800/50 transition-colors">'
+          + '<td class="py-3 px-4 text-xs font-bold text-slate-500">#' + (idx + 1) + '</td>'
+          + '<td class="py-3 px-4 whitespace-nowrap">'
+          +   '<div class="text-xs font-semibold text-white">' + escapeHTML(ev.display_date || '') + '</div>'
+          +   '<div class="text-[11px] text-gb-cyan font-medium"><i class="far fa-clock mr-1"></i>' + escapeHTML(ev.time_range_str || ev.time_str) + ' (' + Number(ev.duration_minutes || 60) + 'm)</div>'
+          + '</td>'
+          + '<td class="py-3 px-4 whitespace-nowrap">'
+          +   '<div class="flex flex-col gap-0.5">'
+          +     getCalendarProviderBadge(ev.provider, true)
+          +     '<span class="text-[10px] text-slate-400">' + escapeHTML(ev.organizer_email || '__HOST_EMAIL__') + '</span>'
+          +   '</div>'
+          + '</td>'
+          + '<td class="py-3 px-4 max-w-[280px]">'
+          +   '<div class="text-xs font-bold text-white truncate" title="' + escapeHTML(ev.subject || '') + '">' + escapeHTML(ev.subject || '(No Subject)') + '</div>'
+          +   '<p class="text-[11px] text-slate-400 mt-0.5">' + (ev.description ? escapeHTML(ev.description) : '<span class="italic text-slate-500">No agenda notes</span>') + '</p>'
+          + '</td>'
+          + '<td class="py-3 px-4 whitespace-nowrap">' + getMeetingConferencingBadge(ev.meeting_platform, ev.is_online_meeting, false) + '</td>'
+          + '<td class="py-3 px-4 whitespace-nowrap">'
+          +   '<div class="text-[11px] text-slate-200"><i class="fas fa-users text-gb-cyan mr-1"></i>' + Number(ev.attendee_count || 0) + ' guest(s)</div>'
+          + '</td>'
+          + '<td class="py-3 px-4 whitespace-nowrap">' + linkBadge + '</td>'
+          + '</tr>';
+      }).join('');
+
+      return '<table class="w-full text-left border-collapse min-w-[780px]">'
+        + '<thead>'
+        +   '<tr class="border-b border-slate-700 text-[11px] uppercase tracking-wider text-slate-400 bg-slate-900/60">'
+        +     '<th class="py-2.5 px-4">#</th>'
+        +     '<th class="py-2.5 px-4">Date &amp; Time (' + escapeHTML(activeTz) + ')</th>'
+        +     '<th class="py-2.5 px-4">Calendar Account</th>'
+        +     '<th class="py-2.5 px-4">Subject &amp; Agenda</th>'
+        +     '<th class="py-2.5 px-4">Conferencing</th>'
+        +     '<th class="py-2.5 px-4">Attendees</th>'
+        +     '<th class="py-2.5 px-4">Status</th>'
+        +   '</tr>'
+        + '</thead>'
+        + '<tbody>' + rowsHTML + '</tbody>'
+        + '</table>';
+    }
+
+    function openDayModal(day, monthIdx, year) {
+      hideTooltip();
+      currentModalDayKey = { day: day, month: monthIdx, year: year };
+      var allEvents = getFilteredProjectedEvents();
+      var dayEvents = allEvents.filter(function(ev) {
+        return ev.day === day && (ev.month - 1) === monthIdx && ev.year === year;
+      });
+      var titleEl = document.getElementById('modal-day-title');
+      var subEl = document.getElementById('modal-day-subtitle');
+      var contEl = document.getElementById('modal-table-container');
+      if (titleEl) titleEl.textContent = monthNames[monthIdx] + ' ' + day + ', ' + year + ' — Booked Appointments';
+      if (subEl) subEl.textContent = dayEvents.length + ' appointment(s) synced from Google Calendar/Meet & Zoom (__HOST_EMAIL__)';
+      if (contEl) {
+        contEl.innerHTML = buildReadOnlyDayTableHTML(
+          dayEvents,
+          'No Google Calendar/Meet or Zoom appointments booked for ' + monthNames[monthIdx] + ' ' + day + ', ' + year + '.'
+        );
+      }
+      var modal = document.getElementById('day-modal');
+      if (modal) modal.classList.remove('hidden');
+    }
+
+    function closeDayModal() {
+      currentModalDayKey = null;
+      var modal = document.getElementById('day-modal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape') closeDayModal();
+    });
+
+    function renderCalendar() {
+      var grid = document.getElementById('calendar-grid');
+      if (!grid) return;
+      grid.innerHTML = '';
+
+      var month = parseInt((document.getElementById('cal-month-select') || {}).value || '0', 10);
+      var year = parseInt((document.getElementById('cal-year-select') || {}).value || String(new Date().getFullYear()), 10);
+      var firstDayOfMonth = new Date(year, month, 1).getDay();
+      var daysInMonth = new Date(year, month + 1, 0).getDate();
+      var todayParts = getDatePartsInTz(new Date(), activeTz);
+
+      var allEvents = getFilteredProjectedEvents();
+      var countBadge = document.getElementById('cal-subtab-composio-count');
+      if (countBadge) countBadge.textContent = String((calData.events || []).length);
+
+      var syncLabel = document.getElementById('cal-live-sync-label');
+      if (syncLabel && calData.synced_at) {
+        var sdt = parseIso(calData.synced_at);
+        syncLabel.textContent = 'Synced ' + (sdt ? formatTimeInTz(sdt, activeTz) : 'live');
+      }
+
+      for (var i = 0; i < firstDayOfMonth; i++) {
+        var blank = document.createElement('div');
+        blank.className = 'bg-slate-900/30 border border-slate-800/60 rounded-xl p-2 min-h-[115px]';
+        grid.appendChild(blank);
+      }
+
+      for (var day = 1; day <= daysInMonth; day++) {
+        (function(dNum) {
+          var isToday = (dNum === todayParts.day && (month + 1) === todayParts.month && year === todayParts.year);
+          var dayEvents = allEvents.filter(function(ev) {
+            return ev.day === dNum && (ev.month - 1) === month && ev.year === year;
+          });
+
+          var cell = document.createElement('div');
+          cell.className = 'bg-slate-900/70 border '
+            + (isToday ? 'border-gb-cyan shadow-[inset_0_0_12px_rgba(0,240,255,0.2)]' : 'border-slate-700/70')
+            + ' rounded-xl p-2 min-h-[115px] flex flex-col justify-between group cursor-pointer hover:border-gb-cyan/60 transition-all';
+          cell.addEventListener('click', function() { openDayModal(dNum, month, year); });
+
+          var header = document.createElement('div');
+          header.className = 'flex items-center justify-between mb-1.5';
+
+          var daySpan = document.createElement('span');
+          daySpan.className = 'text-xs font-bold ' + (isToday ? 'bg-gb-cyan text-slate-950 px-2 py-0.5 rounded-full' : 'text-slate-400');
+          daySpan.textContent = String(dNum);
+          header.appendChild(daySpan);
+
+          var rightActs = document.createElement('div');
+          rightActs.className = 'flex items-center gap-1';
+          if (dayEvents.length > 0) {
+            var cntSpan = document.createElement('span');
+            cntSpan.className = 'text-[10px] text-gb-cyan font-semibold';
+            cntSpan.textContent = String(dayEvents.length);
+            rightActs.appendChild(cntSpan);
+          }
+          var expBtn = document.createElement('button');
+          expBtn.type = 'button';
+          expBtn.className = 'w-6 h-6 rounded-md bg-slate-800/80 hover:bg-gb-cyan hover:text-slate-950 text-slate-400 flex items-center justify-center text-[10px] transition-all';
+          expBtn.title = 'Expand Appointments for ' + monthNames[month] + ' ' + dNum;
+          expBtn.innerHTML = '<i class="fas fa-expand-alt"></i>';
+          expBtn.addEventListener('click', function(e) {
+            e.stopPropagation();
+            openDayModal(dNum, month, year);
+          });
+          rightActs.appendChild(expBtn);
+          header.appendChild(rightActs);
+          cell.appendChild(header);
+
+          var evWrap = document.createElement('div');
+          evWrap.className = 'flex-1 flex flex-col gap-1 overflow-y-auto max-h-[85px] pr-0.5';
+
+          dayEvents.forEach(function(evObj) {
+            var pill = document.createElement('div');
+            pill.className = 'flex items-center justify-between gap-1.5 bg-slate-800/95 hover:bg-slate-700 border border-slate-700 hover:border-gb-cyan rounded-lg px-2 py-1 text-[11px] cursor-pointer transition-all';
+            pill.innerHTML = ''
+              + '<div class="flex items-center gap-1.5 truncate">'
+              +   getCalendarProviderBadge(evObj.provider, false)
+              +   '<span class="truncate font-semibold text-slate-100">' + escapeHTML(evObj.time_str) + ' • ' + escapeHTML(evObj.subject) + '</span>'
+              + '</div>'
+              + '<div class="flex items-center gap-1 shrink-0">'
+              +   getMeetingConferencingBadge(evObj.meeting_platform, evObj.is_online_meeting, true)
+              + '</div>';
+            pill.addEventListener('mouseenter', function(e) { showCalendarEventTooltip(e, evObj); });
+            pill.addEventListener('mousemove', function(e) { moveTooltip(e); });
+            pill.addEventListener('mouseleave', hideTooltip);
+            pill.addEventListener('click', function(e) {
+              e.stopPropagation();
+              openDayModal(dNum, month, year);
+            });
+            evWrap.appendChild(pill);
+          });
+
+          cell.appendChild(evWrap);
+          grid.appendChild(cell);
+        })(day);
+      }
+    }
+
+    function initCalendarControls() {
+      var now = new Date();
+      var tp = getDatePartsInTz(now, activeTz);
+      var targetYear = INIT_YEAR || tp.year || now.getFullYear();
+      var targetMonthIdx = (INIT_MONTH !== null && INIT_MONTH >= 1 && INIT_MONTH <= 12) ? (INIT_MONTH - 1) : ((tp.month || (now.getMonth() + 1)) - 1);
+
+      var yearSel = document.getElementById('cal-year-select');
+      var monthSel = document.getElementById('cal-month-select');
+      if (yearSel) {
+        yearSel.innerHTML = '';
+        for (var y = targetYear - 2; y <= targetYear + 3; y++) {
+          var o = document.createElement('option');
+          o.value = String(y);
+          o.textContent = String(y);
+          if (y === targetYear) o.selected = true;
+          yearSel.appendChild(o);
+        }
+      }
+      if (monthSel) monthSel.value = String(targetMonthIdx);
+    }
+
+    function onCalendarMonthYearChange() {
+      renderCalendar();
+    }
+
+    function changeCalendarMonth(delta) {
+      var monthSel = document.getElementById('cal-month-select');
+      var yearSel = document.getElementById('cal-year-select');
+      var m = parseInt(monthSel.value, 10) + delta;
+      var y = parseInt(yearSel.value, 10);
+      if (m < 0) { m = 11; y--; }
+      if (m > 11) { m = 0; y++; }
+      monthSel.value = String(m);
+      if (!Array.from(yearSel.options).some(function(o) { return parseInt(o.value, 10) === y; })) {
+        var o = document.createElement('option');
+        o.value = String(y);
+        o.textContent = String(y);
+        yearSel.appendChild(o);
+      }
+      yearSel.value = String(y);
+      renderCalendar();
+    }
+
+    function resetCalendarToToday() {
+      var tp = getDatePartsInTz(new Date(), activeTz);
+      document.getElementById('cal-month-select').value = String(tp.month - 1);
+      document.getElementById('cal-year-select').value = String(tp.year);
+      renderCalendar();
+    }
+
+    async function fetchLiveAppointments(forceSync) {
+      var icon = document.getElementById('cal-refresh-icon');
+      if (icon && forceSync) icon.classList.add('fa-spin');
+      try {
+        var res = await fetch('/api/portfolio/calendar/appointments?sync=' + (forceSync ? 'true' : 'false'), { cache: 'no-store' });
+        if (res.ok) {
+          var d = await res.json();
+          if (d && d.status === 'success') {
+            calData = d;
+            renderConnectedAccountsToolbar();
+            renderCalendar();
+            if (currentModalDayKey) {
+              openDayModal(currentModalDayKey.day, currentModalDayKey.month, currentModalDayKey.year);
+            }
+          }
+        }
+      } catch (e) {
+        console.error('Live calendar sync error:', e);
+      } finally {
+        if (icon) icon.classList.remove('fa-spin');
+      }
+    }
+
+    // Boot
+    activeTz = detectTimezone();
+    populateTimezoneSelects();
+    initCalendarControls();
+    applyTheme(INITIAL_THEME);
+    renderConnectedAccountsToolbar();
+    renderCalendar();
+
+    // Auto-refresh every 15s while tab is visible so new VAPI bookings appear live
+    setInterval(function() {
+      if (!document.hidden) fetchLiveAppointments(true);
+    }, 15000);
+    window.addEventListener('focus', function() {
+      fetchLiveAppointments(true);
+    });
+  </script>
+</body>
+</html>
