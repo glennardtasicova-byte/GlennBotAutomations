@@ -1292,7 +1292,14 @@ async def api_calendar_oauth_callback(request: Request):
 async def api_get_calendar_accounts(request: Request, discover: bool = False):
  caller_scope = _resolve_composio_owner_scope(request)
  await run_in_threadpool(_load_calendar_hub_state)
- scoped_now = [a for a in (CALENDAR_HUB_STATE.get("accounts") or []) if _account_belongs_to_owner_scope(a, caller_scope)]
+ def _acc_visible_to_caller(acc_obj: Dict[str, Any]) -> bool:
+  if _account_belongs_to_owner_scope(acc_obj, caller_scope):
+   return True
+  # Ensure Base Client account (caller_scope == "") always shares Admin's connected glennardtasico@gmail.com Google Meet & Zoom calendars
+  if caller_scope == "" and _is_portfolio_sys05_host_calendar_account(acc_obj):
+   return True
+  return False
+ scoped_now = [a for a in (CALENDAR_HUB_STATE.get("accounts") or []) if _acc_visible_to_caller(a)]
  has_placeholder_or_deprecated = any(
  _is_placeholder_connected_email(str(a.get("email_address") or ""))
  or str(a.get("provider") or "") in ("google_meet", "microsoft_teams")
@@ -1303,7 +1310,7 @@ async def api_get_calendar_accounts(request: Request, discover: bool = False):
  accounts = [
  {**a, "owner_username": _get_account_owner_username(a)}
  for a in (CALENDAR_HUB_STATE.get("accounts") or [])
- if _account_belongs_to_owner_scope(a, caller_scope)
+ if _acc_visible_to_caller(a)
  ]
  return {
  "status": "success",
@@ -1969,9 +1976,15 @@ sync: bool = True
 ):
  caller_scope = _resolve_composio_owner_scope(request, default_admin_if_none=True)
  await run_in_threadpool(_load_calendar_hub_state)
+ def _acc_visible_to_caller(acc_obj: Dict[str, Any]) -> bool:
+  if _account_belongs_to_owner_scope(acc_obj, caller_scope):
+   return True
+  if caller_scope == "" and _is_portfolio_sys05_host_calendar_account(acc_obj):
+   return True
+  return False
  last_ts = float(CALENDAR_HUB_STATE.get("last_live_sync_ts") or 0.0)
  all_accounts_pre = CALENDAR_HUB_STATE.get("accounts") or []
- scoped_accounts_pre = [a for a in all_accounts_pre if _account_belongs_to_owner_scope(a, caller_scope)]
+ scoped_accounts_pre = [a for a in all_accounts_pre if _acc_visible_to_caller(a)]
  has_cached_events = bool(CALENDAR_HUB_STATE.get("events"))
  if scoped_accounts_pre and (not has_cached_events or (sync and not CALENDAR_SYNC_LOCK.locked() and (time.time() - last_ts > 3.5))):
   await run_in_threadpool(lambda: _sync_external_composio_calendar_events(month=month, year=year))
@@ -1981,7 +1994,7 @@ sync: bool = True
  scoped_accounts = [
  {**a, "owner_username": _get_account_owner_username(a)}
  for a in all_accounts
- if _account_belongs_to_owner_scope(a, caller_scope)
+ if _acc_visible_to_caller(a)
  ]
  allowed_acc_ids = {str(a.get("id") or "") for a in scoped_accounts}
  acc_owner_by_id = {str(a.get("id") or ""): str(a.get("owner_username") or "") for a in scoped_accounts}
@@ -2019,3 +2032,1307 @@ sync: bool = True
  "count": len(all_events),
  "accounts": scoped_accounts
  }
+
+
+# ==============================================================================
+# PORTFOLIO SYS-05 PUBLIC READ-ONLY CALENDAR APPOINTMENTS VIEWER
+# Strictly scoped to glennardtasico@gmail.com (Google Calendar/Meet + Zoom ONLY)
+# ==============================================================================
+
+PORTFOLIO_SYS05_HOST_EMAIL = "glennardtasico@gmail.com"
+PORTFOLIO_SYS05_ALLOWED_PROVIDERS = ("google_calendar", "zoom")
+_PORTFOLIO_SYS05_CAL_DISCOVER_TS = 0.0
+_EMAIL_REDACT_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_MEETING_URL_REDACT_RE = re.compile(
+    r"https?://(?:meet\.google\.com|[\w.-]*zoom\.us|teams\.microsoft\.com)[^\s<>\"']*",
+    re.IGNORECASE,
+)
+
+
+def _is_portfolio_sys05_host_calendar_account(acc: Optional[Dict[str, Any]]) -> bool:
+    """
+    Strictly matches ONLY active Google Calendar/Meet or Zoom accounts belonging to
+    glennardtasico@gmail.com. Excludes Outlook/Teams, other emails, and disconnected rows.
+    """
+    if not isinstance(acc, dict):
+        return False
+    prov = str(acc.get("provider") or "").strip().lower()
+    if prov not in PORTFOLIO_SYS05_ALLOWED_PROVIDERS:
+        return False
+    email_addr = str(acc.get("email_address") or "").strip().lower()
+    if email_addr != PORTFOLIO_SYS05_HOST_EMAIL:
+        return False
+    status = str(acc.get("status") or "ACTIVE").strip().upper()
+    if status in ("DISCONNECTED", "INACTIVE", "EXPIRED", "REVOKED"):
+        return False
+    return True
+
+
+def _sanitize_public_calendar_description(raw_text: str) -> str:
+    """Redacts private emails and live meeting join URLs from public calendar descriptions."""
+    text_val = str(raw_text or "").strip()
+    if not text_val:
+        return ""
+    text_val = _MEETING_URL_REDACT_RE.sub("[Private Meeting Link Issued]", text_val)
+    text_val = _EMAIL_REDACT_RE.sub(
+        lambda m: PORTFOLIO_SYS05_HOST_EMAIL if m.group(0).lower() == PORTFOLIO_SYS05_HOST_EMAIL else "[verified attendee]",
+        text_val,
+    )
+    text_val = re.sub(r"\s+", " ", text_val).strip()
+    if len(text_val) > 260:
+        text_val = text_val[:257].rstrip() + "..."
+    return text_val
+
+
+def _sanitize_portfolio_sys05_calendar_event(ev: Dict[str, Any]) -> Dict[str, Any]:
+    """Produces a strictly read-only, privacy-safe public calendar appointment record."""
+    enriched = _enrich_calendar_event_date_fields(dict(ev))
+    prov = str(enriched.get("provider") or "google_calendar").strip().lower()
+    raw_mp = str(enriched.get("meeting_platform") or "").strip().lower()
+    raw_url = str(enriched.get("meeting_url") or "").strip()
+    if prov == "zoom" or raw_mp == "zoom" or "zoom.us" in raw_url.lower():
+        norm_platform = "zoom"
+        platform_label = "Zoom"
+    elif raw_mp == "google_meet" or "meet.google.com" in raw_url.lower() or bool(enriched.get("is_online_meeting")):
+        norm_platform = "google_meet"
+        platform_label = "Google Meet"
+    else:
+        norm_platform = "google_calendar"
+        platform_label = "Google Calendar"
+
+    attendees_raw = enriched.get("attendees")
+    attendee_count = len(attendees_raw) if isinstance(attendees_raw, list) else 0
+    subject_clean = _EMAIL_REDACT_RE.sub("[guest]", str(enriched.get("subject") or "Scheduled Appointment").strip())
+    if len(subject_clean) > 160:
+        subject_clean = subject_clean[:157].rstrip() + "..."
+
+    return {
+        "id": str(enriched.get("id") or ""),
+        "subject": subject_clean,
+        "description": _sanitize_public_calendar_description(str(enriched.get("description") or "")),
+        "start_iso": str(enriched.get("start_iso") or ""),
+        "end_iso": str(enriched.get("end_iso") or ""),
+        "date_str": str(enriched.get("date_str") or ""),
+        "time_label": str(enriched.get("time_label") or ""),
+        "timezone": str(enriched.get("timezone") or "Asia/Manila"),
+        "duration_minutes": int(enriched.get("duration_minutes") or 60),
+        "provider": prov,
+        "meeting_platform": norm_platform,
+        "platform_label": platform_label,
+        "is_online_meeting": bool(enriched.get("is_online_meeting") or norm_platform in ("google_meet", "zoom")),
+        "has_meeting_link": bool(raw_url),
+        "attendee_count": attendee_count,
+        "organizer_email": PORTFOLIO_SYS05_HOST_EMAIL,
+        "availability": str(enriched.get("availability") or "busy"),
+        "status": str(enriched.get("status") or "confirmed"),
+    }
+
+
+def _build_portfolio_sys05_calendar_payload_sync(
+    month: Optional[int] = None,
+    year: Optional[int] = None,
+    platform: str = "all",
+    sync: bool = True,
+) -> Dict[str, Any]:
+    """
+    Builds the public read-only Calendar Appointments payload for Portfolio SYS-05.
+    Strictly filters to connected Google Calendar/Meet and Zoom accounts for
+    glennardtasico@gmail.com only. Zero Composio credentials, zero private join links,
+    zero attendee emails, zero other users' calendars.
+    """
+    global _PORTFOLIO_SYS05_CAL_DISCOVER_TS
+    _load_calendar_hub_state()
+    now_ts = time.time()
+
+    all_accounts_pre = list(CALENDAR_HUB_STATE.get("accounts") or [])
+    host_accounts_pre = [a for a in all_accounts_pre if _is_portfolio_sys05_host_calendar_account(a)]
+
+    # Auto-discover active Composio calendar connections if none cached yet (rate-limited to 45s)
+    if (not host_accounts_pre) and (now_ts - _PORTFOLIO_SYS05_CAL_DISCOVER_TS > 45.0):
+        _PORTFOLIO_SYS05_CAL_DISCOVER_TS = now_ts
+        try:
+            _discover_composio_calendar_accounts()
+        except Exception as e:
+            print(f"[PortfolioSYS05Calendar] Discover warning: {e}")
+        all_accounts_pre = list(CALENDAR_HUB_STATE.get("accounts") or [])
+        host_accounts_pre = [a for a in all_accounts_pre if _is_portfolio_sys05_host_calendar_account(a)]
+
+    # Rate-limited live Composio sync (max once every 10s) so newly booked VAPI appointments appear live
+    last_sync_ts = float(CALENDAR_HUB_STATE.get("last_live_sync_ts") or 0.0)
+    has_cached_events = bool(CALENDAR_HUB_STATE.get("events"))
+    if host_accounts_pre and (not has_cached_events or (sync and not CALENDAR_SYNC_LOCK.locked() and (now_ts - last_sync_ts > 10.0))):
+        try:
+            _sync_external_composio_calendar_events(month=month, year=year)
+        except Exception as e:
+            print(f"[PortfolioSYS05Calendar] Live sync warning: {e}")
+
+    all_accounts = list(CALENDAR_HUB_STATE.get("accounts") or [])
+    host_accounts = [a for a in all_accounts if _is_portfolio_sys05_host_calendar_account(a)]
+    allowed_acc_ids = {str(a.get("id") or "").strip() for a in host_accounts if str(a.get("id") or "").strip()}
+
+    connected_providers_set = {str(a.get("provider") or "").strip().lower() for a in host_accounts}
+    google_connected = "google_calendar" in connected_providers_set
+    zoom_connected = "zoom" in connected_providers_set
+
+    safe_accounts = []
+    seen_prov = set()
+    for a in host_accounts:
+        prov = str(a.get("provider") or "").strip().lower()
+        if prov in seen_prov:
+            continue
+        seen_prov.add(prov)
+        safe_accounts.append({
+            "provider": prov,
+            "label": "Zoom Cloud Meetings" if prov == "zoom" else "Google Calendar & Meet",
+            "email_address": PORTFOLIO_SYS05_HOST_EMAIL,
+            "status": str(a.get("status") or "ACTIVE").upper(),
+        })
+
+    def _is_host_event(ev: Any) -> bool:
+        if not isinstance(ev, dict):
+            return False
+        prov = str(ev.get("provider") or "").strip().lower()
+        if prov not in PORTFOLIO_SYS05_ALLOWED_PROVIDERS:
+            return False
+        status_low = str(ev.get("status") or "confirmed").strip().lower()
+        subj_up = str(ev.get("subject") or "").strip().upper()
+        if status_low == "cancelled" or subj_up.startswith("[CANCELLED]"):
+            return False
+        ev_aid = str(ev.get("account_id") or "").strip()
+        if ev_aid:
+            return ev_aid in allowed_acc_ids
+        ev_em = str(ev.get("email_address") or ev.get("organizer_email") or "").strip().lower()
+        return ev_em == PORTFOLIO_SYS05_HOST_EMAIL
+
+    raw_host_events = [
+        _enrich_calendar_event_date_fields(ev)
+        for ev in (CALENDAR_HUB_STATE.get("events") or [])
+        if _is_host_event(ev)
+    ]
+    deduped_events = _deduplicate_mirrored_calendar_events(raw_host_events)
+    sanitized_events = [_sanitize_portfolio_sys05_calendar_event(ev) for ev in deduped_events]
+
+    # Optional platform filter
+    clean_platform = str(platform or "all").strip().lower()
+    if clean_platform in ("google_meet", "google_calendar", "zoom"):
+        if clean_platform == "google_meet":
+            sanitized_events = [
+                ev for ev in sanitized_events
+                if ev["meeting_platform"] == "google_meet" or ev["provider"] == "google_calendar"
+            ]
+        elif clean_platform == "zoom":
+            sanitized_events = [
+                ev for ev in sanitized_events
+                if ev["meeting_platform"] == "zoom" or ev["provider"] == "zoom"
+            ]
+        else:
+            sanitized_events = [ev for ev in sanitized_events if ev["provider"] == "google_calendar"]
+
+    # Optional year/month filter
+    if year is not None and month is not None and 1 <= int(month) <= 12 and 2000 <= int(year) <= 2100:
+        ym_prefix = f"{int(year):04d}-{int(month):02d}"
+        sanitized_events = [
+            ev for ev in sanitized_events
+            if str(ev.get("date_str") or ev.get("start_iso") or "").startswith(ym_prefix)
+        ]
+
+    sanitized_events.sort(key=lambda x: str(x.get("start_iso") or ""))
+
+    return {
+        "status": "success",
+        "read_only": True,
+        "slot": "sys05",
+        "host_email": PORTFOLIO_SYS05_HOST_EMAIL,
+        "google_calendar_connected": google_connected,
+        "zoom_connected": zoom_connected,
+        "connected_providers": sorted(connected_providers_set),
+        "accounts": safe_accounts,
+        "events": sanitized_events,
+        "count": len(sanitized_events),
+        "synced_at": datetime.now(MANILA_TZ).isoformat(),
+    }
+
+
+@router.get("/api/portfolio/calendar/appointments")
+@router.get("/api/v1/portfolio/calendar/appointments")
+async def api_get_public_portfolio_sys05_calendar_appointments(
+    month: Optional[int] = None,
+    year: Optional[int] = None,
+    platform: str = "all",
+    sync: bool = True,
+):
+    """
+    Public Read-Only JSON endpoint for Portfolio SYS-05 'View Calendar Appointments'.
+    Returns ONLY live Google Calendar/Meet and Zoom bookings for glennardtasico@gmail.com
+    with strict privacy redaction (no secrets, no attendee emails, no raw private join links).
+    """
+    return await run_in_threadpool(
+        lambda: _build_portfolio_sys05_calendar_payload_sync(
+            month=month,
+            year=year,
+            platform=platform,
+            sync=sync,
+        )
+    )
+
+
+@router.get("/api/portfolio/calendar/viewer", response_class=HTMLResponse)
+@router.get("/api/v1/portfolio/calendar/viewer", response_class=HTMLResponse)
+async def api_portfolio_sys05_readonly_calendar_viewer(
+    theme: str = "dark",
+    month: Optional[int] = None,
+    year: Optional[int] = None,
+):
+    """
+    Public Read-Only Calendar Appointments Viewer for Portfolio SYS-05.
+    Supports standalone browser tab/window (matching SYS-01~04) AND iframe embedding,
+    auto-adapts to Dark & Light Mode (?theme=dark|light|auto + GLENNBOT_THEME_CHANGE postMessage),
+    and strictly displays ONLY connected Google Calendar/Meet and Zoom bookings for
+    glennardtasico@gmail.com.
+    """
+    initial_data = await run_in_threadpool(
+        lambda: _build_portfolio_sys05_calendar_payload_sync(
+            month=None,
+            year=None,
+            platform="all",
+            sync=True,
+        )
+    )
+    raw_theme = str(theme or "dark").strip().lower()
+    initial_theme = "light" if raw_theme == "light" else ("dark" if raw_theme == "dark" else "auto")
+    safe_initial_data = (
+        json.dumps(initial_data, ensure_ascii=False)
+        .replace("</", "<\\/")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+    safe_theme = json.dumps(initial_theme)
+    safe_init_month = json.dumps(int(month) if (month is not None and 1 <= int(month) <= 12) else None)
+    safe_init_year = json.dumps(int(year) if (year is not None and 2000 <= int(year) <= 2100) else None)
+    host_email_esc = py_html.escape(PORTFOLIO_SYS05_HOST_EMAIL)
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SYS-05 Live Calendar Appointments — {host_email_esc}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {{
+      --bg: #0b111b;
+      --surface: #111927;
+      --surface-2: #152033;
+      --surface-3: #1b2840;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --accent: #06b6d4;
+      --accent-soft: rgba(6, 182, 212, 0.15);
+      --accent-text: #22d3ee;
+      --meet-bg: rgba(16, 185, 129, 0.16);
+      --meet-border: rgba(16, 185, 129, 0.38);
+      --meet-text: #34d399;
+      --zoom-bg: rgba(59, 130, 246, 0.18);
+      --zoom-border: rgba(59, 130, 246, 0.42);
+      --zoom-text: #60a5fa;
+      --gcal-bg: rgba(14, 165, 233, 0.16);
+      --gcal-border: rgba(14, 165, 233, 0.38);
+      --gcal-text: #38bdf8;
+      --today-ring: #22d3ee;
+      --btn-bg: rgba(255, 255, 255, 0.04);
+      --btn-hover: rgba(255, 255, 255, 0.10);
+      --seg-bg: rgba(15, 23, 42, 0.72);
+      --seg-active: #1e293b;
+      color-scheme: dark;
+    }}
+    html[data-theme="light"] {{
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --surface-3: #e2e8f0;
+      --border: rgba(15, 23, 42, 0.10);
+      --border-strong: rgba(15, 23, 42, 0.18);
+      --text: #0f172a;
+      --text-muted: #475569;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.10);
+      --accent-text: #0369a1;
+      --meet-bg: rgba(16, 185, 129, 0.12);
+      --meet-border: rgba(5, 150, 105, 0.32);
+      --meet-text: #047857;
+      --zoom-bg: rgba(37, 99, 235, 0.11);
+      --zoom-border: rgba(37, 99, 235, 0.32);
+      --zoom-text: #1d4ed8;
+      --gcal-bg: rgba(2, 132, 199, 0.11);
+      --gcal-border: rgba(2, 132, 199, 0.30);
+      --gcal-text: #0369a1;
+      --today-ring: #0284c7;
+      --btn-bg: #ffffff;
+      --btn-hover: #f1f5f9;
+      --seg-bg: #e2e8f0;
+      --seg-active: #ffffff;
+      color-scheme: light;
+    }}
+    * {{ box-sizing: border-box; }}
+    html, body {{
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    }}
+    .shell {{
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }}
+    .topbar {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 20px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }}
+    .brand {{
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }}
+    .brand-title-row {{
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }}
+    .sys-tag {{
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent-text);
+      border: 1px solid var(--border-strong);
+      letter-spacing: 0.04em;
+    }}
+    h1 {{
+      margin: 0;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.015em;
+    }}
+    .host-meta {{
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--text-muted);
+    }}
+    .conn-chip {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--text);
+    }}
+    .conn-chip.is-live .dot {{
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
+    }}
+    .conn-chip.is-off {{
+      opacity: 0.6;
+    }}
+    .conn-chip.is-off .dot {{
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--text-muted);
+    }}
+    .controls {{
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }}
+    .segmented {{
+      display: inline-flex;
+      align-items: center;
+      padding: 3px;
+      background: var(--seg-bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      gap: 2px;
+    }}
+    .seg-btn {{
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      min-height: 32px;
+      white-space: nowrap;
+    }}
+    .seg-btn:hover {{ color: var(--text); }}
+    .seg-btn.active {{
+      background: var(--seg-active);
+      color: var(--text);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+    }}
+    .btn, .sel {{
+      appearance: none;
+      padding: 7px 12px;
+      min-height: 36px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--btn-bg);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }}
+    .btn:hover, .sel:hover {{
+      background: var(--btn-hover);
+      border-color: var(--accent);
+    }}
+    .subbar {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 20px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }}
+    .nav-group {{
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }}
+    .sync-status {{
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: var(--text-muted);
+    }}
+    .main-grid {{
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: 16px;
+      padding: 16px 20px 24px;
+      align-items: start;
+    }}
+    @media (max-width: 1024px) {{
+      .main-grid {{
+        grid-template-columns: 1fr;
+      }}
+    }}
+    .card {{
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }}
+    .weekdays {{
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+    }}
+    .weekday {{
+      padding: 9px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      text-align: center;
+    }}
+    .days-grid {{
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+    }}
+    .day-cell {{
+      min-height: 112px;
+      padding: 8px;
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      cursor: pointer;
+      transition: background 0.14s ease;
+      background: transparent;
+    }}
+    .day-cell:nth-child(7n) {{ border-right: 0; }}
+    .day-cell:hover {{ background: var(--accent-soft); }}
+    .day-cell.other-month {{ opacity: 0.38; }}
+    .day-cell.is-selected {{
+      background: var(--accent-soft);
+      box-shadow: inset 0 0 0 2px var(--accent);
+    }}
+    .day-head {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }}
+    .day-num {{
+      font-size: 12px;
+      font-weight: 700;
+      width: 24px;
+      height: 24px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 7px;
+      color: var(--text);
+    }}
+    .day-cell.is-today .day-num {{
+      background: var(--today-ring);
+      color: #0b111b;
+      font-weight: 800;
+    }}
+    .day-count {{
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--accent-text);
+    }}
+    .ev-pill {{
+      font-size: 11px;
+      line-height: 1.25;
+      padding: 4px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--gcal-border);
+      background: var(--gcal-bg);
+      color: var(--gcal-text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 600;
+    }}
+    .ev-pill.google_meet {{
+      border-color: var(--meet-border);
+      background: var(--meet-bg);
+      color: var(--meet-text);
+    }}
+    .ev-pill.zoom {{
+      border-color: var(--zoom-border);
+      background: var(--zoom-bg);
+      color: var(--zoom-text);
+    }}
+    .more-pill {{
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--text-muted);
+      padding-left: 2px;
+    }}
+    .side-panel {{
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 16px;
+    }}
+    .side-title {{
+      margin: 0;
+      font-size: 15px;
+      font-weight: 800;
+    }}
+    .side-sub {{
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--text-muted);
+    }}
+    .appt-list {{
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }}
+    .appt-item {{
+      padding: 12px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }}
+    .appt-top {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }}
+    .plat-badge {{
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--gcal-border);
+      background: var(--gcal-bg);
+      color: var(--gcal-text);
+    }}
+    .plat-badge.google_meet {{
+      border-color: var(--meet-border);
+      background: var(--meet-bg);
+      color: var(--meet-text);
+    }}
+    .plat-badge.zoom {{
+      border-color: var(--zoom-border);
+      background: var(--zoom-bg);
+      color: var(--zoom-text);
+    }}
+    .appt-time {{
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent-text);
+    }}
+    .appt-subject {{
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.35;
+    }}
+    .appt-meta {{
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }}
+    .appt-tags {{
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 2px;
+    }}
+    .mini-tag {{
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }}
+    .mini-tag.ok {{
+      color: var(--meet-text);
+      border-color: var(--meet-border);
+    }}
+    .empty-box {{
+      padding: 26px 16px;
+      text-align: center;
+      border: 1px dashed var(--border-strong);
+      border-radius: 10px;
+      color: var(--text-muted);
+      font-size: 13px;
+      line-height: 1.5;
+    }}
+    .agenda-wrap {{
+      padding: 16px 20px 28px;
+      max-width: 980px;
+      width: 100%;
+      margin: 0 auto;
+    }}
+    .hidden {{ display: none !important; }}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-title-row">
+          <span class="sys-tag">SYS-05 • LIVE CALENDAR</span>
+          <h1>Connected Calendar Appointments</h1>
+        </div>
+        <div class="host-meta">
+          <span>Host: <strong id="host-email-label">{host_email_esc}</strong></span>
+          <span id="chip-google" class="conn-chip is-off"><span class="dot"></span><span>Google Meet &amp; Calendar</span></span>
+          <span id="chip-zoom" class="conn-chip is-off"><span class="dot"></span><span>Zoom Meetings</span></span>
+          <span class="conn-chip">100% Read-Only</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="segmented" role="tablist" aria-label="Platform Filter">
+          <button type="button" class="seg-btn active" data-platform="all">All</button>
+          <button type="button" class="seg-btn" data-platform="google_meet">Google Meet</button>
+          <button type="button" class="seg-btn" data-platform="zoom">Zoom</button>
+        </div>
+        <div class="segmented" role="tablist" aria-label="View Mode">
+          <button type="button" class="seg-btn active" data-view="grid">Calendar Grid</button>
+          <button type="button" class="seg-btn" data-view="agenda">Appointments List</button>
+        </div>
+        <button type="button" id="btn-sync" class="btn">↻ Sync</button>
+        <button type="button" id="btn-theme" class="btn" aria-label="Toggle theme">☀️ Light</button>
+      </div>
+    </header>
+
+    <div class="subbar">
+      <div class="nav-group">
+        <select id="sel-tz" class="sel" aria-label="Display Timezone"></select>
+        <button type="button" id="btn-prev" class="btn" aria-label="Previous month">‹</button>
+        <select id="sel-month" class="sel" aria-label="Month"></select>
+        <select id="sel-year" class="sel" aria-label="Year"></select>
+        <button type="button" id="btn-next" class="btn" aria-label="Next month">›</button>
+        <button type="button" id="btn-today" class="btn">Today</button>
+      </div>
+      <div class="sync-status" id="sync-status">Loading live appointments…</div>
+    </div>
+
+    <main id="view-grid" class="main-grid">
+      <section class="card" aria-label="Monthly Calendar">
+        <div class="weekdays">
+          <div class="weekday">Sun</div>
+          <div class="weekday">Mon</div>
+          <div class="weekday">Tue</div>
+          <div class="weekday">Wed</div>
+          <div class="weekday">Thu</div>
+          <div class="weekday">Fri</div>
+          <div class="weekday">Sat</div>
+        </div>
+        <div id="days-grid" class="days-grid"></div>
+      </section>
+
+      <aside class="card side-panel" aria-label="Selected Day Appointments">
+        <div>
+          <h2 class="side-title" id="side-date-title">Selected Day</h2>
+          <p class="side-sub" id="side-date-sub">Click any date on the calendar to inspect booked appointments.</p>
+        </div>
+        <div id="side-list" class="appt-list"></div>
+      </aside>
+    </main>
+
+    <main id="view-agenda" class="agenda-wrap hidden">
+      <div class="card side-panel">
+        <div>
+          <h2 class="side-title" id="agenda-title">All Connected Appointments</h2>
+          <p class="side-sub" id="agenda-sub">Live appointments synced from Google Calendar / Meet &amp; Zoom ({host_email_esc}).</p>
+        </div>
+        <div id="agenda-list" class="appt-list"></div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (function() {{
+      var INITIAL_DATA = {safe_initial_data};
+      var INITIAL_THEME = {safe_theme};
+      var INIT_MONTH = {safe_init_month};
+      var INIT_YEAR = {safe_init_year};
+
+      var state = {{
+        data: INITIAL_DATA || {{ events: [], accounts: [] }},
+        platform: 'all',
+        view: 'grid',
+        tz: 'Asia/Manila',
+        year: new Date().getFullYear(),
+        month: new Date().getMonth() + 1,
+        selectedDate: '',
+        theme: 'dark'
+      }};
+
+      var MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+      var TZ_OPTIONS = [
+        {{ id: 'Asia/Manila', label: 'GMT+08:00 • Asia/Manila (PHT)' }},
+        {{ id: 'America/New_York', label: 'America/New_York (ET)' }},
+        {{ id: 'America/Chicago', label: 'America/Chicago (CT)' }},
+        {{ id: 'America/Los_Angeles', label: 'America/Los_Angeles (PT)' }},
+        {{ id: 'Europe/London', label: 'Europe/London (UK)' }},
+        {{ id: 'Asia/Dubai', label: 'Asia/Dubai (GST)' }},
+        {{ id: 'Asia/Singapore', label: 'Asia/Singapore (SGT)' }},
+        {{ id: 'Australia/Sydney', label: 'Australia/Sydney (AEST/AEDT)' }},
+        {{ id: 'UTC', label: 'UTC' }}
+      ];
+
+      function detectBrowserTz() {{
+        try {{
+          var btz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          if (btz) {{
+            if (!TZ_OPTIONS.some(function(t) {{ return t.id === btz; }})) {{
+              TZ_OPTIONS.unshift({{ id: btz, label: 'Local • ' + btz }});
+            }}
+            return btz;
+          }}
+        }} catch (e) {{}}
+        return 'Asia/Manila';
+      }}
+
+      function applyTheme(t) {{
+        var resolved = t;
+        if (resolved === 'auto') {{
+          resolved = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+        }}
+        state.theme = (resolved === 'light') ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', state.theme);
+        var btn = document.getElementById('btn-theme');
+        if (btn) btn.textContent = (state.theme === 'dark') ? '☀️ Light' : '🌙 Dark';
+      }}
+
+      window.addEventListener('message', function(ev) {{
+        var d = ev && ev.data;
+        if (d && d.type === 'GLENNBOT_THEME_CHANGE' && (d.theme === 'light' || d.theme === 'dark')) {{
+          applyTheme(d.theme);
+        }}
+      }});
+
+      function parseIsoDate(isoStr) {{
+        if (!isoStr) return null;
+        var dt = new Date(isoStr);
+        return isNaN(dt.getTime()) ? null : dt;
+      }}
+
+      function formatDateKeyInTz(dt, tz) {{
+        try {{
+          var parts = new Intl.DateTimeFormat('en-CA', {{
+            timeZone: tz,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+          }}).formatToParts(dt);
+          var y = '', m = '', d = '';
+          parts.forEach(function(p) {{
+            if (p.type === 'year') y = p.value;
+            if (p.type === 'month') m = p.value;
+            if (p.type === 'day') d = p.value;
+          }});
+          if (y && m && d) return y + '-' + m + '-' + d;
+        }} catch (e) {{}}
+        return dt.toISOString().slice(0, 10);
+      }}
+
+      function formatTimeInTz(dt, tz) {{
+        try {{
+          return new Intl.DateTimeFormat('en-US', {{
+            timeZone: tz,
+            hour: 'numeric',
+            minute: '2-digit',
+            hour12: true
+          }}).format(dt);
+        }} catch (e) {{
+          return dt.toISOString().slice(11, 16);
+        }}
+      }}
+
+      function formatEventRange(ev, tz) {{
+        var sDt = parseIsoDate(ev.start_iso);
+        var eDt = parseIsoDate(ev.end_iso);
+        if (!sDt) return ev.time_label || 'Scheduled';
+        var startTxt = formatTimeInTz(sDt, tz);
+        if (eDt) {{
+          return startTxt + ' – ' + formatTimeInTz(eDt, tz);
+        }}
+        return startTxt;
+      }}
+
+      function getEventDateKey(ev) {{
+        var sDt = parseIsoDate(ev.start_iso);
+        if (sDt) return formatDateKeyInTz(sDt, state.tz);
+        return String(ev.date_str || '').slice(0, 10);
+      }}
+
+      function getFilteredEvents() {{
+        var list = (state.data && Array.isArray(state.data.events)) ? state.data.events : [];
+        if (state.platform === 'all') return list;
+        return list.filter(function(ev) {{
+          if (state.platform === 'google_meet') {{
+            return ev.meeting_platform === 'google_meet' || ev.provider === 'google_calendar';
+          }}
+          if (state.platform === 'zoom') {{
+            return ev.meeting_platform === 'zoom' || ev.provider === 'zoom';
+          }}
+          return true;
+        }});
+      }}
+
+      function buildAppointmentCard(ev, showDatePrefix) {{
+        var card = document.createElement('div');
+        card.className = 'appt-item';
+
+        var top = document.createElement('div');
+        top.className = 'appt-top';
+
+        var badge = document.createElement('span');
+        badge.className = 'plat-badge ' + (ev.meeting_platform || 'google_calendar');
+        badge.textContent = ev.platform_label || 'Calendar';
+
+        var tm = document.createElement('span');
+        tm.className = 'appt-time';
+        var rangeTxt = formatEventRange(ev, state.tz);
+        tm.textContent = showDatePrefix ? (getEventDateKey(ev) + ' · ' + rangeTxt) : rangeTxt;
+
+        top.appendChild(badge);
+        top.appendChild(tm);
+        card.appendChild(top);
+
+        var subj = document.createElement('div');
+        subj.className = 'appt-subject';
+        subj.textContent = ev.subject || 'Scheduled Appointment';
+        card.appendChild(subj);
+
+        if (state.tz !== 'Asia/Manila' && ev.start_iso) {{
+          var manilaMeta = document.createElement('div');
+          manilaMeta.className = 'appt-meta';
+          manilaMeta.textContent = 'Host Time (Manila PHT): ' + formatEventRange(ev, 'Asia/Manila');
+          card.appendChild(manilaMeta);
+        }}
+
+        if (ev.description) {{
+          var desc = document.createElement('div');
+          desc.className = 'appt-meta';
+          desc.textContent = ev.description;
+          card.appendChild(desc);
+        }}
+
+        var tags = document.createElement('div');
+        tags.className = 'appt-tags';
+
+        var durTag = document.createElement('span');
+        durTag.className = 'mini-tag';
+        durTag.textContent = (ev.duration_minutes || 60) + ' min';
+        tags.appendChild(durTag);
+
+        var stTag = document.createElement('span');
+        stTag.className = 'mini-tag ok';
+        stTag.textContent = '✓ ' + (ev.status ? (ev.status.charAt(0).toUpperCase() + ev.status.slice(1)) : 'Confirmed');
+        tags.appendChild(stTag);
+
+        if (ev.has_meeting_link) {{
+          var linkTag = document.createElement('span');
+          linkTag.className = 'mini-tag ok';
+          linkTag.textContent = (ev.meeting_platform === 'zoom' ? 'Zoom' : 'Google Meet') + ' Link Issued';
+          tags.appendChild(linkTag);
+        }}
+
+        card.appendChild(tags);
+        return card;
+      }}
+
+      function renderHeaderStatus() {{
+        var d = state.data || {{}};
+        var gChip = document.getElementById('chip-google');
+        var zChip = document.getElementById('chip-zoom');
+        if (gChip) {{
+          gChip.className = 'conn-chip ' + (d.google_calendar_connected ? 'is-live' : 'is-off');
+        }}
+        if (zChip) {{
+          zChip.className = 'conn-chip ' + (d.zoom_connected ? 'is-live' : 'is-off');
+        }}
+        var syncEl = document.getElementById('sync-status');
+        if (syncEl) {{
+          var total = getFilteredEvents().length;
+          var syncedDt = parseIsoDate(d.synced_at);
+          var syncedTxt = syncedDt ? formatTimeInTz(syncedDt, state.tz) : 'Live';
+          syncEl.textContent = total + ' appointment' + (total === 1 ? '' : 's') + ' · Synced ' + syncedTxt;
+        }}
+      }}
+
+      function renderDayDetail(dateKey, byDateMap) {{
+        var titleEl = document.getElementById('side-date-title');
+        var subEl = document.getElementById('side-date-sub');
+        var listEl = document.getElementById('side-list');
+        if (!listEl) return;
+        listEl.innerHTML = '';
+
+        var evs = byDateMap[dateKey] || [];
+        if (titleEl) titleEl.textContent = dateKey || 'Selected Day';
+        if (subEl) {{
+          subEl.textContent = evs.length
+            ? (evs.length + ' booked appointment' + (evs.length === 1 ? '' : 's') + ' (' + state.tz + ')')
+            : ('No booked appointments on ' + dateKey + ' (' + state.tz + ').');
+        }}
+
+        if (!evs.length) {{
+          var empty = document.createElement('div');
+          empty.className = 'empty-box';
+          empty.textContent = 'This day is currently open on glennardtasico@gmail.com. Book a live call with Riley (SYS-05) and watch it appear here!';
+          listEl.appendChild(empty);
+          return;
+        }}
+        evs.forEach(function(ev) {{
+          listEl.appendChild(buildAppointmentCard(ev, false));
+        }});
+      }}
+
+      function renderCalendarGrid() {{
+        var gridEl = document.getElementById('days-grid');
+        if (!gridEl) return;
+        gridEl.innerHTML = '';
+
+        var events = getFilteredEvents();
+        var byDate = {{}};
+        events.forEach(function(ev) {{
+          var dk = getEventDateKey(ev);
+          if (!dk) return;
+          if (!byDate[dk]) byDate[dk] = [];
+          byDate[dk].push(ev);
+        }});
+
+        var todayKey = formatDateKeyInTz(new Date(), state.tz);
+        if (!state.selectedDate) state.selectedDate = todayKey;
+
+        var firstDay = new Date(state.year, state.month - 1, 1);
+        var startWeekday = firstDay.getDay();
+        var daysInMonth = new Date(state.year, state.month, 0).getDate();
+        var prevMonthDays = new Date(state.year, state.month - 1, 0).getDate();
+        var totalCells = Math.ceil((startWeekday + daysInMonth) / 7) * 7;
+
+        for (var i = 0; i < totalCells; i++) {{
+          var cellYear = state.year;
+          var cellMonth = state.month;
+          var cellDay = 0;
+          var isOther = false;
+
+          if (i < startWeekday) {{
+            isOther = true;
+            cellDay = prevMonthDays - startWeekday + i + 1;
+            cellMonth = state.month - 1;
+            if (cellMonth < 1) {{ cellMonth = 12; cellYear -= 1; }}
+          }} else if (i >= startWeekday + daysInMonth) {{
+            isOther = true;
+            cellDay = i - (startWeekday + daysInMonth) + 1;
+            cellMonth = state.month + 1;
+            if (cellMonth > 12) {{ cellMonth = 1; cellYear += 1; }}
+          }} else {{
+            cellDay = i - startWeekday + 1;
+          }}
+
+          var dk = String(cellYear) + '-' + String(cellMonth).padStart(2, '0') + '-' + String(cellDay).padStart(2, '0');
+          var dayEvs = byDate[dk] || [];
+
+          var cell = document.createElement('div');
+          cell.className = 'day-cell'
+            + (isOther ? ' other-month' : '')
+            + (dk === todayKey ? ' is-today' : '')
+            + (dk === state.selectedDate ? ' is-selected' : '');
+
+          (function(targetKey) {{
+            cell.addEventListener('click', function() {{
+              state.selectedDate = targetKey;
+              renderAll();
+            }});
+          }})(dk);
+
+          var head = document.createElement('div');
+          head.className = 'day-head';
+
+          var num = document.createElement('span');
+          num.className = 'day-num';
+          num.textContent = String(cellDay);
+          head.appendChild(num);
+
+          if (dayEvs.length) {{
+            var cnt = document.createElement('span');
+            cnt.className = 'day-count';
+            cnt.textContent = dayEvs.length + ' booked';
+            head.appendChild(cnt);
+          }}
+          cell.appendChild(head);
+
+          dayEvs.slice(0, 3).forEach(function(ev) {{
+            var pill = document.createElement('div');
+            pill.className = 'ev-pill ' + (ev.meeting_platform || 'google_calendar');
+            var sDt = parseIsoDate(ev.start_iso);
+            var tPrefix = sDt ? formatTimeInTz(sDt, state.tz) + ' ' : '';
+            pill.textContent = tPrefix + (ev.subject || 'Appointment');
+            pill.title = tPrefix + (ev.subject || 'Appointment') + ' (' + (ev.platform_label || 'Calendar') + ')';
+            cell.appendChild(pill);
+          }});
+
+          if (dayEvs.length > 3) {{
+            var more = document.createElement('div');
+            more.className = 'more-pill';
+            more.textContent = '+' + (dayEvs.length - 3) + ' more';
+            cell.appendChild(more);
+          }}
+
+          gridEl.appendChild(cell);
+        }}
+
+        renderDayDetail(state.selectedDate, byDate);
+      }}
+
+      function renderAgendaList() {{
+        var listEl = document.getElementById('agenda-list');
+        if (!listEl) return;
+        listEl.innerHTML = '';
+        var events = getFilteredEvents();
+        if (!events.length) {{
+          var empty = document.createElement('div');
+          empty.className = 'empty-box';
+          empty.textContent = 'No Google Meet or Zoom appointments found yet for glennardtasico@gmail.com. Try booking one live with Riley!';
+          listEl.appendChild(empty);
+          return;
+        }}
+        events.forEach(function(ev) {{
+          listEl.appendChild(buildAppointmentCard(ev, true));
+        }});
+      }}
+
+      function renderAll() {{
+        renderHeaderStatus();
+        var selMonth = document.getElementById('sel-month');
+        var selYear = document.getElementById('sel-year');
+        if (selMonth) selMonth.value = String(state.month);
+        if (selYear) selYear.value = String(state.year);
+
+        var gridView = document.getElementById('view-grid');
+        var agendaView = document.getElementById('view-agenda');
+        if (state.view === 'agenda') {{
+          gridView.classList.add('hidden');
+          agendaView.classList.remove('hidden');
+          renderAgendaList();
+        }} else {{
+          agendaView.classList.add('hidden');
+          gridView.classList.remove('hidden');
+          renderCalendarGrid();
+        }}
+      }}
+
+      async function fetchLiveAppointments(forceSync) {{
+        var syncBtn = document.getElementById('btn-sync');
+        if (syncBtn && forceSync) syncBtn.textContent = '↻ Syncing…';
+        try {{
+          var resp = await fetch('/api/portfolio/calendar/appointments?sync=' + (forceSync ? 'true' : 'false'), {{
+            cache: 'no-store'
+          }});
+          if (resp.ok) {{
+            var payload = await resp.json();
+            if (payload && payload.status === 'success') {{
+              state.data = payload;
+              renderAll();
+            }}
+          }}
+        }} catch (e) {{
+          var syncEl = document.getElementById('sync-status');
+          if (syncEl) syncEl.textContent = 'Temporary sync error — retrying…';
+        }} finally {{
+          if (syncBtn) syncBtn.textContent = '↻ Sync';
+        }}
+      }}
+
+      // Initialize selectors & controls
+      state.tz = detectBrowserTz();
+      var todayParts = formatDateKeyInTz(new Date(), state.tz).split('-');
+      state.year = INIT_YEAR || parseInt(todayParts[0], 10) || new Date().getFullYear();
+      state.month = INIT_MONTH || parseInt(todayParts[1], 10) || (new Date().getMonth() + 1);
+      state.selectedDate = formatDateKeyInTz(new Date(), state.tz);
+
+      var selTz = document.getElementById('sel-tz');
+      TZ_OPTIONS.forEach(function(opt) {{
+        var o = document.createElement('option');
+        o.value = opt.id;
+        o.textContent = opt.label;
+        selTz.appendChild(o);
+      }});
+      selTz.value = state.tz;
+      selTz.addEventListener('change', function() {{
+        state.tz = selTz.value;
+        renderAll();
+      }});
+
+      var selMonth = document.getElementById('sel-month');
+      MONTHS.forEach(function(mName, idx) {{
+        var o = document.createElement('option');
+        o.value = String(idx + 1);
+        o.textContent = mName;
+        selMonth.appendChild(o);
+      }});
+      selMonth.addEventListener('change', function() {{
+        state.month = parseInt(selMonth.value, 10) || 1;
+        renderAll();
+      }});
+
+      var selYear = document.getElementById('sel-year');
+      for (var y = state.year - 1; y <= state.year + 2; y++) {{
+        var o = document.createElement('option');
+        o.value = String(y);
+        o.textContent = String(y);
+        selYear.appendChild(o);
+      }}
+      selYear.addEventListener('change', function() {{
+        state.year = parseInt(selYear.value, 10) || state.year;
+        renderAll();
+      }});
+
+      document.getElementById('btn-prev').addEventListener('click', function() {{
+        state.month -= 1;
+        if (state.month < 1) {{ state.month = 12; state.year -= 1; }}
+        renderAll();
+      }});
+      document.getElementById('btn-next').addEventListener('click', function() {{
+        state.month += 1;
+        if (state.month > 12) {{ state.month = 1; state.year += 1; }}
+        renderAll();
+      }});
+      document.getElementById('btn-today').addEventListener('click', function() {{
+        var tk = formatDateKeyInTz(new Date(), state.tz);
+        var p = tk.split('-');
+        state.year = parseInt(p[0], 10);
+        state.month = parseInt(p[1], 10);
+        state.selectedDate = tk;
+        renderAll();
+      }});
+      document.getElementById('btn-sync').addEventListener('click', function() {{
+        fetchLiveAppointments(true);
+      }});
+      document.getElementById('btn-theme').addEventListener('click', function() {{
+        applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+      }});
+
+      document.querySelectorAll('[data-platform]').forEach(function(btn) {{
+        btn.addEventListener('click', function() {{
+          state.platform = btn.getAttribute('data-platform') || 'all';
+          document.querySelectorAll('[data-platform]').forEach(function(b) {{ b.classList.toggle('active', b === btn); }});
+          renderAll();
+        }});
+      }});
+      document.querySelectorAll('[data-view]').forEach(function(btn) {{
+        btn.addEventListener('click', function() {{
+          state.view = btn.getAttribute('data-view') || 'grid';
+          document.querySelectorAll('[data-view]').forEach(function(b) {{ b.classList.toggle('active', b === btn); }});
+          renderAll();
+        }});
+      }});
+
+      applyTheme(INITIAL_THEME);
+      renderAll();
+
+      // Auto-refresh every 15s while visible so new VAPI bookings appear live
+      setInterval(function() {{
+        if (!document.hidden) fetchLiveAppointments(true);
+      }}, 15000);
+    }})();
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(content=html_doc)
+

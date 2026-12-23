@@ -1978,20 +1978,28 @@ def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
         has_active_n8n = False
 
     calendar_connected = False
+    calendar_providers: List[str] = []
     try:
-        from routers.calendar_sync_routes import CALENDAR_HUB_STATE, _load_calendar_hub_state
+        from routers.calendar_sync_routes import (
+            CALENDAR_HUB_STATE,
+            PORTFOLIO_SYS05_HOST_EMAIL,
+            _is_portfolio_sys05_host_calendar_account,
+            _load_calendar_hub_state,
+        )
         _load_calendar_hub_state()
+        seen_cal_provs = set()
         for acc in (CALENDAR_HUB_STATE.get("accounts") or []):
-            if not isinstance(acc, dict):
-                continue
-            em = str(acc.get("email_address") or "").strip().lower()
-            cid = str(acc.get("composio_connection_id") or "").strip()
-            prov = str(acc.get("provider") or "").strip().lower()
-            if em == "glennardtasico@gmail.com" and cid and prov in ("google_calendar", "zoom"):
+            if _is_portfolio_sys05_host_calendar_account(acc):
+                prov = str(acc.get("provider") or "").strip().lower()
+                if prov and prov not in seen_cal_provs:
+                    seen_cal_provs.add(prov)
+                    calendar_providers.append(prov)
                 calendar_connected = True
-                break
+        calendar_providers.sort()
     except Exception:
         calendar_connected = False
+        calendar_providers = []
+        PORTFOLIO_SYS05_HOST_EMAIL = "glennardtasico@gmail.com"
 
     return {
         "status": "success",
@@ -2004,6 +2012,8 @@ def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
         "has_active_automations_modal": has_active_automations_modal,
         "has_active_n8n": has_active_n8n,
         "calendar_connected": calendar_connected,
+        "calendar_host_email": PORTFOLIO_SYS05_HOST_EMAIL,
+        "calendar_providers": calendar_providers,
         "supported_platforms": ["google_meet", "zoom"],
         "timezone_mode": "global_multi_timezone",
         "bubble_menu_urls": {
@@ -2011,6 +2021,8 @@ def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
             "workflow_json": "/api/v1/automations/public-workflow?slot=sys05&raw=1",
             "spreadsheet_viewer": "/api/v1/automations/spreadsheet-viewer?slot=sys05",
             "spreadsheet_json": "/api/v1/automations/public-spreadsheet?slot=sys05",
+            "calendar_viewer": "/api/v1/portfolio/calendar/viewer",
+            "calendar_json": "/api/v1/portfolio/calendar/appointments",
         },
     }
 

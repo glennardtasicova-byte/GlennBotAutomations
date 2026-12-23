@@ -47,13 +47,17 @@ Build an interactive **Live VAPI Voice Call Tester** directly inside SYS-05 (aut
        "has_active_automations_modal": true,
        "has_active_n8n": true,
        "calendar_connected": true,
+       "calendar_host_email": "glennardtasico@gmail.com",
+       "calendar_providers": ["google_calendar", "zoom"],
        "supported_platforms": ["google_meet", "zoom"],
        "timezone_mode": "global_multi_timezone",
        "bubble_menu_urls": {
          "workflow_viewer": "/api/v1/automations/workflow-viewer?slot=sys05",
          "workflow_json": "/api/v1/automations/public-workflow?slot=sys05&raw=1",
          "spreadsheet_viewer": "/api/v1/automations/spreadsheet-viewer?slot=sys05",
-         "spreadsheet_json": "/api/v1/automations/public-spreadsheet?slot=sys05"
+         "spreadsheet_json": "/api/v1/automations/public-spreadsheet?slot=sys05",
+         "calendar_viewer": "/api/v1/portfolio/calendar/viewer",
+         "calendar_json": "/api/v1/portfolio/calendar/appointments"
        }
      }
      ```
@@ -65,21 +69,28 @@ Build an interactive **Live VAPI Voice Call Tester** directly inside SYS-05 (aut
      - **Live Call Transcript** box streaming `assistant` & `user` bubbles in real time (`client.on('message', ...)` when `msg.type === 'transcript'`).
    - Helpful Visitor Quick-Tips bar right under the call button (adapts Dark/Light):
      - *"Use earphones on mobile to prevent echo · Ask to book a Google Meet or Zoom meeting in ANY timezone (PH, US, UK, Dubai, AU) with your preferred From → To time."*
-   - When the call ends (`call-end`), offer a quick **"View Your Booking in Appointment.xlsx →"** button that opens the live `Appointment.xlsx` modal (`spreadsheet-viewer?slot=sys05&theme=...`) so the visitor immediately sees their newly booked row!
+   - On the SYS-05 card's **"Try Me! Click Below Options"** bar AND inside the Call Modal footer, include **3 live buttons**:
+     1. **`📞 Call AI Receptionist`** (opens live VAPI Voice Call modal)
+     2. **`📅 View Calendar Appointments`** -> opens `https://glennbot.2.29.196.54.sslip.io/api/v1/portfolio/calendar/viewer?theme=${activeTheme}` in a **new browser tab (`target="_blank" rel="noopener noreferrer"`)** — showing ONLY live Google Calendar/Meet & Zoom bookings for `glennardtasico@gmail.com`!
+     3. **`📊 View Appointments`** -> opens `https://glennbot.2.29.196.54.sslip.io/api/v1/automations/spreadsheet-viewer?slot=sys05&theme=${activeTheme}` in a **new browser tab (`target="_blank" rel="noopener noreferrer"`)** to verify `Appointment.xlsx`!
 
 ---
 
-### 4. SYS-05 Hover / Long-Press Bubble Menu (Exact SYS-02 ~ SYS-04 Spec)
-Attach the exact same **Hover / Long-Press Bubble Menu** component used on `SYS-02`, `SYS-03`, and `SYS-04` to the `SYS-05` card with these 3 live actions:
+### 4. SYS-05 Hover / Long-Press Bubble Menu (Exact SYS-01 ~ SYS-04 Spec — Separate Browser Tab)
+Attach the exact same **Hover / Long-Press Bubble Menu** component used on `SYS-01` ~ `SYS-04` to `SYS-05` with these live actions (opening viewers in a **separate browser tab** matching `SYS-01 ~ SYS-04`):
 1. **View VAPI Workflow (Read-Only Canvas)**
-   - Opens embedded modal / popup pointing to:
+   - Opens in a new browser tab (`target="_blank" rel="noopener noreferrer"`):
      `https://glennbot.2.29.196.54.sslip.io/api/v1/automations/workflow-viewer?slot=sys05&theme=${activeTheme}`
    - Shows the live **VAPI Live Calendar Booking & Appointment.xlsx** node graph straight from GlennBot's Automations Modal (pan, zoom, inspect every node, Copy n8n JSON, strictly Read-Only).
-2. **Copy JSON (Paste to n8n Canvas)**
+2. **View Calendar Appointments (Google Meet & Zoom — `glennardtasico@gmail.com`)**
+   - Opens in a new browser tab (`target="_blank" rel="noopener noreferrer"`):
+     `https://glennbot.2.29.196.54.sslip.io/api/v1/portfolio/calendar/viewer?theme=${activeTheme}`
+   - Strictly read-only live calendar synced to `glennardtasico@gmail.com` (Google Calendar/Meet + Zoom ONLY, auto-adapts Dark/Light mode, multi-timezone display, 15s live auto-refresh, private join links & attendee emails safely redacted).
+3. **Copy JSON (Paste to n8n Canvas)**
    - Fetches `https://glennbot.2.29.196.54.sslip.io/api/v1/automations/public-workflow?slot=sys05&raw=1`
    - Copies the sanitized, secret-masked n8n JSON to clipboard and shows a toast: *"Copied SYS-05 VAPI Booking Workflow JSON! Paste (Ctrl+V) in n8n Canvas."*
-3. **View `Appointment.xlsx` (Live Sync Spreadsheet)**
-   - Opens embedded Read-Only Spreadsheet Modal pointing to:
+4. **View `Appointment.xlsx` (Live Sync Spreadsheet)**
+   - Opens in a new browser tab (`target="_blank" rel="noopener noreferrer"`):
      `https://glennbot.2.29.196.54.sslip.io/api/v1/automations/spreadsheet-viewer?slot=sys05&theme=${activeTheme}`
    - Displays all 10 live columns (`Timestamp`, `Full Name`, `Phone Number`, `Email Address`, `Meeting Date`, `Meeting Time`, `Platform`, `Meeting Link`, `Status`, `Notes / Purpose`) with 8-second live auto-refresh, Dark/Light theme auto-adaptation, and `Booked & Invite Sent` / `Pending` status badges.
 
