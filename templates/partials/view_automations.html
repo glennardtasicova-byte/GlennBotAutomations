@@ -458,157 +458,157 @@
    }
   </style>
   <input type="file" id="automations-canvas-json-file-input" class="hidden" accept=".json,application/json" onchange="handleAutomationsCanvasFileUpload(this)">
-  <!-- Top Header & Toolbar (Normal Dashboard Mode) -->
-  <div id="auto-canvas-top-header-card" class="glass-panel rounded-2xl p-3.5 sm:p-4 border border-purple-500/40 shadow-[0_0_30px_rgba(168,85,247,0.12)] shrink-0">
+  <!-- Top Header & Toolbar (Normal Dashboard Mode — Authentic n8n Charcoal Theme) -->
+  <div id="auto-canvas-top-header-card" class="bg-[#222226] rounded-xl border border-[#323238] shadow-[0_8px_28px_rgba(0,0,0,0.45)] shrink-0 overflow-hidden">
    <!-- Read-Only Mode Notice Banner (Visible to all non-Admin users including DASHBOARD_USER & Accounts.xlsx) -->
-   <div id="auto-canvas-readonly-banner" class="hidden mb-3 px-3.5 py-2.5 rounded-xl bg-amber-950/50 border border-amber-400/50 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
+   <div id="auto-canvas-readonly-banner" class="hidden px-4 py-2 bg-[#2d2415] border-b border-amber-500/35 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-2">
      <i class="fas fa-eye text-amber-400 shrink-0"></i>
      <span><strong class="text-amber-300">Read-Only Mode:</strong> You can inspect saved automation workflows and node structures, but uploading, editing, running, or deleting <code class="font-mono text-amber-100">.JSON</code> workflows is restricted to the Administrator.</span>
     </div>
-    <span class="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[10px] font-extrabold uppercase tracking-wider">View Only</span>
+    <span class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[10px] font-extrabold uppercase tracking-wider">View Only</span>
    </div>
-   <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-    <div class="flex items-start sm:items-center gap-3.5">
-     <div class="px-3 h-11 rounded-2xl bg-[#1a1a1a] border border-[#3f3f46] flex items-center gap-2 shrink-0 shadow-[0_4px_16px_rgba(0,0,0,0.45)]" title="n8n Compatible Visual Engine">
-      <svg viewBox="0 0 72 34" width="38" height="18" fill="#ff7597" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+   <!-- Row 1: n8n Identity + Workflow Selector + Primary Actions -->
+   <div class="px-4 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+    <div class="flex items-center gap-3 min-w-0">
+     <div class="px-2.5 h-9 rounded-lg bg-[#1a1a1d] border border-[#323238] flex items-center gap-2 shrink-0" title="n8n Compatible Visual Engine">
+      <svg viewBox="0 0 72 34" width="32" height="15" fill="#ff7597" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
        <path d="M5 19.5A2.5 2.5 0 0 1 5 14.5H9.5Q13.5 14.5 13.5 10.5V5.5A2.5 2.5 0 0 1 18.5 5.5V10.5Q18.5 14.5 22.5 14.5H29.5Q33.5 14.5 33.5 10.5V5.5A2.5 2.5 0 0 1 38.5 5.5V10.5Q38.5 14.5 42.5 14.5H49.5Q53.5 14.5 53.5 10.5V5.5A2.5 2.5 0 0 1 58.5 5.5V10.5Q58.5 14.5 62.5 14.5H67A2.5 2.5 0 0 1 67 19.5H62.5Q58.5 19.5 58.5 23.5V28.5A2.5 2.5 0 0 1 53.5 28.5V23.5Q53.5 19.5 49.5 19.5H42.5Q38.5 19.5 38.5 23.5V28.5A2.5 2.5 0 0 1 33.5 28.5V23.5Q33.5 19.5 29.5 19.5H22.5Q18.5 19.5 18.5 23.5V28.5A2.5 2.5 0 0 1 13.5 28.5V23.5Q13.5 19.5 9.5 19.5Z"/>
       </svg>
-      <span class="text-white font-extrabold text-[15px] tracking-tight leading-none">n8n</span>
+      <span class="text-white font-extrabold text-[14px] tracking-tight leading-none">n8n</span>
      </div>
-     <div>
+     <div class="min-w-0">
       <div class="flex flex-wrap items-center gap-2">
-       <h2 class="text-base sm:text-lg font-extrabold text-white tracking-tight">Automations Visual Canvas</h2>
-       <span id="auto-canvas-status-pill" class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/40 flex items-center gap-1.5">
+       <h2 class="text-sm sm:text-[15px] font-extrabold text-white tracking-tight truncate">Automations Visual Canvas</h2>
+       <span id="auto-canvas-status-pill" class="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-rose-500/15 text-rose-300 border border-rose-500/35 flex items-center gap-1.5">
         <i class="fas fa-lock text-[9px]"></i>
-        <span>Blank Canvas (Locked — Upload .JSON or Ask AI)</span>
+        <span>Blank Canvas (Locked)</span>
        </span>
-       <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-gb-cyan/15 text-gb-cyan border border-gb-cyan/30">
+       <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-[#2a2a2f] text-zinc-300 border border-[#3f3f46]">
         n8n .JSON Native Engine
        </span>
       </div>
-      <p class="text-xs text-slate-400 mt-0.5">
-       Blank canvas by default — upload an <code class="text-purple-300 font-mono">.json</code> file or generate one via <strong class="text-gb-cyan">Ask AI</strong> to unlock visual editing for <span class="text-slate-200 font-semibold">Dashboard Trigger (Webhook), IF, Wait, Code, HTTP Request &amp; Set</span> nodes.
+      <p class="text-[11px] text-zinc-400 mt-0.5 truncate">
+       Upload an <code class="text-zinc-200 font-mono">.json</code> workflow or generate via <strong class="text-zinc-200">Ask AI</strong> to edit Trigger, IF, Wait, Code, HTTP &amp; Set nodes.
       </p>
      </div>
     </div>
-    <!-- Primary Unlock / Import Actions + Fullscreen Button (Always Enabled) -->
-    <div class="flex flex-wrap items-center gap-2">
-     <button type="button" onclick="toggleAutomationsCanvasFullscreen(true)"
-      class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-purple-500/25 border border-purple-400/60 text-purple-200 font-extrabold text-xs shadow-[0_0_16px_rgba(168,85,247,0.25)] flex items-center gap-2 transition-all cursor-pointer" title="Open Fullscreen Canvas Mode with Floating Settings">
-      <i class="fas fa-expand text-gb-cyan"></i>
-      <span>Fullscreen Canvas</span>
-     </button>
-     <button type="button" id="auto-canvas-upload-json-btn" data-auto-admin-only="true" onclick="document.getElementById('automations-canvas-json-file-input').click()"
-      class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-purple-500 to-indigo-500 hover:from-purple-400 hover:to-indigo-400 text-white font-extrabold text-xs shadow-[0_0_18px_rgba(168,85,247,0.4)] flex items-center gap-2 transition-all cursor-pointer">
-      <i class="fas fa-file-upload"></i>
-      <span>Upload .JSON File</span>
-     </button>
-     <button type="button" id="auto-canvas-ask-ai-btn" data-auto-admin-only="true" onclick="openAskAiN8nModal()"
-      class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-gb-cyan to-emerald-400 text-slate-950 font-extrabold text-xs shadow-[0_0_18px_rgba(0,240,255,0.35)] flex items-center gap-2 transition-all cursor-pointer">
-      <i class="fas fa-robot"></i>
-      <span>Ask AI (.JSON)</span>
-     </button>
-     <button type="button" id="auto-canvas-paste-json-btn" data-auto-admin-only="true" onclick="openPasteAutomationJsonPrompt()"
-      class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Paste raw n8n JSON code directly">
-      <i class="fas fa-paste text-purple-300"></i>
-      <span>Paste JSON</span>
-     </button>
+    <!-- Primary Unlock / Import Actions + Fullscreen Button -->
+    <div class="flex flex-wrap items-center gap-1.5 shrink-0">
      <div class="flex items-center gap-1.5">
       <select id="auto-canvas-saved-wf-select" onchange="loadSavedAutomationWorkflowFromSelect(this.value)"
-       class="bg-slate-900 border border-slate-700 focus:border-purple-400 rounded-xl px-3 py-2 text-xs text-slate-200 font-semibold focus:outline-none cursor-pointer max-w-[220px]">
+       class="bg-[#1a1a1d] border border-[#3a3a42] hover:border-[#52525b] focus:border-[#ff6d5a] rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 font-semibold focus:outline-none cursor-pointer max-w-[230px]">
        <option value="">-- Blank Canvas (No .JSON Loaded) --</option>
       </select>
       <button type="button" id="auto-canvas-delete-wf-btn" data-auto-admin-only="true" onclick="deleteSelectedAutomationsCanvasWorkflow()" disabled
-       class="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 disabled:opacity-40 disabled:pointer-events-none border border-rose-500/50 text-rose-300 text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer" title="Delete selected .JSON workflow from the dropdown list">
-       <i class="fas fa-trash-alt"></i>
-       <span>Delete .JSON</span>
+       class="px-2.5 py-1.5 rounded-lg bg-[#2a2a2f] hover:bg-rose-500/20 disabled:opacity-40 disabled:pointer-events-none border border-[#3f3f46] hover:border-rose-500/45 text-zinc-300 hover:text-rose-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer" title="Delete selected .JSON workflow from the dropdown list">
+       <i class="fas fa-trash-alt text-[11px]"></i>
+       <span class="hidden xl:inline">Delete .JSON</span>
       </button>
      </div>
+     <button type="button" id="auto-canvas-upload-json-btn" data-auto-admin-only="true" onclick="document.getElementById('automations-canvas-json-file-input').click()"
+      class="px-3 py-1.5 rounded-lg bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-100 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer">
+      <i class="fas fa-file-upload text-[#ff6d5a]"></i>
+      <span>Upload .JSON</span>
+     </button>
+     <button type="button" id="auto-canvas-ask-ai-btn" data-auto-admin-only="true" onclick="openAskAiN8nModal()"
+      class="px-3 py-1.5 rounded-lg bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-100 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer">
+      <i class="fas fa-robot text-sky-400"></i>
+      <span>Ask AI</span>
+     </button>
+     <button type="button" id="auto-canvas-paste-json-btn" data-auto-admin-only="true" onclick="openPasteAutomationJsonPrompt()"
+      class="px-2.5 py-1.5 rounded-lg bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer" title="Paste raw n8n JSON code directly">
+      <i class="fas fa-paste text-zinc-400"></i>
+      <span>Paste JSON</span>
+     </button>
+     <button type="button" onclick="toggleAutomationsCanvasFullscreen(true)"
+      class="px-3 py-1.5 rounded-lg bg-[#ff6d5a] hover:bg-[#ff5a45] border border-[#ff8270]/40 text-white font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer" title="Open Fullscreen n8n Canvas Mode">
+      <i class="fas fa-expand text-[11px]"></i>
+      <span>Fullscreen</span>
+     </button>
     </div>
    </div>
-   <!-- Secondary Generic Nodes & Execution Toolbar (STRICTLY LOCKED until a .JSON file is loaded!) -->
-   <div id="auto-canvas-editing-toolbar" data-auto-admin-only="true" class="mt-4 pt-3.5 border-t border-slate-800/90 flex flex-wrap items-center justify-between gap-3 opacity-45 pointer-events-none select-none transition-all">
+   <!-- Row 2: Generic Nodes & Execution Controls (STRICTLY LOCKED until a .JSON file is loaded!) -->
+   <div id="auto-canvas-editing-toolbar" data-auto-admin-only="true" class="px-4 py-2 bg-[#1c1c20] border-t border-[#2e2e34] flex flex-wrap items-center justify-between gap-2.5 opacity-45 pointer-events-none select-none transition-all">
     <div class="flex flex-wrap items-center gap-1.5">
-     <span class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mr-1 flex items-center gap-1">
-      <i class="fas fa-cubes text-purple-400"></i> Add Generic Node:
+     <span class="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mr-1 flex items-center gap-1.5">
+      <i class="fas fa-plus-square text-zinc-500"></i> Add Node:
      </span>
      <button type="button" onclick="addGenericNodeToAutomationsCanvas('if')"
-      class="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Add IF / Conditional Branch Node (True / False)">
-      <i class="fas fa-code-branch"></i>
-      <span>+ IF</span>
+      class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer" title="Add IF / Conditional Branch Node (True / False)">
+      <i class="fas fa-code-branch text-emerald-400 text-[10px]"></i>
+      <span>IF</span>
      </button>
      <button type="button" onclick="addGenericNodeToAutomationsCanvas('wait')"
-      class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/50 text-sky-300 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Add Wait / Delay Timer Node">
-      <i class="fas fa-hourglass-half"></i>
-      <span>+ Wait</span>
+      class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer" title="Add Wait / Delay Timer Node">
+      <i class="fas fa-hourglass-half text-sky-400 text-[10px]"></i>
+      <span>Wait</span>
      </button>
      <button type="button" onclick="addGenericNodeToAutomationsCanvas('code')"
-      class="px-2.5 py-1.5 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 border border-purple-400/50 text-purple-300 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Add JavaScript / Expression Code Node">
-      <i class="fas fa-code"></i>
-      <span>+ Code</span>
+      class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer" title="Add JavaScript / Expression Code Node">
+      <i class="fas fa-code text-amber-400 text-[10px]"></i>
+      <span>Code</span>
      </button>
      <button type="button" onclick="addGenericNodeToAutomationsCanvas('httpRequest')"
-      class="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Add HTTP Request / GlennBot Internal API Action Node">
-      <i class="fas fa-globe"></i>
-      <span>+ HTTP / GlennBot API</span>
+      class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer" title="Add HTTP Request / GlennBot Internal API Action Node">
+      <i class="fas fa-globe text-indigo-400 text-[10px]"></i>
+      <span>HTTP / API</span>
      </button>
      <button type="button" onclick="addGenericNodeToAutomationsCanvas('set')"
-      class="px-2.5 py-1.5 rounded-lg bg-pink-500/15 hover:bg-pink-500/25 border border-pink-400/50 text-pink-300 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Add Set / Edit Fields Node">
-      <i class="fas fa-Sliders-h fa-pen-fancy"></i>
-      <span>+ Set Fields</span>
+      class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer" title="Add Set / Edit Fields Node">
+      <i class="fas fa-pen-fancy text-pink-400 text-[10px]"></i>
+      <span>Set Fields</span>
      </button>
      <button type="button" onclick="addGenericNodeToAutomationsCanvas('webhook')"
-      class="px-2.5 py-1.5 rounded-lg bg-gb-cyan/15 hover:bg-gb-cyan/25 border border-gb-cyan/50 text-gb-cyan text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Add Dashboard Native Event Trigger (n8n Webhook Compatible)">
-      <i class="fas fa-bolt"></i>
-      <span>+ Dashboard Trigger (Webhook)</span>
+      class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer" title="Add Dashboard Native Event Trigger (n8n Webhook Compatible)">
+      <i class="fas fa-bolt text-rose-400 text-[10px]"></i>
+      <span>Webhook Trigger</span>
      </button>
     </div>
     <!-- Workflow Name, Active Toggle, Run Test, Save, Export, Clear -->
-    <div class="flex flex-wrap items-center gap-2">
+    <div class="flex flex-wrap items-center gap-1.5">
      <input type="text" id="auto-canvas-wf-name-input" placeholder="Workflow Name..."
       oninput="onAutomationsCanvasWorkflowNameInput(this.value)"
-      class="bg-slate-950 border border-slate-700 focus:border-purple-400 rounded-xl px-3 py-1.5 text-xs font-bold text-white w-48 sm:w-56 focus:outline-none">
+      class="bg-[#141416] border border-[#323238] focus:border-[#ff6d5a] rounded-lg px-2.5 py-1 text-xs font-semibold text-white w-44 sm:w-52 focus:outline-none">
      <button type="button" id="auto-canvas-active-toggle-btn" onclick="toggleAutomationsCanvasWorkflowActive()"
-      class="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer" title="When ACTIVE, this workflow runs automatically inside the GlennBot Dashboard whenever its trigger event occurs!">
-      <span id="auto-canvas-active-dot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+      class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer" title="When ACTIVE, this workflow runs automatically inside the GlennBot Dashboard whenever its trigger event occurs!">
+      <span id="auto-canvas-active-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
       <span id="auto-canvas-active-label">ACTIVE IN DASHBOARD</span>
      </button>
      <button type="button" id="auto-canvas-run-btn" onclick="executeAutomationsCanvasWorkflowTest()"
-      class="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-400 to-gb-cyan text-slate-950 font-extrabold text-xs shadow-[0_0_15px_rgba(16,185,129,0.35)] flex items-center gap-1.5 transition-all cursor-pointer" title="Execute this workflow natively inside GlennBot right now and trace every node!">
-      <i class="fas fa-play"></i>
+      class="px-3 py-1 rounded-lg bg-[#ff6d5a] hover:bg-[#ff5a45] text-white font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer" title="Execute this workflow natively inside GlennBot right now and trace every node!">
+      <i class="fas fa-play text-[10px]"></i>
       <span>Test Run</span>
      </button>
      <button type="button" onclick="saveCurrentAutomationsCanvasWorkflow()"
-      class="px-3 py-1.5 rounded-xl bg-purple-500/25 hover:bg-purple-500/40 border border-purple-400/60 text-purple-200 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer">
-      <i class="fas fa-save"></i>
+      class="px-2.5 py-1 rounded-lg bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-100 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer">
+      <i class="fas fa-save text-emerald-400 text-[11px]"></i>
       <span>Save</span>
      </button>
      <button type="button" onclick="downloadCurrentAutomationsCanvasJson()"
-      class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-gb-cyan text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Download 100% n8n-compatible .JSON file">
-      <i class="fas fa-download"></i>
+      class="px-2.5 py-1 rounded-lg bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer" title="Download 100% n8n-compatible .JSON file">
+      <i class="fas fa-download text-zinc-400 text-[11px]"></i>
       <span>.JSON</span>
      </button>
      <button type="button" id="auto-canvas-toolbar-delete-wf-btn" onclick="deleteSelectedAutomationsCanvasWorkflow()"
-      class="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/50 text-rose-300 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Delete this saved .JSON workflow permanently">
-      <i class="fas fa-trash-alt"></i>
-      <span>Delete .JSON</span>
+      class="px-2 py-1 rounded-lg bg-[#2a2a2f] hover:bg-rose-500/20 border border-[#3f3f46] hover:border-rose-500/45 text-zinc-400 hover:text-rose-300 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer" title="Delete this saved .JSON workflow permanently">
+      <i class="fas fa-trash-alt text-[11px]"></i>
      </button>
      <button type="button" onclick="clearAutomationsCanvasToBlankLocked()"
-      class="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-rose-950/70 border border-slate-700 hover:border-rose-500/50 text-slate-400 hover:text-rose-300 text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer" title="Reset back to Blank Locked Canvas">
-      <i class="fas fa-eraser"></i>
-      <span>Lock / Clear</span>
+      class="px-2 py-1 rounded-lg bg-[#2a2a2f] hover:bg-rose-500/20 border border-[#3f3f46] hover:border-rose-500/45 text-zinc-400 hover:text-rose-300 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer" title="Reset back to Blank Locked Canvas">
+      <i class="fas fa-eraser text-[10px]"></i>
+      <span>Clear</span>
      </button>
     </div>
    </div>
   </div>
   <!-- Main Split Workspace: Visual Graph Canvas (Left) + Node Inspector / Raw JSON Drawer (Right) -->
-  <div id="auto-canvas-workspace-grid" class="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-12 gap-3.5">
+  <div id="auto-canvas-workspace-grid" class="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-12 gap-3">
    <!-- Visual Node Canvas Container (Becomes 100vw x 100vh fixed in Fullscreen Mode!) -->
-   <div id="auto-canvas-main-card" class="xl:col-span-8 glass-panel rounded-2xl border border-slate-800 overflow-hidden relative flex flex-col min-h-[540px] lg:h-full">
-    <!-- Normal Mode Canvas Top Sub-bar (Hidden in Fullscreen Mode in favor of Floating HUD) -->
-    <div id="auto-canvas-normal-subbar" class="px-4 py-2 bg-[#222226] border-b border-[#323238] flex flex-wrap items-center justify-between gap-2 z-20">
-     <div class="flex flex-wrap items-center gap-2.5 text-[11px]">
+   <div id="auto-canvas-main-card" class="xl:col-span-8 bg-[#1a1a1a] rounded-xl border border-[#323238] overflow-hidden relative flex flex-col min-h-[540px] lg:h-full shadow-[0_8px_30px_rgba(0,0,0,0.45)]">
+    <!-- Normal Mode Canvas Top Sub-bar (Hidden in Fullscreen Mode in favor of Docked Fullscreen n8n Header) -->
+    <div id="auto-canvas-normal-subbar" class="px-3.5 py-2 bg-[#222226] border-b border-[#323238] flex flex-wrap items-center justify-between gap-2 z-20 shrink-0">
+     <div class="flex flex-wrap items-center gap-2 text-[11px] min-w-0">
       <!-- Authentic n8n Editor | Executions Segmented Mode Switcher -->
       <div class="n8n-mode-segmented" role="tablist" aria-label="Canvas View Mode">
        <button type="button" id="auto-mode-tab-editor" role="tab" aria-selected="true" onclick="setAutomationsCanvasViewMode('editor')" class="n8n-mode-tab is-active">
@@ -621,151 +621,166 @@
         <span id="auto-mode-exec-live-badge" class="hidden px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">0</span>
        </button>
       </div>
-      <span class="text-slate-400 font-semibold hidden md:flex items-center gap-1.5">
-       <i class="fas fa-satellite-dish text-gb-cyan"></i>
-       <span>Bridge:</span>
-      </span>
-      <span id="auto-canvas-trigger-bridge-info" class="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-400 font-mono text-[10px] max-w-[260px] truncate">
+      <span id="auto-canvas-trigger-bridge-info" class="px-2 py-0.5 rounded bg-[#1a1a1d] border border-[#323238] text-zinc-400 font-mono text-[10px] max-w-[280px] truncate">
        No .JSON loaded — Upload or Ask AI
       </span>
      </div>
-     <div class="flex items-center gap-1.5">
+     <div class="flex items-center gap-1.5 shrink-0">
       <button type="button" onclick="autoLayoutAutomationsCanvasNodes()" id="auto-canvas-autolayout-btn" disabled
-       class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-slate-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer" title="Auto-align nodes cleanly left-to-right">
-       <i class="fas fa-magic text-purple-400"></i>
+       class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] disabled:opacity-40 border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors" title="Auto-align nodes cleanly left-to-right">
+       <i class="fas fa-magic text-zinc-400 text-[10px]"></i>
        <span>Auto-Align</span>
       </button>
       <button type="button" onclick="fitAutomationsCanvasNodesToViewport()"
-       class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-gb-cyan text-[11px] font-semibold flex items-center gap-1 cursor-pointer" title="Center and fit all nodes in the canvas">
-       <i class="fas fa-crosshairs"></i>
+       class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors" title="Center and fit all nodes in the canvas">
+       <i class="fas fa-crosshairs text-sky-400 text-[10px]"></i>
        <span>Fit All</span>
       </button>
-      <button type="button" onclick="zoomAutomationsCanvas(-0.12)" class="w-7 h-7 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs flex items-center justify-center cursor-pointer" title="Zoom Out">
+      <button type="button" onclick="zoomAutomationsCanvas(-0.12)" class="w-7 h-7 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-300 text-[11px] flex items-center justify-center cursor-pointer transition-colors" title="Zoom Out">
        <i class="fas fa-search-minus"></i>
       </button>
-      <span id="auto-canvas-zoom-label" class="text-[11px] font-mono text-slate-400 px-1.5">100%</span>
-      <button type="button" onclick="zoomAutomationsCanvas(0.12)" class="w-7 h-7 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs flex items-center justify-center cursor-pointer" title="Zoom In">
+      <span id="auto-canvas-zoom-label" class="text-[11px] font-mono text-zinc-400 px-1 min-w-[38px] text-center">100%</span>
+      <button type="button" onclick="zoomAutomationsCanvas(0.12)" class="w-7 h-7 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-300 text-[11px] flex items-center justify-center cursor-pointer transition-colors" title="Zoom In">
        <i class="fas fa-search-plus"></i>
       </button>
-      <button type="button" onclick="resetAutomationsCanvasViewport()" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-semibold cursor-pointer" title="Reset Pan & Zoom">
-       Reset View
+      <button type="button" onclick="resetAutomationsCanvasViewport()" class="px-2 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-300 text-[10px] font-semibold cursor-pointer transition-colors" title="Reset Pan & Zoom">
+       Reset
       </button>
       <button type="button" onclick="toggleAutomationsCanvasFullscreen(true)"
-       class="px-2.5 py-1 rounded-lg bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/60 text-purple-200 text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer shadow-[0_0_12px_rgba(168,85,247,0.3)]" title="Fullscreen Canvas Mode">
-       <i class="fas fa-expand text-gb-cyan"></i>
+       class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-100 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors" title="Fullscreen Canvas Mode">
+       <i class="fas fa-expand text-[#ff6d5a] text-[10px]"></i>
        <span>Fullscreen</span>
       </button>
      </div>
     </div>
     <!-- ===================================================================== -->
-    <!-- FULLSCREEN FLOATING SETTINGS HUD (Visible ONLY in Fullscreen Mode!)   -->
-    <!-- Shows pure canvas underneath with compact floating glass pill bars    -->
+    <!-- DOCKED FULLSCREEN n8n HEADER BAR (Visible ONLY in Fullscreen Mode!)   -->
+    <!-- Mirrors the Portfolio n8n GUI: 2-tier solid charcoal bar in normal    -->
+    <!-- flex flow ABOVE #auto-canvas-body-flex so it NEVER overlaps the left  -->
+    <!-- Executions sidebar or canvas nodes at any screen width!               -->
     <!-- ===================================================================== -->
-    <div id="auto-canvas-floating-hud" class="hidden pointer-events-none absolute inset-x-0 top-0 z-40 p-3 sm:p-4 flex flex-wrap items-start justify-between gap-2.5">
-     <!-- Top-Left Floating Pill: Workflow Identity, Active Toggle & Quick Add Nodes -->
-     <div class="pointer-events-auto flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-2xl bg-slate-950/85 backdrop-blur-xl border border-slate-700/80 shadow-[0_12px_40px_rgba(0,0,0,0.75)] max-w-full">
-      <div class="flex items-center gap-2 pr-2 border-r border-slate-800">
-       <span class="px-2 h-7 rounded-xl bg-[#1a1a1a] border border-[#3f3f46] flex items-center gap-1.5 shrink-0">
-        <svg viewBox="0 0 72 34" width="26" height="12" fill="#ff7597" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <div id="auto-canvas-floating-hud" class="hidden shrink-0 bg-[#222226] border-b border-[#323238] z-30">
+     <!-- Fullscreen Row 1: n8n Brand + Workflow Name + Status + Primary Actions -->
+     <div class="px-4 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-[#2c2c32]">
+      <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+       <span class="px-2.5 h-8 rounded-lg bg-[#1a1a1d] border border-[#323238] flex items-center gap-2 shrink-0" title="n8n Native Visual Canvas">
+        <svg viewBox="0 0 72 34" width="30" height="14" fill="#ff7597" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
          <path d="M5 19.5A2.5 2.5 0 0 1 5 14.5H9.5Q13.5 14.5 13.5 10.5V5.5A2.5 2.5 0 0 1 18.5 5.5V10.5Q18.5 14.5 22.5 14.5H29.5Q33.5 14.5 33.5 10.5V5.5A2.5 2.5 0 0 1 38.5 5.5V10.5Q38.5 14.5 42.5 14.5H49.5Q53.5 14.5 53.5 10.5V5.5A2.5 2.5 0 0 1 58.5 5.5V10.5Q58.5 14.5 62.5 14.5H67A2.5 2.5 0 0 1 67 19.5H62.5Q58.5 19.5 58.5 23.5V28.5A2.5 2.5 0 0 1 53.5 28.5V23.5Q53.5 19.5 49.5 19.5H42.5Q38.5 19.5 38.5 23.5V28.5A2.5 2.5 0 0 1 33.5 28.5V23.5Q33.5 19.5 29.5 19.5H22.5Q18.5 19.5 18.5 23.5V28.5A2.5 2.5 0 0 1 13.5 28.5V23.5Q13.5 19.5 9.5 19.5Z"/>
         </svg>
-        <span class="text-white font-extrabold text-[11px] leading-none">n8n</span>
+        <span class="text-white font-extrabold text-[13px] tracking-tight leading-none">n8n</span>
        </span>
        <input type="text" id="auto-canvas-fs-name-input" placeholder="Workflow Name..."
         oninput="onAutomationsCanvasWorkflowNameInput(this.value)"
-        class="bg-slate-900/90 border border-slate-700 focus:border-purple-400 rounded-xl px-2.5 py-1 text-xs font-extrabold text-white w-44 sm:w-56 focus:outline-none">
+        class="bg-[#18181b] border border-[#323238] focus:border-[#ff6d5a] rounded-lg px-3 py-1 text-xs sm:text-[13px] font-bold text-white w-56 sm:w-72 md:w-80 focus:outline-none">
        <button type="button" id="auto-canvas-fs-active-btn" data-auto-admin-only="true" onclick="toggleAutomationsCanvasWorkflowActive()"
-        class="px-2.5 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer">
-        <span id="auto-canvas-fs-active-dot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        class="px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors">
+        <span id="auto-canvas-fs-active-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
         <span id="auto-canvas-fs-active-label">ACTIVE</span>
        </button>
-       <div class="n8n-mode-segmented ml-1">
-        <button type="button" id="auto-fs-mode-tab-editor" onclick="setAutomationsCanvasViewMode('editor')" class="n8n-mode-tab is-active" style="padding:3px 9px;font-size:11px;">Editor</button>
-        <button type="button" id="auto-fs-mode-tab-executions" onclick="setAutomationsCanvasViewMode('executions')" class="n8n-mode-tab" style="padding:3px 9px;font-size:11px;">
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+       <div data-auto-admin-only="true" class="flex items-center gap-1.5">
+        <button type="button" onclick="document.getElementById('automations-canvas-json-file-input').click()"
+         class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors" title="Upload .JSON File">
+         <i class="fas fa-file-upload text-[#ff6d5a] text-[10px]"></i>
+         <span class="hidden sm:inline">Upload .JSON</span>
+        </button>
+        <button type="button" onclick="openAskAiN8nModal()"
+         class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors" title="Ask AI (.JSON)">
+         <i class="fas fa-robot text-sky-400 text-[10px]"></i>
+         <span class="hidden sm:inline">Ask AI</span>
+        </button>
+        <button type="button" onclick="saveCurrentAutomationsCanvasWorkflow()"
+         class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-100 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors" title="Save Workflow">
+         <i class="fas fa-save text-emerald-400 text-[10px]"></i>
+         <span>Save</span>
+        </button>
+        <button type="button" id="auto-canvas-fs-run-btn" onclick="executeAutomationsCanvasWorkflowTest()"
+         class="px-3 py-1 rounded-md bg-[#ff6d5a] hover:bg-[#ff5a45] text-white font-bold text-[11px] flex items-center gap-1.5 cursor-pointer transition-colors">
+         <i class="fas fa-play text-[10px]"></i>
+         <span>Test Run</span>
+        </button>
+       </div>
+       <button type="button" onclick="downloadCurrentAutomationsCanvasJson()"
+        class="px-2 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-300 text-[11px] font-semibold cursor-pointer transition-colors" title="Download .JSON">
+        <i class="fas fa-download"></i>
+       </button>
+       <button type="button" id="auto-canvas-fs-delete-wf-btn" data-auto-admin-only="true" onclick="deleteSelectedAutomationsCanvasWorkflow()"
+        class="px-2 py-1 rounded-md bg-[#2a2a2f] hover:bg-rose-500/20 border border-[#3f3f46] hover:border-rose-500/45 text-zinc-400 hover:text-rose-300 text-[11px] font-semibold cursor-pointer transition-colors" title="Delete this saved .JSON workflow">
+        <i class="fas fa-trash-alt"></i>
+       </button>
+       <div class="h-4 w-[1px] bg-[#323238] mx-0.5"></div>
+       <button type="button" onclick="toggleAutomationsCanvasFullscreen(false)"
+        class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-rose-500/20 border border-[#3f3f46] hover:border-rose-500/45 text-zinc-200 hover:text-rose-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors" title="Exit Fullscreen Mode (ESC)">
+        <i class="fas fa-compress text-[10px]"></i>
+        <span>Exit Fullscreen</span>
+       </button>
+      </div>
+     </div>
+     <!-- Fullscreen Row 2: Editor | Executions Switcher + Add Nodes + Zoom / Fit / Inspector Toggle -->
+     <div class="px-4 py-1.5 bg-[#1e1e22] flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+       <div class="n8n-mode-segmented" role="tablist" aria-label="Fullscreen Canvas View Mode">
+        <button type="button" id="auto-fs-mode-tab-editor" onclick="setAutomationsCanvasViewMode('editor')" class="n8n-mode-tab is-active" style="padding:3px 10px;font-size:11px;">Editor</button>
+        <button type="button" id="auto-fs-mode-tab-executions" onclick="setAutomationsCanvasViewMode('executions')" class="n8n-mode-tab" style="padding:3px 10px;font-size:11px;">
          <span>Executions</span>
          <span id="auto-fs-mode-exec-live-badge" class="hidden px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-500/20 text-emerald-300">0</span>
         </button>
        </div>
+       <div class="h-4 w-[1px] bg-[#323238] hidden sm:block"></div>
+       <!-- Quick Add Generic Nodes in Fullscreen (Clean n8n charcoal pills) -->
+       <div id="auto-canvas-fs-add-nodes-group" data-auto-admin-only="true" class="flex flex-wrap items-center gap-1">
+        <button type="button" onclick="addGenericNodeToAutomationsCanvas('if')"
+         class="px-2 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors" title="Add IF Node">
+         <i class="fas fa-code-branch text-emerald-400 text-[9px]"></i><span>+ IF</span>
+        </button>
+        <button type="button" onclick="addGenericNodeToAutomationsCanvas('wait')"
+         class="px-2 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors" title="Add Wait Node">
+         <i class="fas fa-hourglass-half text-sky-400 text-[9px]"></i><span>+ Wait</span>
+        </button>
+        <button type="button" onclick="addGenericNodeToAutomationsCanvas('code')"
+         class="px-2 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors" title="Add Code Node">
+         <i class="fas fa-code text-amber-400 text-[9px]"></i><span>+ Code</span>
+        </button>
+        <button type="button" onclick="addGenericNodeToAutomationsCanvas('httpRequest')"
+         class="px-2 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors" title="Add HTTP / GlennBot API Node">
+         <i class="fas fa-globe text-indigo-400 text-[9px]"></i><span>+ HTTP</span>
+        </button>
+        <button type="button" onclick="addGenericNodeToAutomationsCanvas('set')"
+         class="px-2 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors" title="Add Set Node">
+         <i class="fas fa-pen-fancy text-pink-400 text-[9px]"></i><span>+ Set</span>
+        </button>
+        <button type="button" onclick="addGenericNodeToAutomationsCanvas('webhook')"
+         class="px-2 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors" title="Add Webhook Trigger Node">
+         <i class="fas fa-bolt text-rose-400 text-[9px]"></i><span>+ Trigger</span>
+        </button>
+       </div>
       </div>
-      <!-- Quick Add Generic Nodes in Fullscreen -->
-      <div id="auto-canvas-fs-add-nodes-group" data-auto-admin-only="true" class="flex flex-wrap items-center gap-1 pr-2 border-r border-slate-800">
-       <button type="button" onclick="addGenericNodeToAutomationsCanvas('if')"
-        class="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 text-[11px] font-bold cursor-pointer" title="Add IF Node">+ IF</button>
-       <button type="button" onclick="addGenericNodeToAutomationsCanvas('wait')"
-        class="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 border border-sky-400/40 text-sky-300 text-[11px] font-bold cursor-pointer" title="Add Wait Node">+ Wait</button>
-       <button type="button" onclick="addGenericNodeToAutomationsCanvas('code')"
-        class="px-2 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/30 border border-purple-400/40 text-purple-300 text-[11px] font-bold cursor-pointer" title="Add Code Node">+ Code</button>
-       <button type="button" onclick="addGenericNodeToAutomationsCanvas('httpRequest')"
-        class="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold cursor-pointer" title="Add HTTP / GlennBot API Node">+ HTTP</button>
-       <button type="button" onclick="addGenericNodeToAutomationsCanvas('set')"
-        class="px-2 py-1 rounded-lg bg-pink-500/15 hover:bg-pink-500/30 border border-pink-400/40 text-pink-300 text-[11px] font-bold cursor-pointer" title="Add Set Node">+ Set</button>
-       <button type="button" onclick="addGenericNodeToAutomationsCanvas('webhook')"
-        class="px-2 py-1 rounded-lg bg-gb-cyan/15 hover:bg-gb-cyan/30 border border-gb-cyan/40 text-gb-cyan text-[11px] font-bold cursor-pointer" title="Add Webhook Trigger Node">+ Trigger</button>
-      </div>
-      <!-- Quick Import / Switch Workflow in Fullscreen -->
-      <div data-auto-admin-only="true" class="flex items-center gap-1">
-       <button type="button" onclick="document.getElementById('automations-canvas-json-file-input').click()"
-        class="px-2.5 py-1 rounded-xl bg-purple-500/25 hover:bg-purple-500/40 border border-purple-400/50 text-purple-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer" title="Upload .JSON File">
-        <i class="fas fa-file-upload"></i>
-        <span class="hidden sm:inline">Upload .JSON</span>
+      <div class="flex flex-wrap items-center gap-1.5">
+       <button type="button" onclick="autoLayoutAutomationsCanvasNodes()"
+        class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors" title="Auto-Align Nodes Left to Right">
+        <i class="fas fa-magic text-zinc-400 text-[10px]"></i>
+        <span class="hidden md:inline">Auto-Align</span>
        </button>
-       <button type="button" onclick="openAskAiN8nModal()"
-        class="px-2.5 py-1 rounded-xl bg-gb-cyan/20 hover:bg-gb-cyan/35 border border-gb-cyan/50 text-gb-cyan text-[11px] font-bold flex items-center gap-1 cursor-pointer" title="Ask AI (.JSON)">
-        <i class="fas fa-robot"></i>
-        <span class="hidden sm:inline">Ask AI</span>
+       <button type="button" onclick="fitAutomationsCanvasNodesToViewport()"
+        class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors" title="Fit & Center All Nodes on Screen">
+        <i class="fas fa-crosshairs text-sky-400 text-[10px]"></i>
+        <span class="hidden md:inline">Fit All</span>
        </button>
-      </div>
-     </div>
-     <!-- Top-Right Floating Pill: Test Run, Save, Layout, Zoom, Floating Inspector Toggle & Exit Fullscreen -->
-     <div class="pointer-events-auto flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-2xl bg-slate-950/85 backdrop-blur-xl border border-slate-700/80 shadow-[0_12px_40px_rgba(0,0,0,0.75)]">
-      <button type="button" id="auto-canvas-fs-run-btn" data-auto-admin-only="true" onclick="executeAutomationsCanvasWorkflowTest()"
-       class="px-3 py-1 rounded-xl bg-gradient-to-r from-emerald-400 to-gb-cyan text-slate-950 font-extrabold text-xs shadow-[0_0_15px_rgba(16,185,129,0.4)] flex items-center gap-1.5 cursor-pointer">
-       <i class="fas fa-play"></i>
-       <span>Test Run</span>
-      </button>
-      <button type="button" data-auto-admin-only="true" onclick="saveCurrentAutomationsCanvasWorkflow()"
-       class="px-2.5 py-1 rounded-xl bg-purple-500/25 hover:bg-purple-500/40 border border-purple-400/60 text-purple-200 text-xs font-bold flex items-center gap-1 cursor-pointer" title="Save Workflow">
-       <i class="fas fa-save"></i>
-       <span>Save</span>
-      </button>
-      <button type="button" onclick="downloadCurrentAutomationsCanvasJson()"
-       class="px-2 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-gb-cyan text-[11px] font-bold cursor-pointer" title="Download .JSON">
-       <i class="fas fa-download"></i>
-      </button>
-      <button type="button" id="auto-canvas-fs-delete-wf-btn" data-auto-admin-only="true" onclick="deleteSelectedAutomationsCanvasWorkflow()"
-       class="px-2 py-1 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/50 text-rose-300 text-[11px] font-bold cursor-pointer" title="Delete this saved .JSON workflow">
-       <i class="fas fa-trash-alt"></i>
-      </button>
-      <div class="h-4 w-[1px] bg-slate-800 mx-0.5"></div>
-      <button type="button" onclick="autoLayoutAutomationsCanvasNodes()"
-       class="px-2.5 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer" title="Auto-Align Nodes Left to Right">
-       <i class="fas fa-magic text-purple-400"></i>
-       <span class="hidden md:inline">Auto-Align</span>
-      </button>
-      <button type="button" onclick="fitAutomationsCanvasNodesToViewport()"
-       class="px-2.5 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-gb-cyan text-[11px] font-semibold flex items-center gap-1 cursor-pointer" title="Fit & Center All Nodes on Screen">
-       <i class="fas fa-crosshairs"></i>
-       <span class="hidden md:inline">Fit Screen</span>
-      </button>
-      <div class="flex items-center gap-1 bg-slate-900/90 border border-slate-700/80 rounded-xl px-1.5 py-0.5">
-       <button type="button" onclick="zoomAutomationsCanvas(-0.12)" class="w-6 h-6 rounded-lg hover:bg-slate-800 text-slate-300 text-[11px] flex items-center justify-center cursor-pointer" title="Zoom Out">
-        <i class="fas fa-minus"></i>
+       <button type="button" onclick="zoomAutomationsCanvas(-0.12)" class="w-7 h-7 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-300 text-[11px] flex items-center justify-center cursor-pointer transition-colors" title="Zoom Out">
+        <i class="fas fa-search-minus"></i>
        </button>
-       <span id="auto-canvas-fs-zoom-label" class="text-[11px] font-mono text-slate-300 px-1 min-w-[40px] text-center">100%</span>
-       <button type="button" onclick="zoomAutomationsCanvas(0.12)" class="w-6 h-6 rounded-lg hover:bg-slate-800 text-slate-300 text-[11px] flex items-center justify-center cursor-pointer" title="Zoom In">
-        <i class="fas fa-plus"></i>
+       <span id="auto-canvas-fs-zoom-label" class="text-[11px] font-mono text-zinc-400 px-1 min-w-[38px] text-center">100%</span>
+       <button type="button" onclick="zoomAutomationsCanvas(0.12)" class="w-7 h-7 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-300 text-[11px] flex items-center justify-center cursor-pointer transition-colors" title="Zoom In">
+        <i class="fas fa-search-plus"></i>
+       </button>
+       <div class="h-4 w-[1px] bg-[#323238] mx-0.5"></div>
+       <button type="button" id="auto-canvas-fs-drawer-btn" onclick="toggleAutomationsCanvasFloatingDrawer()"
+        class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-100 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors" title="Toggle Docked Node Inspector / JSON / Execution Log Panel">
+        <i class="fas fa-sliders-h text-[#ff6d5a] text-[10px]"></i>
+        <span>Inspector / Logs</span>
        </button>
       </div>
-      <button type="button" id="auto-canvas-fs-drawer-btn" onclick="toggleAutomationsCanvasFloatingDrawer()"
-       class="px-2.5 py-1 rounded-xl bg-slate-900 hover:bg-purple-500/25 border border-purple-400/50 text-purple-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer" title="Toggle Floating Node Inspector / JSON / Execution Log Drawer">
-       <i class="fas fa-sliders-h text-purple-400"></i>
-       <span>Inspector / Logs</span>
-      </button>
-      <button type="button" onclick="toggleAutomationsCanvasFullscreen(false)"
-       class="px-3 py-1 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/60 text-rose-200 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer" title="Exit Fullscreen Mode (ESC)">
-       <i class="fas fa-compress"></i>
-       <span>Exit Fullscreen</span>
-      </button>
      </div>
     </div>
     <!-- Canvas Body Wrapper: Collapsible Left Executions Sidebar + Interactive Pan/Zoom Viewport -->
@@ -805,43 +820,43 @@
       class="relative flex-1 overflow-hidden select-none cursor-grab active:cursor-grabbing"
       style="background-color: #1a1a1a;">
       <!-- Locked Blank Canvas Overlay (Shown whenever no .JSON is loaded) -->
-      <div id="auto-canvas-locked-overlay" class="absolute inset-0 z-30 flex items-center justify-center p-6 bg-slate-950/60 backdrop-blur-[2px]">
-       <div class="max-w-lg w-full rounded-2xl bg-slate-900/95 border border-purple-500/40 p-6 sm:p-8 text-center shadow-[0_0_50px_rgba(0,0,0,0.75)] space-y-4">
-        <div class="w-16 h-16 rounded-2xl bg-purple-500/15 border border-purple-400/40 flex items-center justify-center mx-auto text-purple-300 shadow-[0_0_25px_rgba(168,85,247,0.25)]">
-         <i class="fas fa-lock text-2xl"></i>
+      <div id="auto-canvas-locked-overlay" class="absolute inset-0 z-30 flex items-center justify-center p-6 bg-black/55 backdrop-blur-[2px]">
+       <div class="max-w-lg w-full rounded-xl bg-[#222226] border border-[#323238] p-6 sm:p-8 text-center shadow-[0_16px_50px_rgba(0,0,0,0.75)] space-y-4">
+        <div class="w-14 h-14 rounded-xl bg-[#2a2a2f] border border-[#3f3f46] flex items-center justify-center mx-auto text-[#ff6d5a]">
+         <i class="fas fa-lock text-xl"></i>
         </div>
         <div class="space-y-1.5">
          <h3 class="text-base sm:text-lg font-extrabold text-white">Blank Automation Canvas (Locked)</h3>
-         <p class="text-xs text-slate-300 leading-relaxed">
-          Hindi ka makakapag-edit o makakapag-dagdag ng nodes hangga't hindi ka nag-a-upload ng <code class="text-purple-300 font-mono font-bold">.JSON</code> workflow file na galing sa <strong class="text-gb-cyan">Ask AI</strong> o exported mula sa <strong class="text-emerald-300">n8n</strong>.
+         <p class="text-xs text-zinc-300 leading-relaxed">
+          Hindi ka makakapag-edit o makakapag-dagdag ng nodes hangga't hindi ka nag-a-upload ng <code class="text-[#ff8270] font-mono font-bold">.JSON</code> workflow file na galing sa <strong class="text-sky-300">Ask AI</strong> o exported mula sa <strong class="text-emerald-300">n8n</strong>.
          </p>
         </div>
-        <div class="p-3 rounded-xl bg-slate-950/90 border border-slate-800 text-left text-[11px] text-slate-400 space-y-1">
-         <div class="text-slate-200 font-bold flex items-center gap-1.5">
+        <div class="p-3 rounded-lg bg-[#1a1a1d] border border-[#2e2e34] text-left text-[11px] text-zinc-400 space-y-1">
+         <div class="text-zinc-200 font-bold flex items-center gap-1.5">
           <i class="fas fa-check-circle text-emerald-400"></i>
           <span>Supported n8n Generic Nodes &amp; In-Dashboard Webhook:</span>
          </div>
-         <p>• <strong class="text-gb-cyan">Webhook Trigger</strong>: Automatically acts as an <em>In-Dashboard Event Trigger</em> (`comment.received`, `message.received`, `email.received`, `sms.*`, `calendar.*`) — no external webhook server needed!</p>
-         <p>• <strong class="text-amber-300">IF Node</strong>, <strong class="text-sky-300">Wait Node</strong>, <strong class="text-purple-300">Code Node (JS/Thread Grouping)</strong>, <strong class="text-emerald-300">HTTP Request (`/api/v1/*`)</strong> &amp; <strong class="text-pink-300">Set Fields</strong>.</p>
+         <p>• <strong class="text-rose-300">Webhook Trigger</strong>: Automatically acts as an <em>In-Dashboard Event Trigger</em> (`comment.received`, `message.received`, `email.received`, `sms.*`, `calendar.*`) — no external webhook server needed!</p>
+         <p>• <strong class="text-emerald-300">IF Node</strong>, <strong class="text-sky-300">Wait Node</strong>, <strong class="text-amber-300">Code Node (JS/Thread Grouping)</strong>, <strong class="text-indigo-300">HTTP Request (`/api/v1/*`)</strong> &amp; <strong class="text-pink-300">Set Fields</strong>.</p>
         </div>
-        <div id="auto-canvas-locked-actions" data-auto-admin-only="true" class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+        <div id="auto-canvas-locked-actions" data-auto-admin-only="true" class="flex flex-wrap items-center justify-center gap-2 pt-1">
          <button type="button" onclick="document.getElementById('automations-canvas-json-file-input').click()"
-          class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-indigo-500 hover:from-purple-400 hover:to-indigo-400 text-white font-extrabold text-xs shadow-[0_0_20px_rgba(168,85,247,0.45)] flex items-center gap-2 transition-all cursor-pointer">
+          class="px-4 py-2 rounded-lg bg-[#ff6d5a] hover:bg-[#ff5a45] text-white font-bold text-xs flex items-center gap-2 transition-colors cursor-pointer">
           <i class="fas fa-file-upload"></i>
           <span>Upload .JSON File</span>
          </button>
          <button type="button" onclick="openAskAiN8nModal()"
-          class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-gb-cyan to-emerald-400 text-slate-950 font-extrabold text-xs shadow-[0_0_20px_rgba(0,240,255,0.4)] flex items-center gap-2 transition-all cursor-pointer">
-          <i class="fas fa-robot"></i>
+          class="px-4 py-2 rounded-lg bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-100 font-bold text-xs flex items-center gap-2 transition-colors cursor-pointer">
+          <i class="fas fa-robot text-sky-400"></i>
           <span>Generate .JSON with Ask AI</span>
          </button>
          <button type="button" onclick="loadSavvyFindsPresetIntoAutomationsCanvas()"
-          class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Load the optimized Savvy Finds Single-Row Thread Grouping .JSON directly onto the canvas!">
+          class="px-3.5 py-2 rounded-lg bg-[#2a2a2f] hover:bg-[#36363d] border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer" title="Load the optimized Savvy Finds Single-Row Thread Grouping .JSON directly onto the canvas!">
           <i class="fas fa-bolt"></i>
           <span>Load Savvy Finds Thread .JSON</span>
          </button>
         </div>
-        <div id="auto-canvas-readonly-locked-note" class="hidden p-3 rounded-xl bg-amber-500/10 border border-amber-400/35 text-amber-200 text-xs font-semibold">
+        <div id="auto-canvas-readonly-locked-note" class="hidden p-3 rounded-lg bg-[#2d2415] border border-amber-400/35 text-amber-200 text-xs font-semibold">
          <i class="fas fa-eye mr-1.5 text-amber-300"></i>
          <span>Read-Only Mode: Select a saved workflow from the dropdown above to inspect its visual nodes and JSON structure.</span>
         </div>
@@ -854,75 +869,75 @@
       </div>
      </div>
     </div>
-    <!-- Canvas Footer Execution Trace Bar (Floats at bottom in Fullscreen Mode) -->
-    <div id="auto-canvas-trace-footer" class="px-4 py-2 bg-slate-950/95 border-t border-slate-800 text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2 z-30">
-     <div id="auto-canvas-last-trace-summary" class="flex items-center gap-2 truncate">
-      <i class="fas fa-info-circle text-slate-500"></i>
-      <span>Tip: Drag nodes to rearrange, scroll to zoom, or click Fullscreen for an edge-to-edge canvas view.</span>
+    <!-- Docked n8n Canvas Footer Status Bar (Matches Portfolio Viewer Footer — Single Clean Line!) -->
+    <div id="auto-canvas-trace-footer" class="shrink-0 px-4 py-1.5 bg-[#222226] border-t border-[#323238] text-[11px] text-zinc-400 flex items-center justify-between gap-4 z-30">
+     <div id="auto-canvas-last-trace-summary" class="flex items-center gap-2 min-w-0 flex-1 overflow-hidden whitespace-nowrap truncate">
+      <i class="fas fa-info-circle text-zinc-500 shrink-0"></i>
+      <span class="truncate">Tip: Drag nodes to rearrange, scroll to zoom, or click Fullscreen for an edge-to-edge n8n canvas view.</span>
      </div>
-     <div class="flex items-center gap-3">
-      <span id="auto-canvas-node-count-badge" class="font-mono text-[10px] text-slate-400">0 nodes • 0 connections</span>
+     <div class="flex items-center gap-3 shrink-0">
+      <span id="auto-canvas-node-count-badge" class="font-mono text-[10px] text-zinc-400 whitespace-nowrap">0 nodes • 0 connections</span>
      </div>
     </div>
    </div>
-   <!-- Right Inspector & Live .JSON Sync Panel (In Fullscreen Mode, floats as a collapsible right drawer!) -->
-   <div id="auto-canvas-inspector-panel" class="xl:col-span-4 glass-panel rounded-2xl border border-slate-800 flex flex-col overflow-hidden min-h-[540px] lg:h-full">
-    <div class="px-4 py-3 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-2">
-     <div class="flex items-center gap-2">
-      <i class="fas fa-sliders-h text-purple-400"></i>
-      <h3 class="text-xs sm:text-sm font-extrabold text-white">Node Inspector &amp; n8n JSON</h3>
+   <!-- Right Inspector & Live .JSON Sync Panel (Matches Portfolio n8n Right Inspector Panel!) -->
+   <div id="auto-canvas-inspector-panel" class="xl:col-span-4 bg-[#1e1e22] rounded-xl border border-[#323238] flex flex-col overflow-hidden min-h-[540px] lg:h-full shadow-[0_8px_30px_rgba(0,0,0,0.45)]">
+    <div class="px-3 py-2.5 bg-[#222226] border-b border-[#323238] flex items-center justify-between gap-2 shrink-0">
+     <div class="flex items-center gap-1.5 min-w-0">
+      <i class="fas fa-sliders-h text-[#ff6d5a] text-xs shrink-0"></i>
+      <h3 class="text-xs font-extrabold text-white whitespace-nowrap">Node Inspector</h3>
      </div>
-     <div class="flex items-center gap-1">
+     <div class="flex items-center gap-1 shrink-0">
       <button type="button" id="auto-insp-tab-node" onclick="switchAutomationsInspectorTab('node')"
-       class="px-2.5 py-1 rounded-lg bg-purple-500/25 border border-purple-400/50 text-purple-200 text-[11px] font-bold cursor-pointer">
-       Node Config
+       class="px-2 py-1 rounded-md bg-[#ff6d5a]/18 border border-[#ff6d5a]/55 text-[#ffd4ce] text-[10.5px] font-bold cursor-pointer transition-colors whitespace-nowrap">
+       Config
       </button>
       <button type="button" id="auto-insp-tab-json" onclick="switchAutomationsInspectorTab('json')"
-       class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-400 text-[11px] font-bold cursor-pointer">
+       class="px-2 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-400 hover:text-zinc-200 text-[10.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap">
        Raw .JSON
       </button>
       <button type="button" id="auto-insp-tab-runs" onclick="switchAutomationsInspectorTab('runs')"
-       class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-400 text-[11px] font-bold cursor-pointer">
-       Execution Log
+       class="px-2 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-400 hover:text-zinc-200 text-[10.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap">
+       Logs
       </button>
       <button type="button" id="auto-insp-close-floating-btn" onclick="toggleAutomationsCanvasFloatingDrawer(false)"
-       class="hidden ml-1 w-7 h-7 rounded-lg bg-slate-800 hover:bg-rose-500/25 border border-slate-700 hover:border-rose-400/50 text-slate-300 hover:text-rose-200 text-xs items-center justify-center cursor-pointer" title="Hide Floating Panel">
+       class="hidden ml-0.5 w-6 h-6 rounded-md bg-[#2a2a2f] hover:bg-rose-500/20 border border-[#3f3f46] hover:border-rose-500/45 text-zinc-300 hover:text-rose-200 text-[11px] items-center justify-center cursor-pointer transition-colors" title="Hide Inspector Panel">
        <i class="fas fa-times"></i>
       </button>
      </div>
     </div>
     <!-- Tab 1: Selected Node Configuration Form -->
-    <div id="auto-inspector-node-pane" class="p-4 overflow-y-auto flex-1 space-y-3.5 text-xs">
-     <div class="text-center py-14 text-slate-500 space-y-2">
-      <i class="fas fa-mouse-pointer text-2xl text-slate-600"></i>
-      <p class="text-xs font-semibold text-slate-400">No Node Selected</p>
-      <p class="text-[11px] text-slate-500 max-w-xs mx-auto">
-       Upload a <code class="text-purple-300">.json</code> workflow or generate one with <strong>Ask AI</strong>, then click any node card on the canvas to inspect and edit its parameters.
+    <div id="auto-inspector-node-pane" class="p-4 overflow-y-auto flex-1 space-y-3.5 text-xs bg-[#1e1e22]">
+     <div class="text-center py-14 text-zinc-500 space-y-2">
+      <i class="fas fa-mouse-pointer text-2xl text-zinc-600"></i>
+      <p class="text-xs font-semibold text-zinc-400">No Node Selected</p>
+      <p class="text-[11px] text-zinc-500 max-w-xs mx-auto">
+       Upload a <code class="text-[#ff8270]">.json</code> workflow or generate one with <strong>Ask AI</strong>, then click any node card on the canvas to inspect and edit its parameters.
       </p>
      </div>
     </div>
     <!-- Tab 2: Live Two-Way Synced n8n .JSON Editor -->
-    <div id="auto-inspector-json-pane" class="hidden p-4 overflow-y-auto flex-1 flex flex-col gap-2.5">
+    <div id="auto-inspector-json-pane" class="hidden p-4 overflow-y-auto flex-1 flex flex-col gap-2.5 bg-[#1e1e22]">
      <div class="flex items-center justify-between">
-      <span class="text-[11px] font-bold text-slate-300">Live n8n Workflow JSON</span>
+      <span class="text-[11px] font-bold text-zinc-300">Live n8n Workflow JSON</span>
       <div class="flex items-center gap-1.5">
        <button type="button" id="auto-insp-apply-json-btn" data-auto-admin-only="true" onclick="applyRawJsonEditToAutomationsCanvas()"
-        class="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-300 text-[11px] font-bold cursor-pointer">
+        class="px-2.5 py-1 rounded-md bg-[#ff6d5a] hover:bg-[#ff5a45] text-white text-[11px] font-bold cursor-pointer transition-colors">
         Apply JSON to Canvas
        </button>
        <button type="button" onclick="copyCurrentAutomationsCanvasJson()"
-        class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-gb-cyan text-[11px] font-bold cursor-pointer">
+        class="px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-200 text-[11px] font-semibold cursor-pointer transition-colors">
         Copy
        </button>
       </div>
      </div>
      <textarea id="auto-inspector-raw-json-textarea" spellcheck="false"
       placeholder="Upload or generate a .JSON file first to unlock raw JSON editing..."
-      class="w-full flex-1 p-3 rounded-xl bg-slate-950 border border-slate-800 focus:border-purple-400 font-mono text-[11px] text-emerald-300 focus:outline-none resize-none"></textarea>
+      class="w-full flex-1 p-3 rounded-lg bg-[#141416] border border-[#323238] focus:border-[#ff6d5a] font-mono text-[11px] text-emerald-300 focus:outline-none resize-none"></textarea>
     </div>
     <!-- Tab 3: Native Execution Trace & Run History -->
-    <div id="auto-inspector-runs-pane" class="hidden p-4 overflow-y-auto flex-1 space-y-2.5 text-xs">
-     <div class="text-center py-12 text-slate-500">
+    <div id="auto-inspector-runs-pane" class="hidden p-4 overflow-y-auto flex-1 space-y-2.5 text-xs bg-[#1e1e22]">
+     <div class="text-center py-12 text-zinc-500">
       <i class="fas fa-history text-xl mb-1.5"></i>
       <p>No workflow executions recorded in this session yet. Click <strong>Test Run</strong> to execute the loaded canvas natively.</p>
      </div>

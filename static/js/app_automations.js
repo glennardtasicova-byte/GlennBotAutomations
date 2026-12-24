@@ -977,11 +977,11 @@
    if (!isUnlocked) {
     if (statusPill) {
      statusPill.className = isReadOnly
-      ? 'px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-400/40 flex items-center gap-1.5'
-      : 'px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/40 flex items-center gap-1.5';
+      ? 'px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-400/35 flex items-center gap-1.5'
+      : 'px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-rose-500/15 text-rose-300 border border-rose-500/35 flex items-center gap-1.5';
      statusPill.innerHTML = isReadOnly
-      ? `<i class="fas fa-eye text-[9px]"></i><span>Read-Only Mode (Select a workflow to view)</span>`
-      : `<i class="fas fa-lock text-[9px]"></i><span>Blank Canvas (Locked — Upload .JSON or Ask AI)</span>`;
+      ? `<i class="fas fa-eye text-[9px]"></i><span>Read-Only Mode</span>`
+      : `<i class="fas fa-lock text-[9px]"></i><span>Blank Canvas (Locked)</span>`;
     }
     if (sidebarBadge) {
      sidebarBadge.className = 'bg-slate-800 text-slate-400 border border-slate-700 px-2 py-0.5 rounded-full text-[10px] font-bold';
@@ -1005,8 +1005,8 @@
    const wf = automationsCanvasCurrentJson;
    const nodes = wf.nodes || [];
    if (statusPill) {
-    statusPill.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 flex items-center gap-1.5';
-    statusPill.innerHTML = `<i class="fas fa-unlock text-[9px]"></i><span>Canvas Unlocked (${nodes.length} Nodes)</span>`;
+    statusPill.className = 'px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 flex items-center gap-1.5';
+    statusPill.innerHTML = `<i class="fas fa-unlock text-[9px]"></i><span>Unlocked (${nodes.length} Nodes)</span>`;
    }
    if (sidebarBadge) {
     sidebarBadge.className = 'bg-purple-500/20 text-purple-300 border border-purple-400/50 px-2 py-0.5 rounded-full text-[10px] font-bold';
@@ -1018,7 +1018,7 @@
    if (fsNameInput && document.activeElement !== fsNameInput) {
     fsNameInput.value = wf.name || 'Automation Workflow';
    }
-   // Update Active Toggle UI (Both normal & fullscreen floating buttons)
+   // Update Active Toggle UI (Both normal & fullscreen docked buttons)
    const toggleBtn = document.getElementById('auto-canvas-active-toggle-btn');
    const toggleDot = document.getElementById('auto-canvas-active-dot');
    const toggleLbl = document.getElementById('auto-canvas-active-label');
@@ -1027,23 +1027,23 @@
    const fsToggleLbl = document.getElementById('auto-canvas-fs-active-label');
    if (toggleBtn && toggleDot && toggleLbl) {
     if (automationsCanvasIsActive) {
-     toggleBtn.className = 'px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer';
-     toggleDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+     toggleBtn.className = 'px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer';
+     toggleDot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400';
      toggleLbl.textContent = 'ACTIVE IN DASHBOARD';
     } else {
-     toggleBtn.className = 'px-3 py-1.5 rounded-xl bg-slate-800 border border-slate-600 text-slate-400 text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer';
-     toggleDot.className = 'w-2 h-2 rounded-full bg-slate-500';
+     toggleBtn.className = 'px-2.5 py-1 rounded-lg bg-[#2a2a2f] border border-[#3f3f46] text-zinc-400 text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer';
+     toggleDot.className = 'w-1.5 h-1.5 rounded-full bg-zinc-500';
      toggleLbl.textContent = 'PAUSED';
     }
    }
    if (fsToggleBtn && fsToggleDot && fsToggleLbl) {
     if (automationsCanvasIsActive) {
-     fsToggleBtn.className = 'px-2.5 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer';
-     fsToggleDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+     fsToggleBtn.className = 'px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors';
+     fsToggleDot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400';
      fsToggleLbl.textContent = 'ACTIVE';
     } else {
-     fsToggleBtn.className = 'px-2.5 py-1 rounded-xl bg-slate-800 border border-slate-600 text-slate-400 text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer';
-     fsToggleDot.className = 'w-2 h-2 rounded-full bg-slate-500';
+     fsToggleBtn.className = 'px-2.5 py-1 rounded-md bg-[#2a2a2f] border border-[#3f3f46] text-zinc-400 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors';
+     fsToggleDot.className = 'w-1.5 h-1.5 rounded-full bg-zinc-500';
      fsToggleLbl.textContent = 'PAUSED';
     }
    }
@@ -1114,9 +1114,9 @@
    const rect = viewport.getBoundingClientRect();
    const vw = Math.max(400, rect.width || window.innerWidth);
    const vh = Math.max(300, rect.height || window.innerHeight);
-   const topPad = automationsCanvasIsFullscreen ? 96 : 36;
-   const bottomPad = automationsCanvasIsFullscreen ? 72 : 36;
-   const rightPad = (automationsCanvasIsFullscreen && automationsCanvasFloatingDrawerOpen) ? 450 : 32;
+   const topPad = 36;
+   const bottomPad = 36;
+   const rightPad = (automationsCanvasIsFullscreen && automationsCanvasFloatingDrawerOpen) ? 430 : 32;
    const leftPad = 32;
    const availW = Math.max(260, vw - leftPad - rightPad);
    const availH = Math.max(180, vh - topPad - bottomPad);
@@ -1147,13 +1147,13 @@
    const closeDrawerBtn = document.getElementById('auto-insp-close-floating-btn');
    if (!mainCard) return;
    if (automationsCanvasIsFullscreen) {
-    // Fullscreen Canvas Mode: 100vw x 100vh edge-to-edge n8n canvas + floating glass controls
+    // Fullscreen n8n Mode: 100vw x 100vh with docked charcoal top bar & footer (ZERO overlap with Executions sidebar!)
     mainCard.className = 'fixed inset-0 z-[9990] w-screen h-screen bg-[#1a1a1a] overflow-hidden flex flex-col';
     mainCard.style.height = '100vh';
     if (normalSubbar) normalSubbar.classList.add('hidden');
     if (floatingHud) floatingHud.classList.remove('hidden');
     if (traceFooter) {
-     traceFooter.className = 'absolute bottom-3 left-4 right-4 px-4 py-2 rounded-2xl bg-slate-950/88 backdrop-blur-xl border border-slate-700/80 shadow-[0_10px_35px_rgba(0,0,0,0.75)] text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2 z-40 pointer-events-auto';
+     traceFooter.className = 'shrink-0 px-4 py-1.5 bg-[#222226] border-t border-[#323238] text-[11px] text-zinc-400 flex items-center justify-between gap-4 z-30';
     }
     if (closeDrawerBtn) {
      closeDrawerBtn.classList.remove('hidden');
@@ -1162,47 +1162,59 @@
     // Start with pure unobstructed canvas by default; user can click any node or click "Inspector / Logs"
     automationsCanvasFloatingDrawerOpen = false;
     syncAutomationsCanvasFloatingDrawerUI();
-    setTimeout(() => fitAutomationsCanvasNodesToViewport(), 40);
-    showToast('⛶ Fullscreen Canvas Mode active! Click any node to open floating settings, or press ESC to exit.');
+    setTimeout(() => fitAutomationsCanvasNodesToViewport(), 50);
+    showToast('⛶ Fullscreen n8n Canvas Mode active! Click any node or Inspector / Logs, or press ESC to exit.');
    } else {
-    // Restore Normal Dashboard Split Mode (Auto-fits full monitor height)
-    mainCard.className = 'xl:col-span-8 glass-panel rounded-2xl border border-slate-800 overflow-hidden relative flex flex-col min-h-[540px] lg:h-full';
+    // Restore Normal Dashboard Split Mode (Authentic n8n Charcoal Split Workspace)
+    mainCard.className = 'xl:col-span-8 bg-[#1a1a1a] rounded-xl border border-[#323238] overflow-hidden relative flex flex-col min-h-[540px] lg:h-full shadow-[0_8px_30px_rgba(0,0,0,0.45)]';
     mainCard.style.height = '';
     if (normalSubbar) normalSubbar.classList.remove('hidden');
     if (floatingHud) floatingHud.classList.add('hidden');
     if (traceFooter) {
-     traceFooter.className = 'px-4 py-2 bg-slate-950/95 border-t border-slate-800 text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2 z-30';
+     traceFooter.className = 'shrink-0 px-4 py-1.5 bg-[#222226] border-t border-[#323238] text-[11px] text-zinc-400 flex items-center justify-between gap-4 z-30';
     }
     if (closeDrawerBtn) {
      closeDrawerBtn.classList.add('hidden');
      closeDrawerBtn.classList.remove('flex');
     }
     if (inspectorPanel) {
-     inspectorPanel.className = 'xl:col-span-4 glass-panel rounded-2xl border border-slate-800 flex flex-col overflow-hidden min-h-[540px] lg:h-full';
+     inspectorPanel.className = 'xl:col-span-4 bg-[#1e1e22] rounded-xl border border-[#323238] flex flex-col overflow-hidden min-h-[540px] lg:h-full shadow-[0_8px_30px_rgba(0,0,0,0.45)]';
+     inspectorPanel.style.top = '';
+     inspectorPanel.style.bottom = '';
      inspectorPanel.style.height = '';
     }
-    setTimeout(() => fitAutomationsCanvasNodesToViewport(), 40);
+    setTimeout(() => fitAutomationsCanvasNodesToViewport(), 50);
    }
   }
   function toggleAutomationsCanvasFloatingDrawer(forceOpen) {
    if (!automationsCanvasIsFullscreen) return;
    automationsCanvasFloatingDrawerOpen = typeof forceOpen === 'boolean' ? forceOpen : !automationsCanvasFloatingDrawerOpen;
    syncAutomationsCanvasFloatingDrawerUI();
+   setTimeout(() => fitAutomationsCanvasNodesToViewport(), 40);
   }
   function syncAutomationsCanvasFloatingDrawerUI() {
    const inspectorPanel = document.getElementById('auto-canvas-inspector-panel');
    const drawerBtn = document.getElementById('auto-canvas-fs-drawer-btn');
+   const floatingHud = document.getElementById('auto-canvas-floating-hud');
+   const traceFooter = document.getElementById('auto-canvas-trace-footer');
    if (!inspectorPanel || !automationsCanvasIsFullscreen) return;
    if (automationsCanvasFloatingDrawerOpen) {
-    inspectorPanel.className = 'fixed top-16 right-4 bottom-16 w-[410px] max-w-[92vw] z-[9995] rounded-2xl bg-slate-950/92 backdrop-blur-2xl border border-purple-500/50 shadow-[0_20px_70px_rgba(0,0,0,0.9)] flex flex-col overflow-hidden';
+    const topOffset = floatingHud ? Math.max(48, floatingHud.offsetHeight) : 84;
+    const bottomOffset = traceFooter ? Math.max(32, traceFooter.offsetHeight) : 36;
+    inspectorPanel.className = 'fixed right-0 w-[410px] max-w-[92vw] z-[9995] bg-[#1e1e22] border-l border-[#323238] shadow-[-12px_0_40px_rgba(0,0,0,0.55)] flex flex-col overflow-hidden';
+    inspectorPanel.style.top = `${topOffset}px`;
+    inspectorPanel.style.bottom = `${bottomOffset}px`;
     inspectorPanel.style.height = 'auto';
     if (drawerBtn) {
-     drawerBtn.className = 'px-2.5 py-1 rounded-xl bg-purple-500/30 border border-purple-400 text-white text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer shadow-[0_0_15px_rgba(168,85,247,0.4)]';
+     drawerBtn.className = 'px-2.5 py-1 rounded-md bg-[#ff6d5a]/18 border border-[#ff6d5a]/55 text-[#ffd4ce] text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors';
     }
    } else {
     inspectorPanel.className = 'hidden';
+    inspectorPanel.style.top = '';
+    inspectorPanel.style.bottom = '';
+    inspectorPanel.style.height = '';
     if (drawerBtn) {
-     drawerBtn.className = 'px-2.5 py-1 rounded-xl bg-slate-900 hover:bg-purple-500/25 border border-purple-400/50 text-purple-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer';
+     drawerBtn.className = 'px-2.5 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-100 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors';
     }
    }
   }
@@ -1213,6 +1225,11 @@
     } else {
      toggleAutomationsCanvasFullscreen(false);
     }
+   }
+  });
+  window.addEventListener('resize', function() {
+   if (automationsCanvasIsFullscreen && automationsCanvasFloatingDrawerOpen) {
+    syncAutomationsCanvasFloatingDrawerUI();
    }
   });
   function renderAutomationsCanvasNodesAndEdges() {
@@ -1636,8 +1653,8 @@
     if (panes[k]) panes[k].classList.toggle('hidden', k !== tab);
     if (btns[k]) {
      btns[k].className = k === tab
-      ? 'px-2.5 py-1 rounded-lg bg-purple-500/25 border border-purple-400/50 text-purple-200 text-[11px] font-bold cursor-pointer'
-      : 'px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-400 text-[11px] font-bold cursor-pointer';
+      ? 'px-2 py-1 rounded-md bg-[#ff6d5a]/18 border border-[#ff6d5a]/55 text-[#ffd4ce] text-[10.5px] font-bold cursor-pointer transition-colors whitespace-nowrap'
+      : 'px-2 py-1 rounded-md bg-[#2a2a2f] hover:bg-[#36363d] border border-[#3f3f46] text-zinc-400 hover:text-zinc-200 text-[10.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap';
     }
    });
    if (tab === 'json') syncRawJsonTextareaFromCanvas();
