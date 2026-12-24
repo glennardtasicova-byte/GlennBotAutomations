@@ -367,82 +367,12 @@ _ALL_DASHBOARD_SCRIPTS = [
 
 def _resolve_popout_render_profile(popout_mode: str, tab: str = "") -> dict:
  """
-    Returns the minimal safe set of HTML view partials, modal partials, and JS bundles
-    required for focused popout windows (?popout_mode=...) so SYS-01/SYS-02/SYS-03
-    popout windows skip downloading unused dashboard modules (~60-85% smaller payload).
-    Full dashboard and unrecognized modes always receive 100% of views/modals/scripts.
+    Returns the full set of HTML view partials, modal partials, and JS bundles so reverse
+    proxies that cache a single popout HTML shell across tabs (e.g., Portfolio /glennbot-popout)
+    always have every view/modal/script available. Performance gains come safely from
+    GZipMiddleware compression, versioned static Cache-Control headers, and non-blocking
+    popout auth/settings boot.
     """
- mode = str(popout_mode or "").strip().lower()
- tab_low = str(tab or "").strip().lower()
-
- if mode == "comment_thread":
-  return {
-   "lean": True,
-   "views": ["comments"],
-   "modals": ["post_social_calendar"],
-   "scripts": [
-    "timezone_utils", "app_core", "app_comments_inbox",
-    "app_accounts_analytics", "app_files_sheets_sms",
-   ],
-   "include_messages_delete_modal": False,
-  }
- if mode == "message_thread":
-  return {
-   "lean": True,
-   "views": ["messages"],
-   "modals": ["post_social_calendar"],
-   "scripts": [
-    "timezone_utils", "app_core", "app_comments_inbox",
-    "app_accounts_analytics", "app_files_sheets_sms",
-   ],
-   "include_messages_delete_modal": True,
-  }
- if mode == "workspace_view":
-  if tab_low == "scheduler":
-   return {
-    "lean": True,
-    "views": ["scheduler"],
-    "modals": ["post_social_calendar"],
-    "scripts": [
-     "timezone_utils", "app_core", "app_calendar_queue",
-     "app_post_media", "app_accounts_analytics", "app_files_sheets_sms",
-    ],
-    "include_messages_delete_modal": False,
-   }
-  if tab_low == "queue":
-   return {
-    "lean": True,
-    "views": ["queue"],
-    "modals": ["post_social_calendar"],
-    "scripts": [
-     "timezone_utils", "app_core", "app_calendar_queue",
-     "app_post_media", "app_accounts_analytics", "app_files_sheets_sms",
-    ],
-    "include_messages_delete_modal": False,
-   }
-  if tab_low == "calendar":
-   return {
-    "lean": True,
-    "views": ["calendar"],
-    "modals": ["post_social_calendar", "meetings_email_crm_sms"],
-    "scripts": [
-     "timezone_utils", "app_core", "app_calendar_queue",
-     "app_post_media", "app_accounts_analytics", "app_files_sheets_sms",
-    ],
-    "include_messages_delete_modal": False,
-   }
-  if tab_low == "contacts":
-   return {
-    "lean": True,
-    "views": ["contacts"],
-    "modals": ["meetings_email_crm_sms"],
-    "scripts": [
-     "timezone_utils", "app_core", "app_contacts_crm",
-     "app_email", "app_files_sheets_sms",
-    ],
-    "include_messages_delete_modal": False,
-   }
-
  return {
   "lean": False,
   "views": list(_ALL_DASHBOARD_VIEWS),

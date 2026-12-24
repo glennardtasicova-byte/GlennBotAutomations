@@ -62,33 +62,20 @@ def _asgi_get(path_with_query: str, headers: dict = None):
 
 
 class TestPopoutPerformanceOptimization(unittest.TestCase):
-    def test_popout_profile_resolver_covers_all_lean_modes_and_full_fallback(self):
-        full = _resolve_popout_render_profile("", "")
-        self.assertFalse(full["lean"])
-        self.assertEqual(full["views"], _ALL_DASHBOARD_VIEWS)
-        self.assertEqual(full["scripts"], _ALL_DASHBOARD_SCRIPTS)
-
-        unknown = _resolve_popout_render_profile("modal_popout", "")
-        self.assertFalse(unknown["lean"])
-        self.assertEqual(unknown["scripts"], _ALL_DASHBOARD_SCRIPTS)
-
-        for mode, tab, expected_view in [
-            ("comment_thread", "", "comments"),
-            ("message_thread", "", "messages"),
-            ("workspace_view", "scheduler", "scheduler"),
-            ("workspace_view", "queue", "queue"),
-            ("workspace_view", "calendar", "calendar"),
-            ("workspace_view", "contacts", "contacts"),
+    def test_popout_profile_preserves_all_views_and_scripts_for_proxy_compatibility(self):
+        for mode, tab in [
+            ("", ""),
+            ("comment_thread", ""),
+            ("message_thread", ""),
+            ("workspace_view", "scheduler"),
+            ("workspace_view", "queue"),
+            ("workspace_view", "calendar"),
+            ("workspace_view", "contacts"),
         ]:
             prof = _resolve_popout_render_profile(mode, tab)
-            self.assertTrue(prof["lean"], f"Expected lean profile for {mode}/{tab}")
-            self.assertEqual(prof["views"], [expected_view])
-            self.assertLess(len(prof["scripts"]), len(_ALL_DASHBOARD_SCRIPTS))
-            self.assertIn("app_core", prof["scripts"])
-            self.assertIn("app_files_sheets_sms", prof["scripts"])
-            self.assertNotIn("app_automations", prof["scripts"])
-            self.assertNotIn("app_spreadsheet_formulas", prof["scripts"])
-            self.assertNotIn("app_vapi_calls", prof["scripts"])
+            self.assertFalse(prof["lean"])
+            self.assertEqual(prof["views"], _ALL_DASHBOARD_VIEWS)
+            self.assertEqual(prof["scripts"], _ALL_DASHBOARD_SCRIPTS)
 
     def test_gzip_compression_and_static_cache_headers(self):
         status_js, hdrs_js, body_js = _asgi_get(
@@ -102,56 +89,23 @@ class TestPopoutPerformanceOptimization(unittest.TestCase):
         self.assertLess(len(body_js), len(raw_js) * 0.35)
 
         status_html, hdrs_html, body_html = _asgi_get(
-            "/?popout_mode=comment_thread",
+            "/?popout_mode=workspace_view&tab=scheduler",
             headers={"Accept-Encoding": "gzip"},
         )
         self.assertEqual(status_html, 200)
         self.assertEqual(hdrs_html.get("content-encoding"), "gzip")
         raw_html = gzip.decompress(body_html)
-        self.assertLess(len(body_html), len(raw_html) * 0.35)
+        self.assertLess(len(body_html), len(raw_html) * 0.25)
 
-    def test_lean_popouts_dramatically_reduce_html_and_script_payloads(self):
-        st_full, _, raw_full = _asgi_get("/")
-        self.assertEqual(st_full, 200)
-        full_html = raw_full.decode("utf-8")
-        self.assertIn('id="view-scheduler"', full_html)
-        self.assertIn('id="view-automations"', full_html)
-        self.assertIn("app_automations.js", full_html)
-        self.assertIn("app_vapi_calls.js", full_html)
-        self.assertIn("glennbot-login-gate-overlay", full_html)
-
-        _, _, raw_comment = _asgi_get("/?popout_mode=comment_thread&record_id=test_1")
-        comment_html = raw_comment.decode("utf-8")
-        self.assertLess(len(comment_html), len(full_html) * 0.25)
-        self.assertIn('id="view-comments"', comment_html)
-        self.assertIn("window.__GB_INITIAL_AUTH__", comment_html)
-        self.assertIn('id="gb-popout-window-bar"', comment_html)
-        self.assertIn("app_comments_inbox.js", comment_html)
-        self.assertNotIn("app_automations.js", comment_html)
-        self.assertNotIn("app_spreadsheet_formulas.js", comment_html)
-        self.assertNotIn("glennbot-login-gate-overlay", comment_html)
-
-        _, _, raw_msg = _asgi_get("/?popout_mode=message_thread&platform=facebook")
-        msg_html = raw_msg.decode("utf-8")
-        self.assertLess(len(msg_html), len(full_html) * 0.25)
-        self.assertIn('id="view-messages"', msg_html)
-        self.assertIn('id="gb-messages-delete-confirm-modal"', msg_html)
-        self.assertNotIn("app_automations.js", msg_html)
-
-        _, _, raw_sched = _asgi_get("/?popout_mode=workspace_view&tab=scheduler")
-        sched_html = raw_sched.decode("utf-8")
-        self.assertLess(len(sched_html), len(full_html) * 0.25)
-        self.assertIn('id="view-scheduler"', sched_html)
-        self.assertIn("app_post_media.js", sched_html)
-        self.assertNotIn("app_comments_inbox.js", sched_html)
-        self.assertNotIn("app_automations.js", sched_html)
-
-        _, _, raw_cal = _asgi_get("/?popout_mode=workspace_view&tab=calendar")
-        cal_html = raw_cal.decode("utf-8")
-        self.assertLess(len(cal_html), len(full_html) * 0.5)
-        self.assertIn('id="view-calendar"', cal_html)
-        self.assertIn("app_calendar_queue.js", cal_html)
-        self.assertNotIn("app_automations.js", cal_html)
+    def test_popout_html_includes_all_views_so_cached_proxy_shell_works_for_every_tab(self):
+        st, _, raw = _asgi_get("/?popout_mode=workspace_view&tab=scheduler")
+        self.assertEqual(st, 200)
+        html = raw.decode("utf-8")
+        for view_id in ("view-scheduler", "view-queue", "view-calendar", "view-comments", "view-messages", "view-contacts"):
+            self.assertIn(f'id="{view_id}"', html)
+        self.assertIn("app_comments_inbox.js", html)
+        self.assertIn("app_calendar_queue.js", html)
+        self.assertIn("window.__GB_INITIAL_AUTH__", html)
 
 
 if __name__ == "__main__":
