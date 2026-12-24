@@ -1202,6 +1202,62 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         self.assertEqual(row_p["M"], "Auto-reply to patient inquiries and sync bookings into Google Calendar")
         self.assertEqual(row_p["N"], "Wants to launch before next month; 2 clinic branches.")
 
+    def test_13_tool_lifecycle_messages_and_fast_append_without_blocking_gdrive(self):
+        import routers.spreadsheet_routes as sheet_routes
+
+        # 1. Both SYS-05 and Live Audit VAPI tools configure lifecycle messages so callers never hit dead air
+        for track in ("sys05", "live_audit"):
+            tools = vapi_routes._build_vapi_calendar_booking_tools(
+                "https://glennbot.2.29.196.54.sslip.io/api/webhooks/vapi/live-audit-tool-calls",
+                webhook_secret="sec_test_123",
+                track=track,
+            )
+            self.assertEqual(len(tools), 2)
+            for t in tools:
+                self.assertIs(t.get("async"), False)
+                msgs = t.get("messages") or []
+                msg_types = [m.get("type") for m in msgs if isinstance(m, dict)]
+                self.assertIn("request-start", msg_types)
+                self.assertIn("request-response-delayed", msg_types)
+                self.assertIn("request-failed", msg_types)
+                delayed = next(m for m in msgs if m.get("type") == "request-response-delayed")
+                self.assertGreaterEqual(int(delayed.get("timingMilliseconds") or 0), 2000)
+
+        # 2. Both voice templates explicitly require immediate post-tool spoken confirmation
+        live_tmpl = vapi_routes._build_live_audit_interview_template("KB")
+        demo_tmpl = vapi_routes._build_default_voice_script_template("KB")
+        self.assertIn("IMMEDIATE POST-TOOL CONFIRMATION", live_tmpl)
+        self.assertIn("IMMEDIATE POST-TOOL CONFIRMATION", demo_tmpl)
+
+        # 3. _append_spreadsheet_row_sync skips synchronous Google Drive download when workbook is already in local store
+        fake_wb = {
+            "workbook_id": "wb_v2_fast",
+            "title": "Appointment v2.xlsx",
+            "sheets": [
+                {
+                    "id": "sheet_1",
+                    "name": "Sheet1",
+                    "row_count": 25,
+                    "col_count": 14,
+                    "cells": {"A1": "Timestamp", "B1": "Full Name"},
+                }
+            ],
+        }
+        with (
+            patch.dict(sheet_routes.SPREADSHEETS_STORE, {"loaded": True, "workbooks": [fake_wb]}, clear=False),
+            patch.object(sheet_routes, "_sync_spreadsheets_with_gdrive_and_vault") as mock_gd_sync,
+            patch.object(sheet_routes, "_save_spreadsheets_store", return_value=True),
+            patch.object(sheet_routes, "_schedule_debounced_workbook_cloud_sync", return_value=None),
+        ):
+            res = sheet_routes._append_spreadsheet_row_sync({
+                "workbook_id": "Appointment v2.xlsx",
+                "sheet_name": "Sheet1",
+                "row": {"A": "2026-12-24 10:00 AM", "B": "Fast Caller"},
+            })
+            self.assertEqual(res.get("status"), "success")
+            self.assertEqual(res.get("appended_row_number"), 2)
+            mock_gd_sync.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

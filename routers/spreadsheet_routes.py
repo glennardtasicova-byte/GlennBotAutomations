@@ -4462,7 +4462,15 @@ def _append_spreadsheet_row_sync(body: Dict[str, Any]) -> Dict[str, Any]:
     """
  wb_query = str(body.get("workbook_id") or body.get("file_id") or body.get("title") or "").strip()
  force_gd = bool(body.get("sync_gdrive", False)) or not bool(SPREADSHEETS_STORE.get("workbooks"))
- workbooks, _ = _sync_spreadsheets_with_gdrive_and_vault(force_gdrive_check=force_gd, target_id=wb_query)
+ fast_local_wb = None
+ if not force_gd and wb_query:
+  if not SPREADSHEETS_STORE.get("loaded"):
+   _load_spreadsheets_store(force_cloud=False)
+  fast_local_wb = _find_workbook_by_query(list(SPREADSHEETS_STORE.get("workbooks") or []), wb_query)
+ if fast_local_wb is not None:
+  workbooks = list(SPREADSHEETS_STORE.get("workbooks") or [])
+ else:
+  workbooks, _ = _sync_spreadsheets_with_gdrive_and_vault(force_gdrive_check=force_gd, target_id=wb_query)
  with SPREADSHEETS_LOCK:
   workbooks = list(SPREADSHEETS_STORE.get("workbooks") or workbooks)
   target_wb = _find_workbook_by_query(workbooks, wb_query)
