@@ -5,6 +5,7 @@
 const vapiCallsState = {
  initialized: false,
  activeProvider: 'vapi',
+ activeTrack: 'sys05', // 'sys05' | 'live_audit'
  activeSubtab: 'logs', // 'logs' | 'prompt'
  loading: false,
  config: null,
@@ -148,6 +149,115 @@ function _setVapiStatusBanner(messageHtml, tone = 'amber') {
  textEl.innerHTML = messageHtml;
 }
 
+function _getActiveVapiTrack() {
+ return vapiCallsState.activeTrack === 'live_audit' ? 'live_audit' : 'sys05';
+}
+
+function _renderVapiTrackUiState() {
+ const track = _getActiveVapiTrack();
+ const isLive = track === 'live_audit';
+
+ const btnSys05 = document.getElementById('vapi-track-btn-sys05');
+ const btnLive = document.getElementById('vapi-track-btn-live_audit');
+ [
+  { el: btnSys05, active: !isLive, tone: 'emerald' },
+  { el: btnLive, active: isLive, tone: 'cyan' },
+ ].forEach(({ el, active, tone }) => {
+  if (!el) return;
+  el.setAttribute('aria-pressed', active ? 'true' : 'false');
+  el.classList.toggle('bg-emerald-500/20', active && tone === 'emerald');
+  el.classList.toggle('border-emerald-400/50', active && tone === 'emerald');
+  el.classList.toggle('text-emerald-200', active && tone === 'emerald');
+  el.classList.toggle('bg-cyan-500/20', active && tone === 'cyan');
+  el.classList.toggle('border-cyan-400/50', active && tone === 'cyan');
+  el.classList.toggle('text-cyan-200', active && tone === 'cyan');
+  el.classList.toggle('font-bold', active);
+  el.classList.toggle('border-transparent', !active);
+  el.classList.toggle('text-slate-400', !active);
+  el.classList.toggle('font-semibold', !active);
+ });
+
+ const trackBadge = document.getElementById('vapi-active-track-badge');
+ if (trackBadge) {
+  trackBadge.textContent = isLive
+   ? 'Live Client Audit • Appointment v2.xlsx'
+   : 'SYS-05 Demo • Appointment.xlsx';
+  trackBadge.className = isLive
+   ? 'px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/40 text-[10px] font-bold uppercase tracking-wider text-cyan-200 truncate'
+   : 'px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-[10px] font-bold uppercase tracking-wider text-emerald-200 truncate';
+ }
+
+ const helperHint = document.getElementById('vapi-workspace-helper-hint');
+ if (helperHint) {
+  helperHint.innerHTML = isLive
+   ? 'Configure <span class="font-semibold text-gb-cyan">Initial Discovery Interview + 15-Min Audit</span> prompt (<span class="font-mono text-emerald-300">Appointment v2.xlsx</span>), then test-call on the left'
+   : 'Edit SYS-05 Demo prompt or sync <span class="font-mono text-emerald-300">Script.xlsx</span>, then test-call on the left';
+ }
+
+ const tmplLabel = document.getElementById('vapi-sync-script-template-label');
+ if (tmplLabel) {
+  tmplLabel.textContent = isLive ? 'Initial Interview + Audit Template' : 'Voice + Script Template';
+ }
+
+ const leadToggleLabel = document.getElementById('vapi-lead-json-toggle-label');
+ if (leadToggleLabel) {
+  leadToggleLabel.innerHTML = isLive
+   ? 'Auto-extract verified Email, Lead &amp; Initial Interview JSON via VAPI Analysis <span class="text-gb-cyan font-semibold">(Company, Bottleneck, Tools, Goal)</span>'
+   : 'Auto-extract verified Email &amp; Lead JSON via VAPI Analysis <span class="text-emerald-300 font-semibold">(for n8n / Automations)</span>';
+ }
+
+ const toolsLabel = document.getElementById('vapi-calendar-tools-target-label');
+ if (toolsLabel) {
+  toolsLabel.textContent = isLive
+   ? '(Initial Interview + Live Audit Tools → /api/webhooks/vapi/live-audit-tool-calls → Appointment v2.xlsx)'
+   : '(check_calendar_availability + book_calendar_meeting → Appointment.xlsx)';
+ }
+}
+
+function switchVapiAccountTrack(trackKey) {
+ const nextTrack = String(trackKey || 'sys05').trim().toLowerCase() === 'live_audit' ? 'live_audit' : 'sys05';
+ if (vapiCallsState.callStatus === 'active' || vapiCallsState.callStatus === 'connecting') {
+  if (typeof showToast === 'function') {
+   showToast('End the active test call before switching VAPI assistants.');
+  }
+  return;
+ }
+ if (vapiCallsState.activeTrack === nextTrack && vapiCallsState.config) {
+  _renderVapiTrackUiState();
+  return;
+ }
+
+ vapiCallsState.activeTrack = nextTrack;
+ vapiCallsState.selectedCallId = '';
+ vapiCallsState.selectedCallDetail = null;
+ vapiCallsState.calls = [];
+ vapiCallsState.promptLoaded = false;
+ vapiCallsState.liveTranscript = [];
+ _cleanupVapiClientListeners();
+ _renderVapiLiveTranscript();
+ _renderVapiTrackUiState();
+
+ const detailBody = document.getElementById('vapi-detail-body');
+ const chipEl = document.getElementById('vapi-detail-id-chip');
+ const copyBtn = document.getElementById('vapi-copy-transcript-btn');
+ if (chipEl) chipEl.classList.add('hidden');
+ if (copyBtn) copyBtn.classList.add('hidden');
+ if (detailBody) {
+  detailBody.innerHTML = `
+   <div class="h-full flex flex-col items-center justify-center text-center text-slate-500 py-6">
+    <i class="fas fa-phone-alt text-lg text-slate-600 mb-2"></i>
+    <p class="text-xs text-slate-400 font-medium">Select a call from the log above</p>
+    <p class="text-[11px] text-slate-500 mt-0.5">Full transcript, AI summary, interview notes, and recording playback will appear here.</p>
+   </div>
+  `;
+ }
+
+ refreshVapiCallsHub(true);
+ if (vapiCallsState.activeSubtab === 'prompt') {
+  loadVapiAssistantPrompt(true);
+ }
+}
+
 function _renderVapiAssistantCard(cfgData) {
  const nameEl = document.getElementById('vapi-assistant-name');
  const metaEl = document.getElementById('vapi-assistant-meta');
@@ -156,8 +266,14 @@ function _renderVapiAssistantCard(cfgData) {
  const startBtn = document.getElementById('vapi-call-start-btn');
 
  const conf = (cfgData && cfgData.configured) || {};
+ const envNames = (cfgData && cfgData.env_names) || {
+  private_key: 'VAPI_PRIVATE_KEY',
+  public_key: 'VAPI_PUBLIC_KEY',
+  assistant_id: 'VAPI_ASSISTANT_ID',
+ };
  const aid = String((cfgData && cfgData.assistant_id) || '').trim();
  const assistant = (cfgData && cfgData.assistant) || null;
+ const isLive = _getActiveVapiTrack() === 'live_audit';
 
  if (shortIdEl) {
   shortIdEl.textContent = aid ? `${aid.slice(0, 8)}...${aid.slice(-4)}` : 'Not set';
@@ -166,9 +282,9 @@ function _renderVapiAssistantCard(cfgData) {
   if (assistant && assistant.name) {
    nameEl.textContent = assistant.name;
   } else if (aid) {
-   nameEl.textContent = 'VAPI Voice Assistant';
+   nameEl.textContent = isLive ? 'Live Audit AI Receptionist' : 'VAPI Voice Assistant';
   } else {
-   nameEl.textContent = 'VAPI_ASSISTANT_ID not configured';
+   nameEl.textContent = `${envNames.assistant_id} not configured`;
   }
  }
  if (metaEl) {
@@ -180,9 +296,11 @@ function _renderVapiAssistantCard(cfgData) {
    }
    metaEl.textContent = parts.length ? parts.join(' • ') : 'Connected via VAPI API';
   } else if (conf.can_start_web_call) {
-   metaEl.textContent = 'Web SDK ready (Public Key + Assistant ID configured)';
+   metaEl.textContent = isLive
+    ? 'Live Client Audit Web SDK ready (glennardtasico@gmail.com)'
+    : 'Web SDK ready (Public Key + Assistant ID configured)';
   } else {
-   metaEl.textContent = 'Add VAPI_PUBLIC_KEY & VAPI_ASSISTANT_ID to .env';
+   metaEl.textContent = `Add ${envNames.public_key} & ${envNames.assistant_id} to .env`;
   }
  }
 
@@ -191,9 +309,11 @@ function _renderVapiAssistantCard(cfgData) {
  }
  if (helperEl && vapiCallsState.callStatus === 'idle') {
   if (!conf.can_start_web_call) {
-   helperEl.textContent = 'Set VAPI_PUBLIC_KEY and VAPI_ASSISTANT_ID in your server .env and restart GlennBot to enable live browser test calls.';
+   helperEl.textContent = `Set ${envNames.public_key} and ${envNames.assistant_id} in your server .env and restart GlennBot to enable live browser test calls.`;
+  } else if (isLive) {
+   helperEl.textContent = 'Test-calls your Live Client Audit AI Receptionist (Initial Discovery Interview → glennardtasico@gmail.com → Appointment v2.xlsx).';
   } else {
-   helperEl.textContent = 'Uses your browser microphone to place a live WebRTC test call to your VAPI Assistant.';
+   helperEl.textContent = 'Uses your browser microphone to place a live WebRTC test call to your SYS-05 Demo VAPI Assistant.';
   }
  }
 }
@@ -340,7 +460,8 @@ async function selectVapiCallDetail(callId) {
  }
 
  try {
-  const resp = await fetch(`/api/vapi/calls/${encodeURIComponent(cid)}`);
+  const trackParam = encodeURIComponent(_getActiveVapiTrack());
+  const resp = await fetch(`/api/vapi/calls/${encodeURIComponent(cid)}?track=${trackParam}`);
   const data = await resp.json();
   if (!resp.ok || data.status !== 'success' || !data.call) {
    throw new Error((data && data.message) || `HTTP ${resp.status}`);
@@ -464,6 +585,24 @@ function renderVapiCallDetail(call) {
     </div>
    `);
   }
+  const sd = (call && typeof call.structured_data === 'object' && call.structured_data) ? call.structured_data : {};
+  const interviewFields = [
+   { key: 'company_business', label: 'Company / Business' },
+   { key: 'current_bottleneck', label: 'Current Manual Bottleneck' },
+   { key: 'current_tools_apps', label: 'Tools / Apps Used' },
+   { key: 'automation_goal', label: 'Desired Automation Goal' },
+   { key: 'interview_summary', label: 'Interview Summary', fullSpan: true },
+  ];
+  interviewFields.forEach(item => {
+   const val = String(sd[item.key] || '').trim();
+   if (!val) return;
+   fieldCards.push(`
+    <div class="rounded-lg bg-slate-950/90 border border-cyan-500/30 px-2.5 py-1.5 min-w-0 ${item.fullSpan ? 'sm:col-span-2' : ''}">
+     <div class="text-[10px] uppercase tracking-wider text-gb-cyan font-semibold mb-0.5">${_vapiEscape(item.label)}</div>
+     <div class="text-xs text-slate-100 leading-snug break-words">${_vapiEscape(val)}</div>
+    </div>
+   `);
+  });
 
   extractedHtml = `
    <div id="vapi-extracted-automation-card" class="rounded-xl bg-slate-900/80 border border-emerald-500/30 px-3 py-2.5 space-y-2">
@@ -636,10 +775,12 @@ async function refreshVapiCallsHub(forceRefresh = false) {
  const limitSel = document.getElementById('vapi-limit-select');
  const limitVal = limitSel ? parseInt(limitSel.value, 10) || 50 : 50;
 
+ const track = _getActiveVapiTrack();
+ const trackParam = encodeURIComponent(track);
  try {
   const [cfgRes, callsRes] = await Promise.all([
-   fetch(`/api/vapi/config${forceRefresh ? '?refresh=true' : ''}`),
-   fetch(`/api/vapi/calls?limit=${encodeURIComponent(limitVal)}`),
+   fetch(`/api/vapi/config?track=${trackParam}${forceRefresh ? '&refresh=true' : ''}`),
+   fetch(`/api/vapi/calls?track=${trackParam}&limit=${encodeURIComponent(limitVal)}`),
   ]);
 
   const cfgData = await cfgRes.json();
@@ -652,13 +793,30 @@ async function refreshVapiCallsHub(forceRefresh = false) {
 
   const missingKeys = [];
   const conf = (cfgData && cfgData.configured) || {};
-  if (!conf.has_private_key) missingKeys.push('VAPI_PRIVATE_KEY');
-  if (!conf.has_public_key) missingKeys.push('VAPI_PUBLIC_KEY');
-  if (!conf.has_assistant_id) missingKeys.push('VAPI_ASSISTANT_ID');
+  const envNames = (cfgData && cfgData.env_names) || {
+   private_key: 'VAPI_PRIVATE_KEY',
+   public_key: 'VAPI_PUBLIC_KEY',
+   assistant_id: 'VAPI_ASSISTANT_ID',
+  };
+  if (!conf.has_private_key) missingKeys.push(envNames.private_key);
+  if (!conf.has_public_key) missingKeys.push(envNames.public_key);
+  if (!conf.has_assistant_id) missingKeys.push(envNames.assistant_id);
+
+  const missingDedicated = [];
+  if (track === 'live_audit' && !missingKeys.length && !conf.dedicated_credentials) {
+   if (!conf.dedicated_private_key) missingDedicated.push('VAPI_LIVE_AUDIT_PRIVATE_KEY');
+   if (!conf.dedicated_public_key) missingDedicated.push('VAPI_LIVE_AUDIT_PUBLIC_KEY');
+   if (!conf.dedicated_assistant_id) missingDedicated.push('VAPI_LIVE_AUDIT_ASSISTANT_ID');
+  }
 
   if (missingKeys.length) {
    _setVapiStatusBanner(
     `Missing server environment variable(s): <code class="font-mono text-amber-100">${_vapiEscape(missingKeys.join(', '))}</code>. Add them to your Hetzner <code class="font-mono text-amber-100">.env</code> and restart GlennBot to unlock full VAPI logs and live browser test calls.`,
+    'amber'
+   );
+  } else if (missingDedicated.length) {
+   _setVapiStatusBanner(
+    `Live Client Audit is currently falling back to SYS-05 keys. Set dedicated <code class="font-mono text-amber-100">${_vapiEscape(missingDedicated.join(', '))}</code> in your Hetzner <code class="font-mono text-amber-100">.env</code> and restart GlennBot for full account separation.`,
     'amber'
    );
   } else if (!callsRes.ok || callsData.status === 'error') {
@@ -689,6 +847,7 @@ async function refreshVapiCallsHub(forceRefresh = false) {
 
 function initCallsHubView() {
  switchCallsProviderTab(vapiCallsState.activeProvider || 'vapi');
+ _renderVapiTrackUiState();
  switchVapiWorkspaceSubtab(vapiCallsState.activeSubtab || 'logs');
  if (!vapiCallsState.initialized) {
   vapiCallsState.initialized = true;
@@ -1172,12 +1331,13 @@ async function loadVapiAssistantPrompt(forceReload = false) {
  _setVapiPromptStatusMessage('Loading live prompt from VAPI...', 'slate');
 
  try {
-  const resp = await fetch('/api/vapi/assistant');
+  const track = _getActiveVapiTrack();
+  const resp = await fetch(`/api/vapi/assistant?track=${encodeURIComponent(track)}`);
   const data = await resp.json();
 
   if (data.status === 'unconfigured') {
    vapiCallsState.promptLoaded = true;
-   _setVapiPromptStatusMessage(data.message || 'Configure VAPI_PRIVATE_KEY & VAPI_ASSISTANT_ID in .env first.', 'amber');
+   _setVapiPromptStatusMessage(data.message || 'Configure VAPI credentials in .env first.', 'amber');
    if (saveBtn) saveBtn.disabled = true;
    return;
   }
@@ -1228,7 +1388,12 @@ async function loadVapiAssistantPrompt(forceReload = false) {
 
   if (saveBtn) saveBtn.disabled = false;
   onVapiPromptEditorInput();
-  _setVapiPromptStatusMessage('Loaded live prompt from VAPI.', 'emerald');
+  _setVapiPromptStatusMessage(
+   track === 'live_audit'
+    ? 'Loaded Live Client Audit assistant prompt from VAPI.'
+    : 'Loaded SYS-05 Demo assistant prompt from VAPI.',
+   'emerald'
+  );
  } catch (err) {
   _setVapiPromptStatusMessage(`Failed to load VAPI prompt: ${err.message || String(err)}`, 'rose');
  } finally {
@@ -1240,16 +1405,18 @@ async function loadVapiAssistantPrompt(forceReload = false) {
 async function syncScriptXlsxIntoVapiPrompt(mode = 'merge') {
  const mergeBtn = document.getElementById('vapi-sync-script-merge-btn');
  const tmplBtn = document.getElementById('vapi-sync-script-template-btn');
+ const fmEl = document.getElementById('vapi-prompt-first-message');
  const spEl = document.getElementById('vapi-prompt-system');
  const rowsMeta = document.getElementById('vapi-script-rows-meta');
  if (!spEl) return;
 
+ const track = _getActiveVapiTrack();
  if (mergeBtn) mergeBtn.disabled = true;
  if (tmplBtn) tmplBtn.disabled = true;
  _setVapiPromptStatusMessage('Pulling latest rows from Script.xlsx...', 'slate');
 
  try {
-  const resp = await fetch('/api/vapi/script-prompt');
+  const resp = await fetch(`/api/vapi/script-prompt?track=${encodeURIComponent(track)}`);
   const data = await resp.json();
   if (!resp.ok || data.status !== 'success') {
    throw new Error((data && data.message) || `HTTP ${resp.status}`);
@@ -1271,10 +1438,22 @@ async function syncScriptXlsxIntoVapiPrompt(mode = 'merge') {
    mode
   );
   spEl.value = nextPrompt;
+
+  if (mode === 'template' && track === 'live_audit') {
+   if (fmEl && data.recommended_first_message) {
+    fmEl.value = String(data.recommended_first_message);
+   }
+   const leadToggle = document.getElementById('vapi-prompt-lead-json-toggle');
+   const calToolsToggle = document.getElementById('vapi-prompt-calendar-tools-toggle');
+   if (leadToggle) leadToggle.checked = true;
+   if (calToolsToggle) calToolsToggle.checked = true;
+  }
   onVapiPromptEditorInput();
 
   const label = mode === 'template'
-   ? `Loaded Voice Template + ${rowsCount} Script.xlsx rows — click Save to VAPI to publish live.`
+   ? (track === 'live_audit'
+      ? `Loaded Initial Discovery Interview + 15-Min Audit Template + ${rowsCount} Script.xlsx rows — click Save to VAPI to publish live.`
+      : `Loaded Voice Template + ${rowsCount} Script.xlsx rows — click Save to VAPI to publish live.`)
    : `Synced ${rowsCount} Script.xlsx rows into prompt — click Save to VAPI to publish live.`;
   _setVapiPromptStatusMessage(label, 'amber');
   if (typeof showToast === 'function') showToast(label);
@@ -1309,6 +1488,7 @@ async function saveVapiAssistantPrompt() {
   return;
  }
 
+ const track = _getActiveVapiTrack();
  vapiCallsState.promptSaving = true;
  if (saveBtn) saveBtn.disabled = true;
  if (saveIcon) saveIcon.className = 'fas fa-circle-notch fa-spin text-[11px]';
@@ -1319,6 +1499,7 @@ async function saveVapiAssistantPrompt() {
   const leadToggle = document.getElementById('vapi-prompt-lead-json-toggle');
   const calToolsToggle = document.getElementById('vapi-prompt-calendar-tools-toggle');
   const patchPayload = {
+   track,
    first_message: firstMessage,
    system_prompt: systemPrompt,
   };
@@ -1328,7 +1509,7 @@ async function saveVapiAssistantPrompt() {
   if (calToolsToggle) {
    patchPayload.enable_calendar_booking_tools = Boolean(calToolsToggle.checked);
   }
-  const resp = await fetch('/api/vapi/assistant', {
+  const resp = await fetch(`/api/vapi/assistant?track=${encodeURIComponent(track)}`, {
    method: 'PATCH',
    headers: { 'Content-Type': 'application/json' },
    body: JSON.stringify(patchPayload),

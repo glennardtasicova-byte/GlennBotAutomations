@@ -20,13 +20,29 @@
      </div>
     </div>
 
-    <!-- Provider Tabs & Top Controls -->
+    <!-- Provider Tabs, Dual-Track Assistant Switcher & Top Controls -->
     <div class="flex flex-wrap items-center gap-2 shrink-0">
      <div id="calls-provider-tabs" class="inline-flex items-center rounded-xl bg-slate-950/90 border border-slate-700 p-0.5" role="tablist" aria-label="Call Providers">
       <button type="button" id="calls-provider-tab-vapi" role="tab" aria-selected="true" aria-controls="calls-provider-panel-vapi" onclick="switchCallsProviderTab('vapi')"
        class="px-3.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-xs font-extrabold inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0">
        <i class="fas fa-wave-square text-[11px] text-emerald-300"></i>
        <span>VAPI</span>
+      </button>
+     </div>
+
+     <!-- Dual VAPI Account Track Switcher -->
+     <div id="vapi-track-switcher" class="inline-flex items-center rounded-xl bg-slate-950/90 border border-slate-700 p-0.5 gap-0.5" role="group" aria-label="VAPI Assistant Track">
+      <button type="button" id="vapi-track-btn-sys05" aria-pressed="true" onclick="switchVapiAccountTrack('sys05')"
+       class="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0"
+       title="SYS-05 Portfolio Demo Assistant (glennard.tasico.va@gmail.com • Appointment.xlsx)">
+       <i class="fas fa-flask text-[10px]"></i>
+       <span>SYS-05 Demo</span>
+      </button>
+      <button type="button" id="vapi-track-btn-live_audit" aria-pressed="false" onclick="switchVapiAccountTrack('live_audit')"
+       class="px-3 py-1.5 rounded-lg border border-transparent text-slate-400 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0"
+       title="Live Client Audit + Initial Discovery Interview Assistant (glennardtasico@gmail.com • Appointment v2.xlsx)">
+       <i class="fas fa-clipboard-question text-[10px] text-gb-cyan"></i>
+       <span>Live Client Audit • Interview</span>
       </button>
      </div>
 
@@ -84,8 +100,8 @@
      <!-- Configured Assistant Summary -->
      <div class="rounded-xl bg-slate-950/90 border border-slate-800 p-3 space-y-1.5 shrink-0">
       <div class="flex items-center justify-between gap-2">
-       <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Active VAPI Assistant</span>
-       <button type="button" id="vapi-copy-assistant-id-btn" onclick="copyVapiAssistantId()" class="text-[11px] font-mono text-slate-400 hover:text-gb-cyan transition-colors cursor-pointer" title="Copy Assistant ID">
+       <span id="vapi-active-track-badge" class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-[10px] font-bold uppercase tracking-wider text-emerald-200 truncate">SYS-05 Demo • Appointment.xlsx</span>
+       <button type="button" id="vapi-copy-assistant-id-btn" onclick="copyVapiAssistantId()" class="text-[11px] font-mono text-slate-400 hover:text-gb-cyan transition-colors cursor-pointer shrink-0" title="Copy Assistant ID">
         <i class="fas fa-copy mr-1"></i><span id="vapi-assistant-id-short">--</span>
        </button>
       </div>
@@ -164,7 +180,7 @@
        <span id="vapi-subtab-dirty-dot" class="hidden w-1.5 h-1.5 rounded-full bg-amber-400" title="Unsaved prompt changes"></span>
       </button>
      </div>
-     <span class="text-[11px] text-slate-400 hidden sm:inline truncate">
+     <span id="vapi-workspace-helper-hint" class="text-[11px] text-slate-400 hidden sm:inline truncate">
       Edit VAPI prompt or sync <span class="font-mono text-emerald-300">Script.xlsx</span>, then test-call on the left
      </span>
     </div>
@@ -322,20 +338,20 @@
          </button>
          <button type="button" id="vapi-sync-script-template-btn" onclick="syncScriptXlsxIntoVapiPrompt('template')"
           class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
-          title="Replace prompt with a voice-optimized Taglish/English receptionist template plus live Script.xlsx rows and strict email spelling confirmation rules">
+          title="Replace prompt with a voice-optimized template plus live Script.xlsx rows and strict email spelling confirmation rules">
           <i class="fas fa-wand-magic-sparkles text-[10px] text-gb-cyan"></i>
-          <span>Voice + Script Template</span>
+          <span id="vapi-sync-script-template-label">Voice + Script Template</span>
          </button>
         </div>
        </div>
        <div class="pt-2 border-t border-slate-800/80 flex flex-col gap-1.5">
-        <label class="inline-flex items-center gap-2 text-[11px] text-slate-200 font-medium cursor-pointer select-none" title="Configures VAPI analysisPlan.structuredDataPlan to auto-extract clean lowercase email, phone, and caller name JSON after every call for n8n / Automations">
+        <label class="inline-flex items-center gap-2 text-[11px] text-slate-200 font-medium cursor-pointer select-none" title="Configures VAPI analysisPlan.structuredDataPlan to auto-extract clean lowercase email, phone, caller name, and interview JSON after every call">
          <input id="vapi-prompt-lead-json-toggle" type="checkbox" onchange="onVapiPromptEditorInput()" class="w-3.5 h-3.5 rounded border-slate-600 bg-slate-950 text-emerald-500 focus:ring-emerald-400 cursor-pointer">
-         <span>Auto-extract verified Email &amp; Lead JSON via VAPI Analysis <span class="text-emerald-300 font-semibold">(for n8n / Automations)</span></span>
+         <span id="vapi-lead-json-toggle-label">Auto-extract verified Email &amp; Lead JSON via VAPI Analysis <span class="text-emerald-300 font-semibold">(for n8n / Automations)</span></span>
         </label>
-        <label class="inline-flex items-center gap-2 text-[11px] text-slate-200 font-medium cursor-pointer select-none" title="Syncs check_calendar_availability and book_calendar_meeting VAPI Server Tools pointing to GlennBot's /api/webhooks/vapi/tool-calls bridge (executed purely by your active JSON workflow)">
+        <label class="inline-flex items-center gap-2 text-[11px] text-slate-200 font-medium cursor-pointer select-none" title="Syncs check_calendar_availability and book_calendar_meeting VAPI Server Tools pointing to this track's GlennBot webhook bridge">
          <input id="vapi-prompt-calendar-tools-toggle" type="checkbox" onchange="onVapiPromptEditorInput()" class="w-3.5 h-3.5 rounded border-slate-600 bg-slate-950 text-emerald-500 focus:ring-emerald-400 cursor-pointer">
-         <span>Sync Live Calendar Booking Tools to VAPI <span class="text-gb-cyan font-semibold">(check_calendar_availability + book_calendar_meeting &rarr; Appointment.xlsx)</span></span>
+         <span>Sync Live Calendar Booking Tools to VAPI <span id="vapi-calendar-tools-target-label" class="text-gb-cyan font-semibold">(check_calendar_availability + book_calendar_meeting &rarr; Appointment.xlsx)</span></span>
         </label>
        </div>
       </div>

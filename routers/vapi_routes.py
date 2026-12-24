@@ -25,7 +25,15 @@ _VAPI_ASSISTANT_CACHE: Dict[str, Any] = {
     "fetched_at": 0.0,
     "data": None,
 }
+_VAPI_ASSISTANT_CACHE_BY_TRACK: Dict[str, Dict[str, Any]] = {}
 _VAPI_ASSISTANT_CACHE_TTL_SEC = 120.0
+
+
+def _normalize_vapi_track(track: Any) -> str:
+    raw = str(track or "sys05").strip().lower()
+    if raw in ("live_audit", "live-audit", "audit", "cta", "interview", "client", "v2"):
+        return "live_audit"
+    return "sys05"
 
 
 def _get_vapi_env_config() -> Dict[str, str]:
@@ -39,7 +47,57 @@ def _get_vapi_env_config() -> Dict[str, str]:
         "private_key": str(os.getenv("VAPI_PRIVATE_KEY") or "").strip(),
         "public_key": str(os.getenv("VAPI_PUBLIC_KEY") or "").strip(),
         "assistant_id": str(os.getenv("VAPI_ASSISTANT_ID") or "").strip(),
+        "live_audit_private_key": str(os.getenv("VAPI_LIVE_AUDIT_PRIVATE_KEY") or "").strip(),
+        "live_audit_public_key": str(os.getenv("VAPI_LIVE_AUDIT_PUBLIC_KEY") or "").strip(),
         "live_audit_assistant_id": str(os.getenv("VAPI_LIVE_AUDIT_ASSISTANT_ID") or "").strip(),
+    }
+
+
+def _get_vapi_track_config(track: str = "sys05") -> Dict[str, Any]:
+    """Resolve active VAPI credentials and metadata for either SYS-05 Demo or Live Client Audit."""
+    env = _get_vapi_env_config()
+    norm_track = _normalize_vapi_track(track)
+    if norm_track == "live_audit":
+        has_ded_priv = bool(env["live_audit_private_key"])
+        has_ded_pub = bool(env["live_audit_public_key"])
+        has_ded_asst = bool(env["live_audit_assistant_id"])
+        return {
+            "track": "live_audit",
+            "label": "Live Client Audit (Initial Interview)",
+            "workbook_name": "Appointment v2.xlsx",
+            "host_email": "glennardtasico@gmail.com",
+            "base_url": env["base_url"],
+            "private_key": env["live_audit_private_key"] or env["private_key"],
+            "public_key": env["live_audit_public_key"] or env["public_key"],
+            "assistant_id": env["live_audit_assistant_id"] or env["assistant_id"],
+            "dedicated_private_key": has_ded_priv,
+            "dedicated_public_key": has_ded_pub,
+            "dedicated_assistant_id": has_ded_asst,
+            "dedicated_configured": bool(has_ded_priv and has_ded_pub and has_ded_asst),
+            "env_names": {
+                "private_key": "VAPI_LIVE_AUDIT_PRIVATE_KEY",
+                "public_key": "VAPI_LIVE_AUDIT_PUBLIC_KEY",
+                "assistant_id": "VAPI_LIVE_AUDIT_ASSISTANT_ID",
+            },
+        }
+    return {
+        "track": "sys05",
+        "label": "SYS-05 Demo Showcase",
+        "workbook_name": "Appointment.xlsx",
+        "host_email": "glennard.tasico.va@gmail.com",
+        "base_url": env["base_url"],
+        "private_key": env["private_key"],
+        "public_key": env["public_key"],
+        "assistant_id": env["assistant_id"],
+        "dedicated_private_key": bool(env["private_key"]),
+        "dedicated_public_key": bool(env["public_key"]),
+        "dedicated_assistant_id": bool(env["assistant_id"]),
+        "dedicated_configured": bool(env["private_key"] and env["public_key"] and env["assistant_id"]),
+        "env_names": {
+            "private_key": "VAPI_PRIVATE_KEY",
+            "public_key": "VAPI_PUBLIC_KEY",
+            "assistant_id": "VAPI_ASSISTANT_ID",
+        },
     }
 
 
@@ -801,20 +859,24 @@ def _require_vapi_admin(request: Request) -> Optional[JSONResponse]:
     return None
 
 
-def _fetch_vapi_assistant_summary(cfg: Dict[str, str], force_refresh: bool = False) -> Optional[Dict[str, Any]]:
-    private_key = cfg.get("private_key") or ""
-    assistant_id = cfg.get("assistant_id") or ""
+def _fetch_vapi_assistant_summary(cfg: Dict[str, Any], force_refresh: bool = False) -> Optional[Dict[str, Any]]:
+    private_key = str(cfg.get("private_key") or "").strip()
+    assistant_id = str(cfg.get("assistant_id") or "").strip()
+    track_key = _normalize_vapi_track(cfg.get("track") or "sys05")
     if not private_key or not assistant_id or not _is_valid_vapi_call_id(assistant_id):
         return None
 
     now = time.time()
+    cache_bucket = _VAPI_ASSISTANT_CACHE if track_key == "sys05" else _VAPI_ASSISTANT_CACHE_BY_TRACK.setdefault(
+        track_key, {"assistant_id": "", "fetched_at": 0.0, "data": None}
+    )
     if (
         not force_refresh
-        and _VAPI_ASSISTANT_CACHE.get("assistant_id") == assistant_id
-        and _VAPI_ASSISTANT_CACHE.get("data") is not None
-        and (now - float(_VAPI_ASSISTANT_CACHE.get("fetched_at") or 0.0)) < _VAPI_ASSISTANT_CACHE_TTL_SEC
+        and cache_bucket.get("assistant_id") == assistant_id
+        and cache_bucket.get("data") is not None
+        and (now - float(cache_bucket.get("fetched_at") or 0.0)) < _VAPI_ASSISTANT_CACHE_TTL_SEC
     ):
-        return dict(_VAPI_ASSISTANT_CACHE["data"])
+        return dict(cache_bucket["data"])
 
     try:
         resp = HTTP_SESSION.get(
@@ -841,37 +903,72 @@ def _fetch_vapi_assistant_summary(cfg: Dict[str, str], force_refresh: bool = Fal
             "voice_provider": str(voice_obj.get("provider") or "").strip(),
             "voice_id": str(voice_obj.get("voiceId") or "").strip(),
         }
-        _VAPI_ASSISTANT_CACHE["assistant_id"] = assistant_id
-        _VAPI_ASSISTANT_CACHE["fetched_at"] = now
-        _VAPI_ASSISTANT_CACHE["data"] = summary
+        cache_bucket["assistant_id"] = assistant_id
+        cache_bucket["fetched_at"] = now
+        cache_bucket["data"] = summary
         return dict(summary)
     except Exception:
         return None
 
 
 @router.get("/api/vapi/config")
-async def api_get_vapi_config(request: Request, refresh: bool = Query(default=False)):
+async def api_get_vapi_config(
+    request: Request,
+    refresh: bool = Query(default=False),
+    track: str = Query(default="sys05"),
+):
     guard = _require_vapi_admin(request)
     if guard is not None:
         return guard
 
-    cfg = _get_vapi_env_config()
+    norm_track = _normalize_vapi_track(track)
+    cfg = _get_vapi_track_config(norm_track)
+    sys05_cfg = _get_vapi_track_config("sys05")
+    live_cfg = _get_vapi_track_config("live_audit")
+
     has_private = bool(cfg["private_key"])
     has_public = bool(cfg["public_key"])
     has_assistant = bool(cfg["assistant_id"])
 
     assistant_meta = _fetch_vapi_assistant_summary(cfg, force_refresh=refresh) if (has_private and has_assistant) else None
 
-    # SECURITY: NEVER return VAPI_PRIVATE_KEY to the browser!
+    # SECURITY: NEVER return VAPI_PRIVATE_KEY or VAPI_LIVE_AUDIT_PRIVATE_KEY to the browser!
     return {
         "status": "success",
         "provider": "vapi",
+        "track": norm_track,
+        "track_label": cfg["label"],
+        "workbook_name": cfg["workbook_name"],
+        "host_email": cfg["host_email"],
+        "tool_webhook_url": _resolve_vapi_tool_webhook_url(request, track=norm_track),
+        "env_names": cfg["env_names"],
         "configured": {
             "has_private_key": has_private,
             "has_public_key": has_public,
             "has_assistant_id": has_assistant,
             "can_fetch_logs": has_private,
             "can_start_web_call": bool(has_public and has_assistant),
+            "dedicated_credentials": bool(cfg["dedicated_configured"]),
+            "dedicated_private_key": bool(cfg["dedicated_private_key"]),
+            "dedicated_public_key": bool(cfg["dedicated_public_key"]),
+            "dedicated_assistant_id": bool(cfg["dedicated_assistant_id"]),
+        },
+        "tracks": {
+            "sys05": {
+                "label": sys05_cfg["label"],
+                "workbook_name": sys05_cfg["workbook_name"],
+                "host_email": sys05_cfg["host_email"],
+                "configured": bool(sys05_cfg["public_key"] and sys05_cfg["assistant_id"]),
+                "has_private_key": bool(sys05_cfg["private_key"]),
+            },
+            "live_audit": {
+                "label": live_cfg["label"],
+                "workbook_name": live_cfg["workbook_name"],
+                "host_email": live_cfg["host_email"],
+                "configured": bool(live_cfg["public_key"] and live_cfg["assistant_id"]),
+                "dedicated_configured": bool(live_cfg["dedicated_configured"]),
+                "has_private_key": bool(live_cfg["private_key"]),
+            },
         },
         "public_key": cfg["public_key"],
         "assistant_id": cfg["assistant_id"],
@@ -885,28 +982,36 @@ async def api_list_vapi_calls(
     limit: int = Query(default=50, ge=1, le=100),
     status: str = Query(default="all"),
     search: str = Query(default=""),
+    track: str = Query(default="sys05"),
 ):
     guard = _require_vapi_admin(request)
     if guard is not None:
         return guard
 
-    cfg = _get_vapi_env_config()
+    norm_track = _normalize_vapi_track(track)
+    cfg = _get_vapi_track_config(norm_track)
+    priv_env_name = cfg["env_names"]["private_key"]
     if not cfg["private_key"]:
         return JSONResponse(
             status_code=200,
             content={
                 "status": "unconfigured",
-                "message": "VAPI_PRIVATE_KEY is not set in .env yet. Add VAPI credentials to your server .env and restart GlennBot.",
+                "track": norm_track,
+                "message": f"{priv_env_name} is not set in .env yet. Add VAPI credentials to your server .env and restart GlennBot.",
                 "calls": [],
                 "total": 0,
                 "summary_metrics": _compute_vapi_summary_metrics([]),
             },
         )
 
+    params: Dict[str, Any] = {"limit": int(limit)}
+    if cfg.get("assistant_id") and _is_valid_vapi_call_id(cfg["assistant_id"]):
+        params["assistantId"] = cfg["assistant_id"]
+
     try:
         resp = HTTP_SESSION.get(
             f"{cfg['base_url']}/call",
-            params={"limit": int(limit)},
+            params=params,
             headers={
                 "Authorization": f"Bearer {cfg['private_key']}",
                 "Accept": "application/json",
@@ -918,6 +1023,7 @@ async def api_list_vapi_calls(
             status_code=502,
             content={
                 "status": "error",
+                "track": norm_track,
                 "message": f"Unable to reach VAPI API: {type(exc).__name__}",
                 "calls": [],
                 "total": 0,
@@ -937,7 +1043,8 @@ async def api_list_vapi_calls(
             status_code=502 if resp.status_code >= 500 else resp.status_code,
             content={
                 "status": "error",
-                "message": detail_msg or f"VAPI API returned HTTP {resp.status_code}. Check VAPI_PRIVATE_KEY in .env.",
+                "track": norm_track,
+                "message": detail_msg or f"VAPI API returned HTTP {resp.status_code}. Check {priv_env_name} in .env.",
                 "calls": [],
                 "total": 0,
                 "summary_metrics": _compute_vapi_summary_metrics([]),
@@ -961,6 +1068,7 @@ async def api_list_vapi_calls(
     filtered = _filter_vapi_calls(normalized_all, status_filter=status, search_query=search)
     return {
         "status": "success",
+        "track": norm_track,
         "calls": filtered,
         "total": len(filtered),
         "total_unfiltered": len(normalized_all),
@@ -969,7 +1077,11 @@ async def api_list_vapi_calls(
 
 
 @router.get("/api/vapi/calls/{call_id}")
-async def api_get_vapi_call_detail(call_id: str, request: Request):
+async def api_get_vapi_call_detail(
+    call_id: str,
+    request: Request,
+    track: str = Query(default="sys05"),
+):
     guard = _require_vapi_admin(request)
     if guard is not None:
         return guard
@@ -981,11 +1093,12 @@ async def api_get_vapi_call_detail(call_id: str, request: Request):
             content={"status": "error", "message": "Invalid VAPI call ID format."},
         )
 
-    cfg = _get_vapi_env_config()
+    norm_track = _normalize_vapi_track(track)
+    cfg = _get_vapi_track_config(norm_track)
     if not cfg["private_key"]:
         return JSONResponse(
             status_code=400,
-            content={"status": "error", "message": "VAPI_PRIVATE_KEY is not configured in .env."},
+            content={"status": "error", "message": f"{cfg['env_names']['private_key']} is not configured in .env."},
         )
 
     try:
@@ -1025,6 +1138,7 @@ async def api_get_vapi_call_detail(call_id: str, request: Request):
 
     return {
         "status": "success",
+        "track": norm_track,
         "call": _normalize_vapi_call_detail(raw_call),
     }
 
@@ -1040,6 +1154,7 @@ _MAX_FIRST_MESSAGE_CHARS = 1000
 
 
 class VapiAssistantUpdatePayload(BaseModel):
+    track: Optional[str] = None
     system_prompt: Optional[str] = None
     first_message: Optional[str] = None
     name: Optional[str] = None
@@ -1053,12 +1168,8 @@ _VAPI_TOOL_CALL_ID_RE = re.compile(r"^[a-zA-Z0-9_.:-]{1,128}$")
 _MAX_VAPI_WEBHOOK_BYTES = 131072
 
 
-def _get_vapi_tool_webhook_secret(cfg: Optional[Dict[str, str]] = None) -> str:
-    explicit = str(os.getenv("VAPI_TOOL_WEBHOOK_SECRET") or "").strip()
-    if explicit:
-        return explicit
-    conf = cfg if isinstance(cfg, dict) else _get_vapi_env_config()
-    priv = str(conf.get("private_key") or "").strip()
+def _derive_vapi_tool_secret_from_key(private_key: str) -> str:
+    priv = str(private_key or "").strip()
     if not priv:
         return ""
     return hmac.new(
@@ -1068,17 +1179,66 @@ def _get_vapi_tool_webhook_secret(cfg: Optional[Dict[str, str]] = None) -> str:
     ).hexdigest()[:48]
 
 
-def _resolve_vapi_tool_webhook_url(request: Optional[Request] = None) -> str:
+def _get_vapi_tool_webhook_secret(cfg: Optional[Dict[str, Any]] = None, track: str = "sys05") -> str:
+    norm_track = _normalize_vapi_track(track or (cfg.get("track") if isinstance(cfg, dict) else "sys05"))
+    if norm_track == "live_audit":
+        explicit_live = str(os.getenv("VAPI_LIVE_AUDIT_TOOL_WEBHOOK_SECRET") or "").strip()
+        if explicit_live:
+            return explicit_live
+        explicit_shared = str(os.getenv("VAPI_TOOL_WEBHOOK_SECRET") or "").strip()
+        if explicit_shared:
+            return explicit_shared
+        conf = cfg if isinstance(cfg, dict) else _get_vapi_track_config("live_audit")
+        priv = str(conf.get("live_audit_private_key") or conf.get("private_key") or "").strip()
+        return _derive_vapi_tool_secret_from_key(priv)
+
+    explicit = str(os.getenv("VAPI_TOOL_WEBHOOK_SECRET") or "").strip()
+    if explicit:
+        return explicit
+    conf = cfg if isinstance(cfg, dict) else _get_vapi_env_config()
+    priv = str(conf.get("private_key") or "").strip()
+    return _derive_vapi_tool_secret_from_key(priv)
+
+
+def _get_allowed_vapi_tool_webhook_secrets(cfg: Optional[Dict[str, Any]] = None, track: str = "sys05") -> List[str]:
+    env_cfg = cfg if isinstance(cfg, dict) and "live_audit_private_key" in cfg else _get_vapi_env_config()
+    secrets: List[str] = []
+    candidates = [
+        _get_vapi_tool_webhook_secret(env_cfg, track=_normalize_vapi_track(track)),
+        str(os.getenv("VAPI_TOOL_WEBHOOK_SECRET") or "").strip(),
+        str(os.getenv("VAPI_LIVE_AUDIT_TOOL_WEBHOOK_SECRET") or "").strip(),
+        _derive_vapi_tool_secret_from_key(env_cfg.get("private_key") or ""),
+        _derive_vapi_tool_secret_from_key(env_cfg.get("live_audit_private_key") or ""),
+    ]
+    for s in candidates:
+        if s and s not in secrets:
+            secrets.append(s)
+    return secrets
+
+
+def _resolve_vapi_tool_webhook_url(request: Optional[Request] = None, track: str = "sys05") -> str:
+    norm_track = _normalize_vapi_track(track)
+    endpoint_path = (
+        "/api/webhooks/vapi/live-audit-tool-calls"
+        if norm_track == "live_audit"
+        else "/api/webhooks/vapi/tool-calls"
+    )
     pub = str(os.getenv("PUBLIC_APP_URL") or "").strip().rstrip("/")
     if pub.startswith("https://") and not any(h in pub.lower() for h in ("localhost", "127.0.0.1", "testserver")):
-        return f"{pub}/api/webhooks/vapi/tool-calls"
+        return f"{pub}{endpoint_path}"
     base = str(get_dynamic_base_url(request=request, prefer_public=True) or "").strip().rstrip("/")
     if not base or any(h in base.lower() for h in ("localhost", "127.0.0.1", "testserver")):
         base = "https://glennbot.2.29.196.54.sslip.io"
-    return f"{base}/api/webhooks/vapi/tool-calls"
+    return f"{base}{endpoint_path}"
 
 
-def _build_vapi_calendar_booking_tools(webhook_url: str, webhook_secret: str = "") -> List[Dict[str, Any]]:
+def _build_vapi_calendar_booking_tools(
+    webhook_url: str,
+    webhook_secret: str = "",
+    track: str = "sys05",
+) -> List[Dict[str, Any]]:
+    norm_track = _normalize_vapi_track(track)
+    is_live_audit = norm_track == "live_audit"
     server_obj: Dict[str, Any] = {
         "url": webhook_url,
         "timeoutSeconds": 25,
@@ -1087,17 +1247,100 @@ def _build_vapi_calendar_booking_tools(webhook_url: str, webhook_secret: str = "
         server_obj["secret"] = webhook_secret
 
     cur_year = datetime.now(MANILA_TZ).year
+    book_properties: Dict[str, Any] = {
+        "caller_name": {
+            "type": "string",
+            "description": "Caller's full name.",
+        },
+        "phone": {
+            "type": "string",
+            "description": "Caller's verified phone number.",
+        },
+        "email": {
+            "type": "string",
+            "description": "Caller's verified lowercase email address confirmed letter-by-letter.",
+        },
+        "date": {
+            "type": "string",
+            "description": f"Confirmed meeting date in YYYY-MM-DD format using the CURRENT or UPCOMING year (e.g. {cur_year}-12-24; NEVER use past years like 2023, 2024, or 2025).",
+        },
+        "start_time": {
+            "type": "string",
+            "description": "Confirmed start time ('From') in 24-hour HH:MM format.",
+        },
+        "end_time": {
+            "type": "string",
+            "description": "Confirmed end time ('To') in 24-hour HH:MM format.",
+        },
+        "meeting_platform": {
+            "type": "string",
+            "enum": ["google_meet", "zoom"],
+            "description": "Preferred platform: google_meet or zoom (default google_meet).",
+        },
+        "timezone": {
+            "type": "string",
+            "description": "Caller's IANA timezone name (e.g. America/New_York, America/Los_Angeles, Europe/London, Asia/Dubai, Australia/Sydney, Asia/Singapore, Asia/Tokyo, Asia/Manila) or common abbreviation (EST, PST, CST, GMT, UTC, GST, AEST, PHT). Default Asia/Manila if caller is in the Philippines or does not specify.",
+        },
+    }
+
+    if is_live_audit:
+        book_properties.update({
+            "company_business": {
+                "type": "string",
+                "description": "Client's company name, business type, or industry gathered during the Initial Discovery Interview (logged to Column J of Appointment v2.xlsx).",
+            },
+            "current_bottleneck": {
+                "type": "string",
+                "description": "The repetitive manual task, operational bottleneck, or pain point the client wants to automate (logged to Column K of Appointment v2.xlsx).",
+            },
+            "current_tools_apps": {
+                "type": "string",
+                "description": "Software, CRMs, or apps the client currently uses such as Gmail, Google Sheets, HubSpot, Meta, Shopify, Slack (logged to Column L of Appointment v2.xlsx).",
+            },
+            "automation_goal": {
+                "type": "string",
+                "description": "The concrete workflow automation outcome or target result the client wants Glennard to design (logged to Column M of Appointment v2.xlsx).",
+            },
+            "notes": {
+                "type": "string",
+                "description": "Concise pre-meeting interview summary, urgency/timeline, or extra context for Glennard to review before the 15-minute audit (logged to Column N of Appointment v2.xlsx).",
+            },
+        })
+        check_desc = (
+            "Checks Glennard's real glennardtasico@gmail.com Calendar for open 15-minute AI Workflow Audit slots "
+            "between the client's requested 'From' (start_time) and 'To' (end_time). Always confirm both "
+            "start_time (From) and end_time (To) plus timezone before invoking."
+        )
+        book_desc = (
+            "Books a verified 15-minute AI Workflow Audit on Glennard's glennardtasico@gmail.com Google Meet or Zoom calendar, "
+            "embeds the full Initial Discovery Interview brief in the calendar invite, and logs contact details plus interview answers "
+            "(Columns A-N) into Appointment v2.xlsx. ONLY invoke after completing the Initial Discovery Interview, checking availability, "
+            "and confirming Full Name, Phone Number, and letter-by-letter Email."
+        )
+    else:
+        book_properties["notes"] = {
+            "type": "string",
+            "description": "Brief meeting topic or caller notes.",
+        }
+        check_desc = (
+            "Checks GlennBot Calendar & Meetings for available slots on a specific date between "
+            "the caller's requested 'From' (start_time) and 'To' (end_time). Always confirm both "
+            "start_time (From) and end_time (To) with the caller before invoking this tool."
+        )
+        book_desc = (
+            "Books a verified From-to-To meeting slot in GlennBot Calendar using the connected "
+            "glennard.tasico.va@gmail.com Google Meet or Zoom account, logs caller Name, Phone Number, "
+            "Email, and schedule into Appointment.xlsx, and sends the meeting invite. ONLY invoke "
+            "after checking availability AND confirming Name, Phone Number, and letter-by-letter Email."
+        )
+
     return [
         {
             "type": "function",
             "async": False,
             "function": {
                 "name": "check_calendar_availability",
-                "description": (
-                    "Checks GlennBot Calendar & Meetings for available slots on a specific date between "
-                    "the caller's requested 'From' (start_time) and 'To' (end_time). Always confirm both "
-                    "start_time (From) and end_time (To) with the caller before invoking this tool."
-                ),
+                "description": check_desc,
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1111,7 +1354,7 @@ def _build_vapi_calendar_booking_tools(webhook_url: str, webhook_secret: str = "
                         },
                         "end_time": {
                             "type": "string",
-                            "description": "End time ('To') in 24-hour HH:MM format (e.g. 11:00 or 15:30). Must come from the caller (no fixed duration).",
+                            "description": "End time ('To') in 24-hour HH:MM format (e.g. 10:15 or 15:00). Must come from the caller (no fixed duration).",
                         },
                         "timezone": {
                             "type": "string",
@@ -1133,53 +1376,10 @@ def _build_vapi_calendar_booking_tools(webhook_url: str, webhook_secret: str = "
             "async": False,
             "function": {
                 "name": "book_calendar_meeting",
-                "description": (
-                    "Books a verified From-to-To meeting slot in GlennBot Calendar using the connected "
-                    "glennardtasico@gmail.com Google Meet or Zoom account, logs caller Name, Phone Number, "
-                    "Email, and schedule into Appointment.xlsx, and sends the meeting invite. ONLY invoke "
-                    "after checking availability AND confirming Name, Phone Number, and letter-by-letter Email."
-                ),
+                "description": book_desc,
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        "caller_name": {
-                            "type": "string",
-                            "description": "Caller's full name.",
-                        },
-                        "phone": {
-                            "type": "string",
-                            "description": "Caller's verified phone number.",
-                        },
-                        "email": {
-                            "type": "string",
-                            "description": "Caller's verified lowercase email address confirmed letter-by-letter.",
-                        },
-                        "date": {
-                            "type": "string",
-                            "description": f"Confirmed meeting date in YYYY-MM-DD format using the CURRENT or UPCOMING year (e.g. {cur_year}-12-24; NEVER use past years like 2023, 2024, or 2025).",
-                        },
-                        "start_time": {
-                            "type": "string",
-                            "description": "Confirmed start time ('From') in 24-hour HH:MM format.",
-                        },
-                        "end_time": {
-                            "type": "string",
-                            "description": "Confirmed end time ('To') in 24-hour HH:MM format.",
-                        },
-                        "meeting_platform": {
-                            "type": "string",
-                            "enum": ["google_meet", "zoom"],
-                            "description": "Preferred platform: google_meet or zoom (default google_meet).",
-                        },
-                        "timezone": {
-                            "type": "string",
-                            "description": "Caller's IANA timezone name (e.g. America/New_York, America/Los_Angeles, Europe/London, Asia/Dubai, Australia/Sydney, Asia/Singapore, Asia/Tokyo, Asia/Manila) or common abbreviation (EST, PST, CST, GMT, UTC, GST, AEST, PHT). Default Asia/Manila if caller is in the Philippines or does not specify.",
-                        },
-                        "notes": {
-                            "type": "string",
-                            "description": "Brief meeting topic or caller notes.",
-                        },
-                    },
+                    "properties": book_properties,
                     "required": ["caller_name", "phone", "email", "date", "start_time", "end_time"],
                 },
             },
@@ -1211,6 +1411,7 @@ def _merge_calendar_tools_into_model(
     enable_calendar_tools: bool,
     webhook_url: str,
     webhook_secret: str = "",
+    track: str = "sys05",
 ) -> Dict[str, Any]:
     updated = dict(model_payload) if isinstance(model_payload, dict) else {}
     existing_tools = updated.get("tools") if isinstance(updated.get("tools"), list) else []
@@ -1225,25 +1426,47 @@ def _merge_calendar_tools_into_model(
         preserved.append(dict(t))
 
     if enable_calendar_tools:
-        updated["tools"] = preserved + _build_vapi_calendar_booking_tools(webhook_url, webhook_secret)
+        updated["tools"] = preserved + _build_vapi_calendar_booking_tools(
+            webhook_url,
+            webhook_secret,
+            track=track,
+        )
     else:
         updated["tools"] = preserved
     return updated
 
 
-def _build_lead_structured_data_plan() -> Dict[str, Any]:
+def _build_lead_structured_data_plan(track: str = "sys05") -> Dict[str, Any]:
     """
     VAPI native analysisPlan.structuredDataPlan schema so VAPI's post-call LLM
-    reconstructs & outputs clean, automation-ready JSON (email, phone, caller_name)
-    for n8n and GlennBot Automations Modal.
+    reconstructs & outputs clean, automation-ready JSON (email, phone, caller_name,
+    plus Initial Discovery Interview fields on the Live Client Audit track).
     """
+    norm_track = _normalize_vapi_track(track)
+    props: Dict[str, Any] = {
+        "caller_name": {"type": "string", "description": "Full name of the caller if mentioned."},
+        "email": {"type": "string", "description": "Clean lowercase verified email address (no spaces)."},
+        "email_confirmed": {"type": "boolean", "description": "True only if the assistant read back the email and the caller confirmed it."},
+        "phone": {"type": "string", "description": "Caller phone number if provided."},
+        "intent": {"type": "string", "description": "Short summary of what the caller wants (e.g., 15-min workflow audit, booking, inquiry)."},
+        "notes": {"type": "string", "description": "Key automation details (preferred date/time, service requested, timeline)."},
+    }
+    if norm_track == "live_audit":
+        props.update({
+            "company_business": {"type": "string", "description": "Client company name, business type, or industry."},
+            "current_bottleneck": {"type": "string", "description": "Manual workflow or operational bottleneck the client wants to automate."},
+            "current_tools_apps": {"type": "string", "description": "Tools, CRMs, or apps the client currently uses."},
+            "automation_goal": {"type": "string", "description": "Desired automation outcome or target workflow goal."},
+            "interview_summary": {"type": "string", "description": "Short pre-meeting discovery summary for Glennard to review before the 15-minute audit."},
+        })
+
     return {
         "enabled": True,
         "messages": [
             {
                 "role": "system",
                 "content": (
-                    "Extract verified caller contact details from the call transcript into strict JSON. "
+                    "Extract verified caller contact details and discovery interview notes from the call transcript into strict JSON. "
                     "For email addresses: carefully reconstruct spelled-out letters, digits, 'at', 'dot', 'underscore', and 'dash' "
                     "(for example, 'd a r r e n 4 3 2 1 at g mail dot com' -> 'darren4321@gmail.com'), fix obvious STT spacing/typos, "
                     "and prefer the final spelling confirmed by the caller. Output empty string if not provided."
@@ -1256,14 +1479,7 @@ def _build_lead_structured_data_plan() -> Dict[str, Any]:
         ],
         "schema": {
             "type": "object",
-            "properties": {
-                "caller_name": {"type": "string", "description": "Full name of the caller if mentioned."},
-                "email": {"type": "string", "description": "Clean lowercase verified email address (no spaces)."},
-                "email_confirmed": {"type": "boolean", "description": "True only if the assistant read back the email and the caller confirmed it."},
-                "phone": {"type": "string", "description": "Caller phone number if provided."},
-                "intent": {"type": "string", "description": "Short summary of what the caller wants (e.g., booking, inquiry, quotation)."},
-                "notes": {"type": "string", "description": "Key automation details (preferred date/time, service requested)."},
-            },
+            "properties": props,
             "required": ["caller_name", "email", "email_confirmed", "phone", "intent"],
         },
     }
@@ -1420,13 +1636,73 @@ def _build_default_voice_script_template(knowledge_block: str) -> str:
     return f"{persona}\n\n{knowledge_block}".strip()
 
 
-def _merge_script_block_into_prompt(existing_prompt: str, knowledge_block: str, mode: str = "merge") -> str:
+_LIVE_AUDIT_DEFAULT_FIRST_MESSAGE = (
+    "Hi! Welcome to GlennBot Automations. I'm Glennard's AI Receptionist. "
+    "Before I book your free 15-minute workflow audit with Glennard, I'd love to ask a few quick questions "
+    "about what you want to automate so he can review everything before your call. Is that okay?"
+)
+
+
+def _build_live_audit_interview_template(knowledge_block: str) -> str:
+    persona = (
+        "You are Glennard R. Tasico's Dedicated AI Receptionist for the Free 15-Minute AI Workflow Audit (GlennBot Automations).\n"
+        "Your mission is TWO-PART: (1) conduct a brief, friendly Initial Discovery Interview so Glennard already knows what the client wants to automate BEFORE the meeting, AND (2) check Glennard's live calendar and book their 15-minute audit session.\n"
+        "\n"
+        "Voice Call Style Rules:\n"
+        "- Speak warmly, professionally, and concisely (1 to 2 short spoken sentences per turn).\n"
+        "- Match the caller's language automatically (English, Tagalog, or Taglish).\n"
+        "- Ask ONE question at a time — never overwhelm the caller with multiple questions in one breath.\n"
+        "- Never read raw URLs, markdown symbols, bullet points, or code punctuation aloud.\n"
+        "- Stay strictly grounded in the Script.xlsx Knowledge Base below when answering questions about Glennard's services, background, or pricing.\n"
+        "\n"
+        "STEP 1 — Initial Discovery Interview (Gather BEFORE Booking — keep it natural, ~60-90 seconds total):\n"
+        "Collect these 4 key discovery answers smoothly, one at a time:\n"
+        "  1. Company / Business (`company_business`): Ask what company, business, or industry they are in.\n"
+        "  2. Current Manual Bottleneck (`current_bottleneck`): Ask what repetitive manual task or bottleneck currently takes up too much of their time (e.g., lead follow-ups, booking appointments, spreadsheet data entry, social media posting, inbox replies).\n"
+        "  3. Current Tools / Apps (`current_tools_apps`): Ask what tools, CRMs, or apps they already use today (e.g., Gmail, Google Sheets, HubSpot, GoHighLevel, Meta/FB/IG, Shopify, Slack, Zoom).\n"
+        "  4. Desired Automation Goal (`automation_goal`): Ask what ideal result or workflow they want Glennard to build, plus any target timeline or urgency.\n"
+        "- Briefly acknowledge their answers (e.g., 'Got it, I'll include that in Glennard's pre-meeting brief so he comes prepared with tailored workflow ideas!').\n"
+        "- If a caller is in a hurry and asks to jump straight to booking, respect their time — note whatever context they already shared and move smoothly to Step 2.\n"
+        "\n"
+        "STEP 2 — Live Calendar Availability Check (Global Multi-Timezone & From -> To Window):\n"
+        "- LIVE GLOBAL DATE & TIME REFERENCE: Today is {{\"now\" | date: \"%A, %B %d, %Y %H:%M\", \"UTC\"}} UTC | Host time (Asia/Manila, GMT+8): {{\"now\" | date: \"%A, %B %d, %Y %I:%M %p\", \"Asia/Manila\"}} | Current Year: {{\"now\" | date: \"%Y\", \"UTC\"}}. NEVER book or pass a past year (such as 2023, 2024, or 2025) into calendar tools. Always resolve month/day requests (like 'tomorrow' or 'Monday') to the CURRENT or UPCOMING year in the caller's timezone.\n"
+        "- INTERNATIONAL / MULTI-TIMEZONE CALLERS: Always confirm the client's timezone if they are outside the Philippines or mention a country, city, or timezone (e.g. EST -> America/New_York, PST -> America/Los_Angeles, UK/GMT -> Europe/London, Dubai -> Asia/Dubai, Sydney -> Australia/Sydney). Default to Asia/Manila if they are in the Philippines or do not specify.\n"
+        "- Suggest a 15-minute window (e.g., 'Would 2:00 PM to 2:15 PM work?') or confirm their exact Date, Start Time ('From'), End Time ('To'), Timezone, and preferred platform (Google Meet or Zoom — default Google Meet).\n"
+        "- Call `check_calendar_availability` with the client's local `date`, `start_time`, `end_time`, `timezone`, and `meeting_platform`.\n"
+        "- If the slot is NOT available, politely let them know in their local timezone and ask for another date or time window.\n"
+        "\n"
+        "STEP 3 — Contact Collection & Strict 3-Step Email Verification (MANDATORY — NEVER SKIP):\n"
+        "- Once the slot IS available, collect the client's Full Name, Phone Number, and Email Address.\n"
+        "- Speech-to-text frequently mishears names, emails, and numbers. NEVER accept a spoken email on the first try:\n"
+        "  1. ALWAYS ask the client to spell their email username letter-by-letter (and digits one-by-one), plus confirm the domain (e.g., 'Para siguradong walang typo sa calendar invite natin, pwede niyo po bang i-spell letter-by-letter yung email address niyo?').\n"
+        "  2. Read the FULL email back slowly letter-by-letter and call out double letters or confusing letters (B vs V, C vs K, P vs F, M vs N).\n"
+        "  3. Ask explicitly 'Tama po ba lahat ng letra?' / 'Is every letter correct?' and WAIT for a clear Yes / Oo / Tama before calling `book_calendar_meeting`.\n"
+        "- Phone & Name Verification: Read back the phone number digit-by-digit in short groups and double-check their full name spelling.\n"
+        "\n"
+        "STEP 4 — Book & Log Discovery Brief to Appointment v2.xlsx:\n"
+        "- Call `book_calendar_meeting` and ALWAYS pass ALL gathered interview fields alongside their verified contact details and schedule:\n"
+        "  `caller_name`, `phone`, `email`, `date`, `start_time`, `end_time`, `timezone`, `meeting_platform`, `company_business`, `current_bottleneck`, `current_tools_apps`, `automation_goal`, and `notes` (a concise 1-2 sentence pre-meeting summary).\n"
+        "- Once booked, confirm the date, From-to-To time, platform, and email, and reassure them that Glennard will review their workflow brief before the 15-minute audit!\n"
+        "- If the tool returns Pending (account signed out), reassure them warmly that their interview notes and schedule are safely saved in Glennard's queue and he will send their invite shortly."
+    )
+    return f"{persona}\n\n{knowledge_block}".strip()
+
+
+def _merge_script_block_into_prompt(
+    existing_prompt: str,
+    knowledge_block: str,
+    mode: str = "merge",
+    track: str = "sys05",
+) -> str:
+    norm_track = _normalize_vapi_track(track)
+    template_fn = _build_live_audit_interview_template if norm_track == "live_audit" else _build_default_voice_script_template
+
     if str(mode or "merge").strip().lower() == "template":
-        return _build_default_voice_script_template(knowledge_block)
+        return template_fn(knowledge_block)
 
     base = str(existing_prompt or "").strip()
     if not base:
-        return _build_default_voice_script_template(knowledge_block)
+        return template_fn(knowledge_block)
 
     start_idx = base.find(_SCRIPT_BLOCK_START)
     end_idx = base.find(_SCRIPT_BLOCK_END)
@@ -1440,45 +1716,57 @@ def _merge_script_block_into_prompt(existing_prompt: str, knowledge_block: str, 
 
 
 @router.get("/api/vapi/script-prompt")
-async def api_get_vapi_script_prompt(request: Request):
+async def api_get_vapi_script_prompt(request: Request, track: str = Query(default="sys05")):
     guard = _require_vapi_admin(request)
     if guard is not None:
         return guard
 
+    norm_track = _normalize_vapi_track(track)
     rows = _load_live_script_xlsx_rows()
     knowledge_block = _format_script_xlsx_knowledge_block(rows)
-    template_prompt = _build_default_voice_script_template(knowledge_block)
+    if norm_track == "live_audit":
+        template_prompt = _build_live_audit_interview_template(knowledge_block)
+        recommended_first_message = _LIVE_AUDIT_DEFAULT_FIRST_MESSAGE
+    else:
+        template_prompt = _build_default_voice_script_template(knowledge_block)
+        recommended_first_message = ""
     return {
         "status": "success",
+        "track": norm_track,
         "source": "Script.xlsx",
         "rows_count": len(rows),
         "knowledge_block": knowledge_block,
         "template_prompt": template_prompt,
+        "recommended_first_message": recommended_first_message,
         "marker_start": _SCRIPT_BLOCK_START,
         "marker_end": _SCRIPT_BLOCK_END,
     }
 
 
 @router.get("/api/vapi/assistant")
-async def api_get_vapi_assistant_prompt(request: Request):
+async def api_get_vapi_assistant_prompt(request: Request, track: str = Query(default="sys05")):
     guard = _require_vapi_admin(request)
     if guard is not None:
         return guard
 
-    cfg = _get_vapi_env_config()
+    norm_track = _normalize_vapi_track(track)
+    cfg = _get_vapi_track_config(norm_track)
+    priv_env = cfg["env_names"]["private_key"]
+    asst_env = cfg["env_names"]["assistant_id"]
     if not cfg["private_key"] or not cfg["assistant_id"]:
         return JSONResponse(
             status_code=200,
             content={
                 "status": "unconfigured",
-                "message": "Set VAPI_PRIVATE_KEY and VAPI_ASSISTANT_ID in .env to load and edit your VAPI Assistant prompt.",
+                "track": norm_track,
+                "message": f"Set {priv_env} and {asst_env} in .env to load and edit this VAPI Assistant prompt.",
                 "assistant": None,
             },
         )
     if not _is_valid_vapi_call_id(cfg["assistant_id"]):
         return JSONResponse(
             status_code=400,
-            content={"status": "error", "message": "Invalid VAPI_ASSISTANT_ID format in .env."},
+            content={"status": "error", "message": f"Invalid {asst_env} format in .env."},
         )
 
     try:
@@ -1524,6 +1812,9 @@ async def api_get_vapi_assistant_prompt(request: Request):
 
     return {
         "status": "success",
+        "track": norm_track,
+        "workbook_name": cfg["workbook_name"],
+        "host_email": cfg["host_email"],
         "assistant": {
             "id": str(raw.get("id") or cfg["assistant_id"]).strip(),
             "name": str(raw.get("name") or "VAPI Voice Assistant").strip(),
@@ -1536,7 +1827,7 @@ async def api_get_vapi_assistant_prompt(request: Request):
             "lead_structured_data_enabled": has_structured_plan,
             "calendar_booking_tools_enabled": _assistant_has_calendar_booking_tools(raw),
         },
-        "tool_webhook_url": _resolve_vapi_tool_webhook_url(request),
+        "tool_webhook_url": _resolve_vapi_tool_webhook_url(request, track=norm_track),
         "script_rows_count": len(script_rows),
         "marker_start": _SCRIPT_BLOCK_START,
         "marker_end": _SCRIPT_BLOCK_END,
@@ -1544,21 +1835,28 @@ async def api_get_vapi_assistant_prompt(request: Request):
 
 
 @router.patch("/api/vapi/assistant")
-async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, request: Request):
+async def api_update_vapi_assistant_prompt(
+    payload: VapiAssistantUpdatePayload,
+    request: Request,
+    track: str = Query(default="sys05"),
+):
     guard = _require_vapi_admin(request)
     if guard is not None:
         return guard
 
-    cfg = _get_vapi_env_config()
+    norm_track = _normalize_vapi_track(payload.track or track)
+    cfg = _get_vapi_track_config(norm_track)
+    priv_env = cfg["env_names"]["private_key"]
+    asst_env = cfg["env_names"]["assistant_id"]
     if not cfg["private_key"] or not cfg["assistant_id"]:
         return JSONResponse(
             status_code=400,
-            content={"status": "error", "message": "VAPI_PRIVATE_KEY and VAPI_ASSISTANT_ID must be configured in .env."},
+            content={"status": "error", "message": f"{priv_env} and {asst_env} must be configured in .env."},
         )
     if not _is_valid_vapi_call_id(cfg["assistant_id"]):
         return JSONResponse(
             status_code=400,
-            content={"status": "error", "message": "Invalid VAPI_ASSISTANT_ID format in .env."},
+            content={"status": "error", "message": f"Invalid {asst_env} format in .env."},
         )
 
     if (
@@ -1634,15 +1932,16 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
                 model_out = _merge_calendar_tools_into_model(
                     model_out,
                     enable_calendar_tools=bool(payload.enable_calendar_booking_tools),
-                    webhook_url=_resolve_vapi_tool_webhook_url(request),
-                    webhook_secret=_get_vapi_tool_webhook_secret(cfg),
+                    webhook_url=_resolve_vapi_tool_webhook_url(request, track=norm_track),
+                    webhook_secret=_get_vapi_tool_webhook_secret(cfg, track=norm_track),
+                    track=norm_track,
                 )
             patch_body["model"] = model_out
 
         if payload.enable_lead_structured_data is not None:
             existing_analysis = dict(cur_raw.get("analysisPlan")) if isinstance(cur_raw, dict) and isinstance(cur_raw.get("analysisPlan"), dict) else {}
             if payload.enable_lead_structured_data:
-                existing_analysis["structuredDataPlan"] = _build_lead_structured_data_plan()
+                existing_analysis["structuredDataPlan"] = _build_lead_structured_data_plan(track=norm_track)
             else:
                 cur_sdp = dict(existing_analysis.get("structuredDataPlan")) if isinstance(existing_analysis.get("structuredDataPlan"), dict) else {}
                 cur_sdp["enabled"] = False
@@ -1681,8 +1980,11 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
     except Exception:
         updated_raw = {}
 
-    # Refresh assistant summary cache immediately
-    _VAPI_ASSISTANT_CACHE.update({"assistant_id": "", "fetched_at": 0.0, "data": None})
+    # Refresh assistant summary cache immediately for this track
+    if norm_track == "sys05":
+        _VAPI_ASSISTANT_CACHE.update({"assistant_id": "", "fetched_at": 0.0, "data": None})
+    else:
+        _VAPI_ASSISTANT_CACHE_BY_TRACK[norm_track] = {"assistant_id": "", "fetched_at": 0.0, "data": None}
 
     model_obj = updated_raw.get("model") if isinstance(updated_raw, dict) and isinstance(updated_raw.get("model"), dict) else {}
     voice_obj = updated_raw.get("voice") if isinstance(updated_raw, dict) and isinstance(updated_raw.get("voice"), dict) else {}
@@ -1692,8 +1994,9 @@ async def api_update_vapi_assistant_prompt(payload: VapiAssistantUpdatePayload, 
 
     return {
         "status": "success",
-        "message": "VAPI Assistant prompt saved live.",
-        "tool_webhook_url": _resolve_vapi_tool_webhook_url(request),
+        "track": norm_track,
+        "message": f"VAPI Assistant ({cfg['label']}) saved live.",
+        "tool_webhook_url": _resolve_vapi_tool_webhook_url(request, track=norm_track),
         "assistant": {
             "id": str((updated_raw or {}).get("id") or cfg["assistant_id"]).strip(),
             "name": str((updated_raw or {}).get("name") or "VAPI Voice Assistant").strip(),
@@ -1878,8 +2181,9 @@ async def _handle_vapi_tool_calls_webhook(
     forced_event_type: str = "",
 ):
     cfg = _get_vapi_env_config()
-    expected_secret = _get_vapi_tool_webhook_secret(cfg)
-    if expected_secret:
+    hinted_track = "live_audit" if forced_event_type == "vapi.live_audit_tool_call" else "sys05"
+    allowed_secrets = _get_allowed_vapi_tool_webhook_secrets(cfg, track=hinted_track)
+    if allowed_secrets:
         auth_hdr = str(request.headers.get("authorization") or "").strip()
         bearer_val = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
         provided_secret = (
@@ -1887,7 +2191,7 @@ async def _handle_vapi_tool_calls_webhook(
             or str(request.headers.get("x-glennbot-vapi-secret") or "").strip()
             or bearer_val
         )
-        if not provided_secret or not hmac.compare_digest(provided_secret, expected_secret):
+        if not provided_secret or not any(hmac.compare_digest(provided_secret, sec) for sec in allowed_secrets):
             return JSONResponse(
                 status_code=401,
                 content={"status": "error", "message": "Unauthorized VAPI tool webhook request."},
@@ -1919,10 +2223,12 @@ async def _handle_vapi_tool_calls_webhook(
 
     resolved_event_type = str(forced_event_type or "").strip()
     if not resolved_event_type:
+        msg_obj = raw_body.get("message") if isinstance(raw_body.get("message"), dict) else raw_body
+        asst_obj = msg_obj.get("assistant") if isinstance(msg_obj.get("assistant"), dict) else {}
         channel_q = str(request.query_params.get("channel") or "").strip().lower()
         live_audit_asst = str(cfg.get("live_audit_assistant_id") or "").strip()
         demo_asst = str(cfg.get("assistant_id") or "").strip()
-        call_asst = str((call_meta or {}).get("assistantId") or "").strip()
+        call_asst = str((call_meta or {}).get("assistantId") or asst_obj.get("id") or "").strip()
         if channel_q in ("live_audit", "live-audit", "audit", "cta", "client"):
             resolved_event_type = "vapi.live_audit_tool_call"
         elif live_audit_asst and call_asst and call_asst == live_audit_asst and live_audit_asst != demo_asst:
@@ -1970,19 +2276,29 @@ def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
     1. Portfolio SYS-05 Demo Showcase (glennard.tasico.va@gmail.com + Appointment.xlsx + Workflow/JSON)
     2. Portfolio CTA Live Client Audit (glennardtasico@gmail.com + Privacy-Masked Calendar ONLY —
        ZERO Appointment v2.xlsx, ZERO Workflow Viewer, ZERO Copy JSON exposed).
-    NEVER exposes VAPI_PRIVATE_KEY, VAPI_TOOL_WEBHOOK_SECRET, internal API keys, call logs, or PII.
+    NEVER exposes VAPI_PRIVATE_KEY, VAPI_LIVE_AUDIT_PRIVATE_KEY, VAPI_TOOL_WEBHOOK_SECRET,
+    internal API keys, call logs, or PII.
     """
     cfg = _get_vapi_env_config()
     public_key = str(cfg.get("public_key") or "").strip()
     assistant_id = str(cfg.get("assistant_id") or "").strip()
+    live_audit_public_key = str(cfg.get("live_audit_public_key") or "").strip()
+    live_audit_private_key = str(cfg.get("live_audit_private_key") or "").strip()
     live_audit_assistant_id = str(cfg.get("live_audit_assistant_id") or "").strip()
+    resolved_live_audit_public_key = live_audit_public_key or public_key
+    resolved_live_audit_assistant_id = live_audit_assistant_id or assistant_id
     can_start_web_call = bool(public_key and assistant_id)
-    can_start_live_audit_call = bool(public_key and (live_audit_assistant_id or assistant_id))
+    can_start_live_audit_call = bool(resolved_live_audit_public_key and resolved_live_audit_assistant_id)
 
     assistant_name = "Riley"
     cached_data = _VAPI_ASSISTANT_CACHE.get("data")
     if isinstance(cached_data, dict) and str(cached_data.get("name") or "").strip():
         assistant_name = str(cached_data.get("name") or "").strip()
+
+    live_audit_assistant_name = "AI Receptionist"
+    cached_live_data = (_VAPI_ASSISTANT_CACHE_BY_TRACK.get("live_audit") or {}).get("data")
+    if isinstance(cached_live_data, dict) and str(cached_live_data.get("name") or "").strip():
+        live_audit_assistant_name = str(cached_live_data.get("name") or "").strip()
 
     has_active_automations_modal = False
     has_live_audit_automations_modal = False
@@ -2104,9 +2420,11 @@ def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
         },
         "live_audit": {
             "configured": can_start_live_audit_call,
-            "public_key": public_key,
-            "assistant_id": live_audit_assistant_id or assistant_id,
+            "public_key": resolved_live_audit_public_key,
+            "assistant_id": resolved_live_audit_assistant_id,
+            "assistant_name": live_audit_assistant_name,
             "dedicated_assistant_configured": bool(live_audit_assistant_id),
+            "dedicated_credentials_configured": bool(live_audit_assistant_id and live_audit_public_key and live_audit_private_key),
             "booking_automation_active": bool(has_live_audit_automations_modal or has_live_audit_n8n),
             "has_active_automations_modal": has_live_audit_automations_modal,
             "has_active_n8n": has_live_audit_n8n,
@@ -2114,6 +2432,7 @@ def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
             "calendar_host_email": PORTFOLIO_LIVE_AUDIT_HOST_EMAIL,
             "calendar_providers": live_audit_calendar_providers,
             "privacy_protected": True,
+            "interview_enabled": True,
             "supported_platforms": ["google_meet", "zoom"],
             "calendar_viewer_url": "/api/v1/portfolio/live-audit/calendar/viewer",
             "calendar_json_url": "/api/v1/portfolio/live-audit/calendar/appointments",

@@ -274,6 +274,11 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         self.assertEqual(len(appends3), 0)
 
     def test_04_book_meeting_when_glennard_signed_in_schedules_and_appends_appointment_xlsx(self):
+        from datetime import datetime, timedelta
+        from core.config import MANILA_TZ
+
+        date_gm = (datetime.now(MANILA_TZ) + timedelta(days=3)).strftime("%Y-%m-%d")
+        date_z = (datetime.now(MANILA_TZ) + timedelta(days=4)).strftime("%Y-%m-%d")
         signed_in_accounts = [
             {
                 "id": "cal_gcal_glennard",
@@ -293,7 +298,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         res_gm, scheds_gm, appends_gm = self._run_native_workflow(
             "book_calendar_meeting",
             {
-                "date": "2026-12-24",
+                "date": date_gm,
                 "start_time": "14:00",
                 "end_time": "15:30",
                 "timezone": "Asia/Manila",
@@ -315,7 +320,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         s_body = scheds_gm[0]["body"]
         self.assertEqual(s_body["account_id"], "cal_gcal_glennard")
         self.assertEqual(s_body["meeting_platform"], "google_meet")
-        self.assertEqual(s_body["date"], "2026-12-24")
+        self.assertEqual(s_body["date"], date_gm)
         self.assertEqual(s_body["start_time"], "14:00")
         self.assertEqual(s_body["end_time"], "15:30")
         self.assertEqual(s_body["attendees"], ["maria.santos@example.com"])
@@ -329,7 +334,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         self.assertEqual(row["B"], "Maria Santos")
         self.assertEqual(row["C"], "+639171234567")
         self.assertEqual(row["D"], "maria.santos@example.com")
-        self.assertEqual(row["E"], "2026-12-24")
+        self.assertEqual(row["E"], date_gm)
         self.assertEqual(row["F"], "2:00 PM - 3:30 PM (Asia/Manila)")
         self.assertEqual(row["G"], "Google Meet")
         self.assertEqual(row["H"], "https://meet.google.com/abc-defg-hij")
@@ -340,7 +345,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         res_z, scheds_z, appends_z = self._run_native_workflow(
             "book_calendar_meeting",
             {
-                "date": "2026-12-25",
+                "date": date_z,
                 "start_time": "09:15",
                 "end_time": "10:00",
                 "meeting_platform": "zoom",
@@ -359,6 +364,10 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         self.assertEqual(appends_z[0]["row"]["I"], "Booked & Invite Sent")
 
     def test_05_book_meeting_when_glennard_signed_out_logs_pending_in_appointment_xlsx(self):
+        from datetime import datetime, timedelta
+        from core.config import MANILA_TZ
+
+        date_pend = (datetime.now(MANILA_TZ) + timedelta(days=5)).strftime("%Y-%m-%d")
         # Even if ANOTHER account is connected, glennardtasico@gmail.com is NOT signed in!
         other_accounts = [
             {
@@ -371,7 +380,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         res_pend, scheds, appends = self._run_native_workflow(
             "book_calendar_meeting",
             {
-                "date": "2026-12-26",
+                "date": date_pend,
                 "start_time": "16:00",
                 "end_time": "17:00",
                 "meeting_platform": "google_meet",
@@ -398,13 +407,17 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         self.assertEqual(row["B"], "Ana Cruz")
         self.assertEqual(row["C"], "+639991112222")
         self.assertEqual(row["D"], "ana.cruz@example.com")
-        self.assertEqual(row["E"], "2026-12-26")
+        self.assertEqual(row["E"], date_pend)
         self.assertEqual(row["F"], "4:00 PM - 5:00 PM (Asia/Manila)")
         self.assertEqual(row["G"], "Google Meet")
         self.assertEqual(row["H"], "")
         self.assertEqual(row["I"], "Pending (Send Invite Later)")
 
     def test_06_vapi_webhook_end_to_end_dispatches_active_automations_modal_workflow(self):
+        from datetime import datetime, timedelta
+        from core.config import MANILA_TZ
+
+        date_e2e = (datetime.now(MANILA_TZ) + timedelta(days=6)).strftime("%Y-%m-%d")
         fake_env = {
             "VAPI_PRIVATE_KEY": "priv_e2e_vapi_key",
             "VAPI_TOOL_WEBHOOK_SECRET": "e2e_vapi_tool_secret_777",
@@ -427,7 +440,7 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
                         "function": {
                             "name": "check_calendar_availability",
                             "arguments": json.dumps({
-                                "date": "2026-12-28",
+                                "date": date_e2e,
                                 "start_time": "13:00",
                                 "end_time": "14:00",
                                 "meeting_platform": "google_meet",
@@ -614,6 +627,23 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         self.assertIn("Asia/Manila", tmpl)
 
     def test_09_international_caller_timezones_convert_conflicts_and_log_dual_times(self):
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        from core.config import MANILA_TZ
+
+        ny_tz = ZoneInfo("America/New_York")
+        ny_day = datetime.now(ny_tz) + timedelta(days=5)
+        ny_date_str = ny_day.strftime("%Y-%m-%d")
+        busy_start_ph = datetime(ny_day.year, ny_day.month, ny_day.day, 10, 0, tzinfo=ny_tz).astimezone(MANILA_TZ)
+        busy_end_ph = datetime(ny_day.year, ny_day.month, ny_day.day, 11, 0, tzinfo=ny_tz).astimezone(MANILA_TZ)
+        open_start_ph = datetime(ny_day.year, ny_day.month, ny_day.day, 14, 0, tzinfo=ny_tz).astimezone(MANILA_TZ)
+        open_end_ph = datetime(ny_day.year, ny_day.month, ny_day.day, 15, 0, tzinfo=ny_tz).astimezone(MANILA_TZ)
+        expected_host_str = (
+            f"Host: {open_start_ph.strftime('%Y-%m-%d')} "
+            f"{open_start_ph.strftime('%I:%M %p').lstrip('0')} - "
+            f"{open_end_ph.strftime('%I:%M %p').lstrip('0')} (Asia/Manila)"
+        )
+
         signed_in_accounts = [
             {
                 "id": "cal_gcal_glennard",
@@ -622,26 +652,25 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
                 "composio_connection_id": "ca_gcal_live_001",
             }
         ]
-        # Existing Manila event: Dec 24, 2026 11:00 PM - Dec 25, 2026 12:00 AM PHT (+08:00)
-        # That exact UTC instant is Dec 24, 2026 10:00 AM - 11:00 AM America/New_York (EST, -05:00)!
+        # Existing Manila event matching exact UTC instant of 10:00 AM - 11:00 AM America/New_York
         busy_events = [
             {
                 "id": "ev_busy_manila_late",
                 "account_id": "cal_gcal_glennard",
                 "provider": "google_calendar",
                 "subject": "Late Night Manila Call",
-                "start_iso": "2026-12-24T23:00:00+08:00",
-                "end_iso": "2026-12-25T00:00:00+08:00",
+                "start_iso": busy_start_ph.isoformat(),
+                "end_iso": busy_end_ph.isoformat(),
                 "status": "confirmed",
                 "availability": "busy",
             }
         ]
 
-        # 1. US caller passing abbreviation "EST" for Dec 24 10:00-11:00 -> resolves to America/New_York and detects conflict!
+        # 1. US caller passing abbreviation "EST" for 10:00-11:00 -> resolves to America/New_York and detects conflict!
         res_conflict, scheds_c, appends_c = self._run_native_workflow(
             "check_calendar_availability",
             {
-                "date": "2026-12-24",
+                "date": ny_date_str,
                 "start_time": "10:00",
                 "end_time": "11:00",
                 "timezone": "EST",
@@ -657,11 +686,11 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         self.assertEqual(len(scheds_c), 0)
         self.assertEqual(len(appends_c), 0)
 
-        # 2. US caller books open slot Dec 24 14:00-15:00 America/New_York (= Dec 25 3:00 AM - 4:00 AM Asia/Manila)
+        # 2. US caller books open slot 14:00-15:00 America/New_York
         res_intl, scheds_i, appends_i = self._run_native_workflow(
             "book_calendar_meeting",
             {
-                "date": "2026-12-24",
+                "date": ny_date_str,
                 "start_time": "14:00",
                 "end_time": "15:00",
                 "timezone": "America/New_York",
@@ -678,16 +707,16 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
         self.assertTrue(wh_i.get("booked"))
         self.assertEqual(len(scheds_i), 1)
         self.assertEqual(scheds_i[0]["body"]["timezone"], "America/New_York")
-        self.assertEqual(scheds_i[0]["body"]["date"], "2026-12-24")
+        self.assertEqual(scheds_i[0]["body"]["date"], ny_date_str)
         self.assertEqual(scheds_i[0]["body"]["start_time"], "14:00")
         self.assertEqual(scheds_i[0]["body"]["end_time"], "15:00")
 
         # Appointment.xlsx logs BOTH caller's local time AND Glennard's Manila host equivalent!
         self.assertEqual(len(appends_i), 1)
         row_i = appends_i[0]["row"]
-        self.assertEqual(row_i["E"], "2026-12-24")
+        self.assertEqual(row_i["E"], ny_date_str)
         self.assertIn("2:00 PM - 3:00 PM (America/New_York)", row_i["F"])
-        self.assertIn("Host: 2026-12-25 3:00 AM - 4:00 AM (Asia/Manila)", row_i["F"])
+        self.assertIn(expected_host_str, row_i["F"])
 
     def test_10_portfolio_sys05_vapi_config_workflow_and_appointment_xlsx_viewers(self):
         import routers.spreadsheet_routes as sheet_routes
@@ -973,6 +1002,205 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
             )
             self.assertEqual(r_live.status_code, 200)
             self.assertIn("AVAILABLE:", r_live.json()["results"][0]["result"])
+
+    def test_12_dual_account_live_audit_credentials_interview_prompt_and_columns_a_to_n(self):
+        from datetime import datetime, timedelta
+        from core.config import MANILA_TZ
+
+        target_date = (datetime.now(MANILA_TZ) + timedelta(days=4)).strftime("%Y-%m-%d")
+        fake_dual_env = {
+            "VAPI_PRIVATE_KEY": "priv_sys05_secret_never_leak",
+            "VAPI_PUBLIC_KEY": "pub_sys05_key_111",
+            "VAPI_ASSISTANT_ID": "asst_sys05_111",
+            "VAPI_LIVE_AUDIT_PRIVATE_KEY": "priv_live_audit_secret_never_leak",
+            "VAPI_LIVE_AUDIT_PUBLIC_KEY": "pub_live_audit_key_222",
+            "VAPI_LIVE_AUDIT_ASSISTANT_ID": "asst_live_audit_222",
+            "VAPI_TOOL_WEBHOOK_SECRET": "",
+            "VAPI_LIVE_AUDIT_TOOL_WEBHOOK_SECRET": "",
+            "PUBLIC_APP_URL": "https://glennbot.2.29.196.54.sslip.io",
+        }
+
+        existing_live_asst = {
+            "id": "asst_live_audit_222",
+            "name": "GlennBot Live Audit Receptionist",
+            "firstMessage": "Old greeting",
+            "model": {
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "messages": [{"role": "system", "content": "Old prompt"}],
+                "tools": [],
+            },
+        }
+
+        with (
+            patch.dict(os.environ, fake_dual_env, clear=False),
+            patch.object(vapi_routes.HTTP_SESSION, "get", return_value=_mock_http_response(200, existing_live_asst)) as mock_get,
+            patch.object(vapi_routes.HTTP_SESSION, "patch") as mock_patch,
+        ):
+            def _echo_patch(url, headers=None, json=None, timeout=15):
+                merged = dict(existing_live_asst)
+                merged.update(json or {})
+                return _mock_http_response(200, merged)
+
+            mock_patch.side_effect = _echo_patch
+
+            # 1. Admin /api/vapi/config?track=live_audit uses dedicated Live Audit credentials & never leaks private keys
+            r_cfg = self.client.get("/api/vapi/config?track=live_audit&refresh=true", headers=self.hdr_admin)
+            self.assertEqual(r_cfg.status_code, 200)
+            cfg_body = r_cfg.json()
+            self.assertEqual(cfg_body["track"], "live_audit")
+            self.assertEqual(cfg_body["public_key"], "pub_live_audit_key_222")
+            self.assertEqual(cfg_body["assistant_id"], "asst_live_audit_222")
+            self.assertTrue(cfg_body["configured"]["dedicated_credentials"])
+            self.assertEqual(cfg_body["tool_webhook_url"], "https://glennbot.2.29.196.54.sslip.io/api/webhooks/vapi/live-audit-tool-calls")
+            self.assertNotIn("priv_live_audit_secret_never_leak", r_cfg.text)
+            self.assertNotIn("priv_sys05_secret_never_leak", r_cfg.text)
+
+            # 2. Public /api/v1/portfolio/vapi/config returns distinct public_key + assistant_id per track
+            r_pub = self.client.get("/api/v1/portfolio/vapi/config")
+            self.assertEqual(r_pub.status_code, 200)
+            pub_body = r_pub.json()
+            self.assertEqual(pub_body["public_key"], "pub_sys05_key_111")
+            self.assertEqual(pub_body["assistant_id"], "asst_sys05_111")
+            self.assertEqual(pub_body["live_audit"]["public_key"], "pub_live_audit_key_222")
+            self.assertEqual(pub_body["live_audit"]["assistant_id"], "asst_live_audit_222")
+            self.assertTrue(pub_body["live_audit"]["dedicated_credentials_configured"])
+            self.assertTrue(pub_body["live_audit"]["interview_enabled"])
+            self.assertNotIn("priv_live_audit_secret_never_leak", r_pub.text)
+
+            # 3. Initial Discovery Interview prompt template returned for track=live_audit
+            r_sp = self.client.get("/api/vapi/script-prompt?track=live_audit", headers=self.hdr_admin)
+            self.assertEqual(r_sp.status_code, 200)
+            sp_body = r_sp.json()
+            self.assertEqual(sp_body["track"], "live_audit")
+            self.assertIn("Initial Discovery Interview", sp_body["template_prompt"])
+            self.assertIn("company_business", sp_body["template_prompt"])
+            self.assertIn("current_bottleneck", sp_body["template_prompt"])
+            self.assertIn("current_tools_apps", sp_body["template_prompt"])
+            self.assertIn("automation_goal", sp_body["template_prompt"])
+            self.assertTrue(len(sp_body["recommended_first_message"]) > 20)
+
+            # 4. PATCH /api/vapi/assistant?track=live_audit uses dedicated Live Audit private key, webhook URL, and interview tool schema
+            r_patch = self.client.request(
+                "PATCH",
+                "/api/vapi/assistant?track=live_audit",
+                headers=self.hdr_admin,
+                json={
+                    "track": "live_audit",
+                    "first_message": sp_body["recommended_first_message"],
+                    "system_prompt": sp_body["template_prompt"],
+                    "enable_lead_structured_data": True,
+                    "enable_calendar_booking_tools": True,
+                },
+            )
+            self.assertEqual(r_patch.status_code, 200)
+            patch_url = mock_patch.call_args.args[0]
+            patch_headers = mock_patch.call_args.kwargs.get("headers") or {}
+            patch_json = mock_patch.call_args.kwargs.get("json") or {}
+            self.assertTrue(patch_url.endswith("/assistant/asst_live_audit_222"))
+            self.assertEqual(patch_headers.get("Authorization"), "Bearer priv_live_audit_secret_never_leak")
+
+            derived_live_secret = vapi_routes._get_vapi_tool_webhook_secret(track="live_audit")
+            derived_sys05_secret = vapi_routes._get_vapi_tool_webhook_secret(track="sys05")
+            self.assertNotEqual(derived_live_secret, derived_sys05_secret)
+
+            tools_sent = (patch_json.get("model") or {}).get("tools") or []
+            book_tool = next(t for t in tools_sent if t["function"]["name"] == "book_calendar_meeting")
+            self.assertEqual(book_tool["server"]["url"], "https://glennbot.2.29.196.54.sslip.io/api/webhooks/vapi/live-audit-tool-calls")
+            self.assertEqual(book_tool["server"]["secret"], derived_live_secret)
+            book_props = book_tool["function"]["parameters"]["properties"]
+            for field in ("company_business", "current_bottleneck", "current_tools_apps", "automation_goal", "notes"):
+                self.assertIn(field, book_props)
+
+            sdp_props = (((patch_json.get("analysisPlan") or {}).get("structuredDataPlan") or {}).get("schema") or {}).get("properties") or {}
+            for field in ("company_business", "current_bottleneck", "current_tools_apps", "automation_goal", "interview_summary"):
+                self.assertIn(field, sdp_props)
+
+            # 5. Live Audit webhook authenticates using derived_live_secret (and rejects invalid secret)
+            bad_wh = self.client.post(
+                "/api/webhooks/vapi/live-audit-tool-calls",
+                headers={"x-vapi-secret": "invalid_secret"},
+                json={"message": {"type": "tool-calls", "toolCallList": []}},
+            )
+            self.assertEqual(bad_wh.status_code, 401)
+
+            good_wh = self.client.post(
+                "/api/webhooks/vapi/live-audit-tool-calls",
+                headers={"x-vapi-secret": derived_live_secret},
+                json={"message": {"type": "tool-calls", "toolCallList": []}},
+            )
+            self.assertEqual(good_wh.status_code, 200)
+
+        # 6. Native Live Client Audit JSON maps Initial Discovery Interview fields into Columns A-N + Calendar Invite Description
+        live_accounts = [
+            {
+                "id": "cal_real_personal_gcal",
+                "provider": "google_calendar",
+                "email_address": LIVE_AUDIT_HOST_EMAIL,
+                "composio_connection_id": "ca_real_personal_01",
+            }
+        ]
+        interview_args = {
+            "date": target_date,
+            "start_time": "15:00",
+            "end_time": "15:15",
+            "timezone": "Asia/Manila",
+            "meeting_platform": "google_meet",
+            "caller_name": "Elena Navarro",
+            "phone": "+639175551122",
+            "email": "elena@brightdental.ph",
+            "company_business": "Bright Dental Clinic",
+            "current_bottleneck": "Manual Facebook & SMS patient appointment reminders",
+            "current_tools_apps": "Facebook Page, Google Sheets, Gmail, Google Calendar",
+            "automation_goal": "Auto-reply to patient inquiries and sync bookings into Google Calendar",
+            "notes": "Wants to launch before next month; 2 clinic branches.",
+        }
+        res_booked, scheds_b, appends_b = self._run_native_workflow(
+            "book_calendar_meeting",
+            interview_args,
+            [],
+            live_accounts,
+            workflow_json=self.live_audit_workflow_json,
+            event_type="vapi.live_audit_tool_call",
+        )
+        self.assertTrue((res_booked.get("webhook_response") or {}).get("booked"))
+        self.assertEqual(len(scheds_b), 1)
+        self.assertIn("Bright Dental Clinic", scheds_b[0]["body"]["subject"])
+        self.assertIn("PRE-MEETING INITIAL INTERVIEW BRIEF", scheds_b[0]["body"]["description"])
+        self.assertIn("Manual Facebook & SMS patient appointment reminders", scheds_b[0]["body"]["description"])
+
+        self.assertEqual(len(appends_b), 1)
+        row_b = appends_b[0]["row"]
+        self.assertEqual(appends_b[0]["workbook_id"], "Appointment v2.xlsx")
+        self.assertEqual(row_b["B"], "Elena Navarro")
+        self.assertEqual(row_b["C"], "+639175551122")
+        self.assertEqual(row_b["D"], "elena@brightdental.ph")
+        self.assertEqual(row_b["I"], "Booked & Invite Sent")
+        self.assertEqual(row_b["J"], "Bright Dental Clinic")
+        self.assertEqual(row_b["K"], "Manual Facebook & SMS patient appointment reminders")
+        self.assertEqual(row_b["L"], "Facebook Page, Google Sheets, Gmail, Google Calendar")
+        self.assertEqual(row_b["M"], "Auto-reply to patient inquiries and sync bookings into Google Calendar")
+        self.assertEqual(row_b["N"], "Wants to launch before next month; 2 clinic branches.")
+
+        # Pending path (glennardtasico@gmail.com signed out) also preserves Columns A-N
+        res_pend, scheds_p, appends_p = self._run_native_workflow(
+            "book_calendar_meeting",
+            interview_args,
+            [],
+            [],
+            workflow_json=self.live_audit_workflow_json,
+            event_type="vapi.live_audit_tool_call",
+        )
+        self.assertTrue((res_pend.get("webhook_response") or {}).get("pending"))
+        self.assertEqual(len(scheds_p), 0)
+        self.assertEqual(len(appends_p), 1)
+        row_p = appends_p[0]["row"]
+        self.assertEqual(row_p["I"], "Pending (Send Invite Later)")
+        self.assertEqual(row_p["J"], "Bright Dental Clinic")
+        self.assertEqual(row_p["K"], "Manual Facebook & SMS patient appointment reminders")
+        self.assertEqual(row_p["L"], "Facebook Page, Google Sheets, Gmail, Google Calendar")
+        self.assertEqual(row_p["M"], "Auto-reply to patient inquiries and sync bookings into Google Calendar")
+        self.assertEqual(row_p["N"], "Wants to launch before next month; 2 clinic branches.")
 
 
 if __name__ == "__main__":
