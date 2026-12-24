@@ -531,12 +531,13 @@
   async function populateCalendarSenderEmailSelect(selectId, preferredOrganizerEmail = '', provider = 'google_calendar') {
    const sel = document.getElementById(selectId);
    if (!sel) return;
-   if ((!Array.isArray(emailAccountsList) || emailAccountsList.length === 0) && typeof fetchEmailAccounts === 'function') {
+   const hasEmailAccounts = (typeof emailAccountsList !== 'undefined' && Array.isArray(emailAccountsList));
+   if ((!hasEmailAccounts || emailAccountsList.length === 0) && typeof fetchEmailAccounts === 'function') {
     try {
      await fetchEmailAccounts(false);
     } catch (_) {}
    }
-   const accounts = Array.isArray(emailAccountsList) ? emailAccountsList : [];
+   const accounts = (typeof emailAccountsList !== 'undefined' && Array.isArray(emailAccountsList)) ? emailAccountsList : [];
    const orgLow = String(preferredOrganizerEmail || '').trim().toLowerCase();
    const provLow = String(provider || '').trim().toLowerCase();
    const optionsHTML = [];
@@ -1225,6 +1226,7 @@
    const now = new Date();
    const yearSelect = document.getElementById('cal-year-select');
    const monthSelect = document.getElementById('cal-month-select');
+   if (!yearSelect || !monthSelect) return;
    yearSelect.innerHTML = '';
    for (let y = now.getFullYear() - 2; y <= now.getFullYear() + 5; y++) {
     const opt = document.createElement('option');

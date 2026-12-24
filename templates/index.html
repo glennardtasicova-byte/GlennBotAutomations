@@ -21,38 +21,85 @@
 </head>
 <!-- MOBILE-ADAPTIVE BODY: Scrollable on mobile/tablet, locked full-screen dashboard on desktop -->
 <body class="min-h-screen lg:h-screen w-full max-w-none overflow-x-hidden overflow-y-auto lg:overflow-hidden flex flex-col p-2 sm:p-3 lg:px-4 lg:py-3">
- {% include 'partials/modals.html' %}
+{% set _lean = popout_lean_mode|default(false) %}
+{% set _views = popout_views|default(['scheduler','calendar','queue','messages','comments','analytics','email','calls','contacts','files','spreadsheet','automations','postgresql','logs']) %}
+{% set _modals = popout_modals|default(['auth_api_n8n','post_social_calendar','meetings_email_crm_sms']) %}
+{% set _scripts = popout_scripts|default(['timezone_utils','app_core','app_calendar_queue','app_comments_inbox','app_post_media','app_accounts_analytics','app_email','app_contacts_crm','app_internal_api_n8n','app_spreadsheet_formulas','app_files_sheets_sms','app_automations','app_vapi_calls']) %}
+ <!-- MODALS & SHARED OVERLAYS -->
+ {% if 'auth_api_n8n' in _modals %}
+  {% include 'partials/modals_auth_api_n8n.html' %}
+ {% else %}
+  <script>
+   window.__GB_INITIAL_AUTH__ = {{ {"authenticated": initial_auth_authenticated|default(false), "is_popout": initial_is_popout|default(false), "user": initial_auth_user|default(none)} | tojson }};
+  </script>
+  <div id="gb-tooltip" class="fixed z-[9999] hidden opacity-0 bg-slate-950/95 backdrop-blur-md border border-gb-cyan/60 rounded-xl p-3 text-xs text-white w-64"></div>
+  <audio id="gb-notification-sound" src="/coin.mp3" preload="none"></audio>
+  <div id="gb-live-notification-stack" class="fixed top-16 right-4 sm:right-6 z-[9999] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"></div>
+  <div id="gb-toast" class="fixed bottom-5 right-5 z-[9999] hidden bg-slate-900/95 border border-gb-cyan text-white px-4 py-3 rounded-xl shadow-[0_0_25px_rgba(0,240,255,0.4)] text-xs md:text-sm font-medium flex items-center gap-2.5">
+   <i class="fas fa-bolt text-gb-cyan"></i>
+   <span id="gb-toast-text">Action completed!</span>
+  </div>
+  {% if popout_include_messages_delete_modal|default(false) %}
+  <div id="gb-messages-delete-confirm-modal" class="fixed inset-0 z-[10002] hidden bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+   <div class="gb-modal-box glass-panel rounded-2xl w-full max-w-sm overflow-hidden border border-rose-500/60 shadow-[0_0_40px_rgba(244,63,94,0.35)] bg-slate-900/95">
+    <div class="px-5 py-4 border-b border-slate-800 flex items-center gap-3 bg-slate-950/90">
+     <div class="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/50 flex items-center justify-center text-rose-400 shrink-0 shadow-[0_0_15px_rgba(244,63,94,0.25)]">
+      <i class="fas fa-exclamation-triangle text-base"></i>
+     </div>
+     <div>
+      <h3 class="text-sm sm:text-base font-bold text-white">Confirm Delete</h3>
+      <p id="gb-messages-delete-confirm-subtitle" class="text-[11px] text-slate-400">Permanent message removal</p>
+     </div>
+    </div>
+    <div class="p-5 text-center space-y-2">
+     <p id="gb-messages-delete-confirm-title" class="text-sm sm:text-base font-extrabold text-white">Are you sure you want to delete?</p>
+     <p id="gb-messages-delete-confirm-desc" class="text-xs text-slate-300 leading-relaxed">This action will remove the selected message(s) from your Messages hub.</p>
+    </div>
+    <div class="px-5 py-3.5 bg-slate-950/90 border-t border-slate-800 flex items-center justify-center gap-3">
+     <button type="button" id="gb-messages-delete-yes-btn" onclick="confirmMessagesDeleteAction()" class="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs sm:text-sm shadow-[0_0_18px_rgba(244,63,94,0.4)] transition-all flex items-center justify-center gap-1.5 cursor-pointer">
+      <i class="fas fa-check"></i> <span>Yes</span>
+     </button>
+     <button type="button" id="gb-messages-delete-no-btn" onclick="closeMessagesDeleteConfirmModal()" class="flex-1 py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 hover:text-white font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer">
+      <i class="fas fa-times"></i> <span>No</span>
+     </button>
+    </div>
+   </div>
+  </div>
+  {% endif %}
+ {% endif %}
+ {% if 'post_social_calendar' in _modals %}{% include 'partials/modals_post_social_calendar.html' %}{% endif %}
+ {% if 'meetings_email_crm_sms' in _modals %}{% include 'partials/modals_meetings_email_crm_sms.html' %}{% endif %}
  {% include 'partials/header_nav.html' %}
   <!-- RIGHT MAIN VIEWPORT -->
   <main class="flex-1 lg:min-h-0 flex flex-col min-w-0 overflow-hidden">
-   {% include 'partials/view_scheduler.html' %}
-   {% include 'partials/view_calendar.html' %}
-   {% include 'partials/view_queue.html' %}
-   {% include 'partials/view_messages.html' %}
-   {% include 'partials/view_comments.html' %}
-   {% include 'partials/view_analytics.html' %}
-   {% include 'partials/view_email.html' %}
-   {% include 'partials/view_calls.html' %}
-   {% include 'partials/view_contacts.html' %}
-   {% include 'partials/view_files.html' %}
-   {% include 'partials/view_spreadsheet.html' %}
-   {% include 'partials/view_automations.html' %}
-   {% include 'partials/view_postgresql.html' %}
-   {% include 'partials/view_logs.html' %}
+   {% if 'scheduler' in _views %}{% include 'partials/view_scheduler.html' %}{% endif %}
+   {% if 'calendar' in _views %}{% include 'partials/view_calendar.html' %}{% endif %}
+   {% if 'queue' in _views %}{% include 'partials/view_queue.html' %}{% endif %}
+   {% if 'messages' in _views %}{% include 'partials/view_messages.html' %}{% endif %}
+   {% if 'comments' in _views %}{% include 'partials/view_comments.html' %}{% endif %}
+   {% if 'analytics' in _views %}{% include 'partials/view_analytics.html' %}{% endif %}
+   {% if 'email' in _views %}{% include 'partials/view_email.html' %}{% endif %}
+   {% if 'calls' in _views %}{% include 'partials/view_calls.html' %}{% endif %}
+   {% if 'contacts' in _views %}{% include 'partials/view_contacts.html' %}{% endif %}
+   {% if 'files' in _views %}{% include 'partials/view_files.html' %}{% endif %}
+   {% if 'spreadsheet' in _views %}{% include 'partials/view_spreadsheet.html' %}{% endif %}
+   {% if 'automations' in _views %}{% include 'partials/view_automations.html' %}{% endif %}
+   {% if 'postgresql' in _views %}{% include 'partials/view_postgresql.html' %}{% endif %}
+   {% if 'logs' in _views %}{% include 'partials/view_logs.html' %}{% endif %}
   </main>
  </div>
- <script src="/static/js/timezone_utils.js?v=20261118"></script>
- <script src="/static/js/app_core.js?v=20261220_vapi2"></script>
- <script src="/static/js/app_calendar_queue.js?v=20261223_multical"></script>
- <script src="/static/js/app_comments_inbox.js?v=20261118"></script>
- <script src="/static/js/app_post_media.js?v=20261113"></script>
- <script src="/static/js/app_accounts_analytics.js?v=20261219"></script>
- <script src="/static/js/app_email.js?v=20261215"></script>
- <script src="/static/js/app_contacts_crm.js?v=20261215"></script>
- <script src="/static/js/app_internal_api_n8n.js?v=20261221_vapi_tools"></script>
- <script src="/static/js/app_spreadsheet_formulas.js?v=20261113"></script>
- <script src="/static/js/app_files_sheets_sms.js?v=20261220_vapi2"></script>
- <script src="/static/js/app_automations.js?v=20261217"></script>
- <script src="/static/js/app_vapi_calls.js?v=20261221_vapi6"></script>
+ {% if 'timezone_utils' in _scripts %}<script src="/static/js/timezone_utils.js?v=20261118"></script>{% endif %}
+ {% if 'app_core' in _scripts %}<script src="/static/js/app_core.js?v=20261224_fastpopout"></script>{% endif %}
+ {% if 'app_calendar_queue' in _scripts %}<script src="/static/js/app_calendar_queue.js?v=20261224_fastpopout"></script>{% endif %}
+ {% if 'app_comments_inbox' in _scripts %}<script src="/static/js/app_comments_inbox.js?v=20261224_fastpopout"></script>{% endif %}
+ {% if 'app_post_media' in _scripts %}<script src="/static/js/app_post_media.js?v=20261113"></script>{% endif %}
+ {% if 'app_accounts_analytics' in _scripts %}<script src="/static/js/app_accounts_analytics.js?v=20261219"></script>{% endif %}
+ {% if 'app_email' in _scripts %}<script src="/static/js/app_email.js?v=20261215"></script>{% endif %}
+ {% if 'app_contacts_crm' in _scripts %}<script src="/static/js/app_contacts_crm.js?v=20261215"></script>{% endif %}
+ {% if 'app_internal_api_n8n' in _scripts %}<script src="/static/js/app_internal_api_n8n.js?v=20261221_vapi_tools"></script>{% endif %}
+ {% if 'app_spreadsheet_formulas' in _scripts %}<script src="/static/js/app_spreadsheet_formulas.js?v=20261113"></script>{% endif %}
+ {% if 'app_files_sheets_sms' in _scripts %}<script src="/static/js/app_files_sheets_sms.js?v=20261224_fastpopout"></script>{% endif %}
+ {% if 'app_automations' in _scripts %}<script src="/static/js/app_automations.js?v=20261217"></script>{% endif %}
+ {% if 'app_vapi_calls' in _scripts %}<script src="/static/js/app_vapi_calls.js?v=20261221_vapi6"></script>{% endif %}
 </body>
 </html>

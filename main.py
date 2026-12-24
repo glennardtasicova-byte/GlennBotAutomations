@@ -293,7 +293,9 @@ os.makedirs(os.path.join(STATIC_DIR, "css"), exist_ok=True)
 os.makedirs(os.path.join(STATIC_DIR, "js"), exist_ok=True)
 os.makedirs(os.path.join(TEMPLATES_DIR, "partials"), exist_ok=True)
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 app = FastAPI()
+app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=5)
 app.add_middleware(
 CORSMiddleware,
 allow_origins=["*"],
@@ -324,12 +326,20 @@ async def _dynamic_origin_auto_detect_middleware(request: Request, call_next):
  """
     Automatically tracks the live URL being used to access GlennBot (Localhost, Ngrok, Render, or any host)
     so webhooks, Internal API URLs, and n8n workflows always adapt dynamically without hardcoding.
+    Also attaches strong browser Cache-Control headers to versioned /static/* assets so popout windows
+    reuse cached JS/CSS instantly.
     """
  try:
   get_dynamic_base_url(request=request, prefer_public=True)
  except Exception:
   pass
- return await call_next(request)
+ response = await call_next(request)
+ if request.url.path.startswith("/static/") and response.status_code == 200:
+  if request.query_params.get("v"):
+   response.headers.setdefault("Cache-Control", "public, max-age=604800")
+  else:
+   response.headers.setdefault("Cache-Control", "public, max-age=3600")
+ return response
 @app.middleware("http")
 async def _admin_rbac_middleware_entry(request: Request, call_next):
  """
@@ -339,6 +349,109 @@ async def _admin_rbac_middleware_entry(request: Request, call_next):
  return await _internal_api_admin_rbac_middleware(request, call_next)
 # --- HOME PAGE (JINJA2 TEMPLATES) & STATIC ROOT ASSETS ---
 _INDEX_HTML_CACHE = {"mtime": 0.0, "content": ""}
+_ALL_DASHBOARD_VIEWS = [
+ "scheduler", "calendar", "queue", "messages", "comments", "analytics",
+ "email", "calls", "contacts", "files", "spreadsheet", "automations",
+ "postgresql", "logs",
+]
+_ALL_DASHBOARD_MODALS = [
+ "auth_api_n8n", "post_social_calendar", "meetings_email_crm_sms",
+]
+_ALL_DASHBOARD_SCRIPTS = [
+ "timezone_utils", "app_core", "app_calendar_queue", "app_comments_inbox",
+ "app_post_media", "app_accounts_analytics", "app_email", "app_contacts_crm",
+ "app_internal_api_n8n", "app_spreadsheet_formulas", "app_files_sheets_sms",
+ "app_automations", "app_vapi_calls",
+]
+
+
+def _resolve_popout_render_profile(popout_mode: str, tab: str = "") -> dict:
+ """
+    Returns the minimal safe set of HTML view partials, modal partials, and JS bundles
+    required for focused popout windows (?popout_mode=...) so SYS-01/SYS-02/SYS-03
+    popout windows skip downloading unused dashboard modules (~60-85% smaller payload).
+    Full dashboard and unrecognized modes always receive 100% of views/modals/scripts.
+    """
+ mode = str(popout_mode or "").strip().lower()
+ tab_low = str(tab or "").strip().lower()
+
+ if mode == "comment_thread":
+  return {
+   "lean": True,
+   "views": ["comments"],
+   "modals": ["post_social_calendar"],
+   "scripts": [
+    "timezone_utils", "app_core", "app_comments_inbox",
+    "app_accounts_analytics", "app_files_sheets_sms",
+   ],
+   "include_messages_delete_modal": False,
+  }
+ if mode == "message_thread":
+  return {
+   "lean": True,
+   "views": ["messages"],
+   "modals": ["post_social_calendar"],
+   "scripts": [
+    "timezone_utils", "app_core", "app_comments_inbox",
+    "app_accounts_analytics", "app_files_sheets_sms",
+   ],
+   "include_messages_delete_modal": True,
+  }
+ if mode == "workspace_view":
+  if tab_low == "scheduler":
+   return {
+    "lean": True,
+    "views": ["scheduler"],
+    "modals": ["post_social_calendar"],
+    "scripts": [
+     "timezone_utils", "app_core", "app_calendar_queue",
+     "app_post_media", "app_accounts_analytics", "app_files_sheets_sms",
+    ],
+    "include_messages_delete_modal": False,
+   }
+  if tab_low == "queue":
+   return {
+    "lean": True,
+    "views": ["queue"],
+    "modals": ["post_social_calendar"],
+    "scripts": [
+     "timezone_utils", "app_core", "app_calendar_queue",
+     "app_post_media", "app_accounts_analytics", "app_files_sheets_sms",
+    ],
+    "include_messages_delete_modal": False,
+   }
+  if tab_low == "calendar":
+   return {
+    "lean": True,
+    "views": ["calendar"],
+    "modals": ["post_social_calendar", "meetings_email_crm_sms"],
+    "scripts": [
+     "timezone_utils", "app_core", "app_calendar_queue",
+     "app_post_media", "app_accounts_analytics", "app_files_sheets_sms",
+    ],
+    "include_messages_delete_modal": False,
+   }
+  if tab_low == "contacts":
+   return {
+    "lean": True,
+    "views": ["contacts"],
+    "modals": ["meetings_email_crm_sms"],
+    "scripts": [
+     "timezone_utils", "app_core", "app_contacts_crm",
+     "app_email", "app_files_sheets_sms",
+    ],
+    "include_messages_delete_modal": False,
+   }
+
+ return {
+  "lean": False,
+  "views": list(_ALL_DASHBOARD_VIEWS),
+  "modals": list(_ALL_DASHBOARD_MODALS),
+  "scripts": list(_ALL_DASHBOARD_SCRIPTS),
+  "include_messages_delete_modal": False,
+ }
+
+
 def _build_home_auth_template_context(request: Request) -> dict:
  """
     Inspects the incoming request's signed session cookie/header on the server
@@ -350,7 +463,10 @@ def _build_home_auth_template_context(request: Request) -> dict:
   sess = _get_authenticated_dashboard_session(request)
  except Exception:
   sess = None
- is_popout = bool(str(request.query_params.get("popout_mode") or "").strip())
+ popout_mode = str(request.query_params.get("popout_mode") or "").strip()
+ popout_tab = str(request.query_params.get("tab") or "").strip()
+ is_popout = bool(popout_mode)
+ popout_profile = _resolve_popout_render_profile(popout_mode, popout_tab)
  safe_user = None
  if isinstance(sess, dict):
   is_adm = bool(sess.get("is_admin"))
@@ -374,6 +490,11 @@ def _build_home_auth_template_context(request: Request) -> dict:
  "initial_auth_authenticated": bool(safe_user),
  "initial_is_popout": is_popout,
  "initial_auth_user": safe_user,
+ "popout_lean_mode": popout_profile["lean"],
+ "popout_views": popout_profile["views"],
+ "popout_modals": popout_profile["modals"],
+ "popout_scripts": popout_profile["scripts"],
+ "popout_include_messages_delete_modal": popout_profile["include_messages_delete_modal"],
  }
 @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 async def home(request: Request):

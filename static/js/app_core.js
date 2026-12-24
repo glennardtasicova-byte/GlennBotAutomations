@@ -1,3 +1,19 @@
+  window._gbInFlightPolls = window._gbInFlightPolls || {
+   scheduled: false,
+   comments: false,
+   conversations: false,
+   emailRealtime: false,
+   emailInbox: false
+  };
+  async function _gbFetchWithTimeout(url, options = {}, timeoutMs = 8500) {
+   const controller = new AbortController();
+   const timerId = setTimeout(() => controller.abort(), timeoutMs);
+   try {
+    return await fetch(url, { ...options, signal: controller.signal });
+   } finally {
+    clearTimeout(timerId);
+   }
+  }
   let objectUrls = [];
   let fbPagesList = [];
   let igPagesList = [];
@@ -333,20 +349,31 @@
    }
    applyUserSettingsToDOM();
    // Fetch latest per-account settings from Cloudinary if not already provided
-   if (!preloadedServerSettings && window.gbCurrentAuthUser) {
-    try {
-     const res = await fetch('/api/user/settings');
-     const data = await res.json();
-     if (res.ok && data && data.status === 'success' && data.settings) {
-      userSettings = Object.assign({}, DEFAULT_USER_SETTINGS, data.settings);
-      try {
-       localStorage.setItem(getActiveSettingsStorageKey(), JSON.stringify(userSettings));
-      } catch (_) {}
-      updateSettingsProfileBannerUI(data.account_label || '', 'synced');
-      applyUserSettingsToDOM();
+   const isGuestPortfolioPopout = Boolean(
+    window.gbCurrentAuthUser && window.gbCurrentAuthUser.user_id === 'portfolio_live_view'
+   );
+   if (!preloadedServerSettings && window.gbCurrentAuthUser && !isGuestPortfolioPopout) {
+    const syncRemoteSettings = async () => {
+     try {
+      const res = await fetch('/api/user/settings');
+      const data = await res.json();
+      if (res.ok && data && data.status === 'success' && data.settings) {
+       userSettings = Object.assign({}, DEFAULT_USER_SETTINGS, data.settings);
+       try {
+        localStorage.setItem(getActiveSettingsStorageKey(), JSON.stringify(userSettings));
+       } catch (_) {}
+       updateSettingsProfileBannerUI(data.account_label || '', 'synced');
+       applyUserSettingsToDOM();
+      }
+     } catch (err) {
+      console.warn("Could not fetch user settings from Cloudinary:", err);
      }
-    } catch (err) {
-     console.warn("Could not fetch user settings from Cloudinary:", err);
+    };
+    const isPopoutBoot = Boolean(window.gbActivePopoutMode || (window.__GB_INITIAL_AUTH__ && window.__GB_INITIAL_AUTH__.is_popout));
+    if (isPopoutBoot) {
+     syncRemoteSettings();
+    } else {
+     await syncRemoteSettings();
     }
    }
   }

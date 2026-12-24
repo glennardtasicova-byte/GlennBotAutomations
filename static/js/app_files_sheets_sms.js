@@ -3872,8 +3872,9 @@
   async function initializeGlennBotDashboardDataOnce() {
    if (window.gbDashboardInitialized) return;
    window.gbDashboardInitialized = true;
-   loadUserSettings();
-   initCalendarControls();
+   if (typeof initCalendarControls === 'function') {
+    initCalendarControls();
+   }
    // If this window was opened via an "Expanded View" OAuth-style popup URL (?popout_mode=...), immediately apply the focused layout!
    const isPopoutWindow = typeof applyGlennBotPopoutModeIfPresent === 'function'
     ? await applyGlennBotPopoutModeIfPresent()
@@ -3894,39 +3895,41 @@
    if (window.gbActivePopoutMode === 'workspace_view') {
     const targetTab = String((window.gbActivePopoutParams && window.gbActivePopoutParams.tab) || activeTab || 'scheduler').trim();
     if (targetTab === 'scheduler') {
-     await fetchSocialAccounts();
-     fetchVaultFiles(false);
+     await Promise.allSettled([
+      typeof fetchSocialAccounts === 'function' ? fetchSocialAccounts() : Promise.resolve(),
+      typeof fetchVaultFiles === 'function' ? fetchVaultFiles(false) : Promise.resolve()
+     ]);
     } else if (targetTab === 'queue') {
      await Promise.allSettled([
-      fetchScheduledPosts(),
-      fetchSocialAccounts()
+      typeof fetchScheduledPosts === 'function' ? fetchScheduledPosts() : Promise.resolve(),
+      typeof fetchSocialAccounts === 'function' ? fetchSocialAccounts() : Promise.resolve()
      ]);
     } else if (targetTab === 'calendar') {
      await Promise.allSettled([
-      fetchScheduledPosts(),
-      fetchSocialAccounts(),
+      typeof fetchScheduledPosts === 'function' ? fetchScheduledPosts() : Promise.resolve(),
+      typeof fetchSocialAccounts === 'function' ? fetchSocialAccounts() : Promise.resolve(),
       typeof fetchComposioCalendarAccounts === 'function' ? fetchComposioCalendarAccounts(false) : Promise.resolve(),
       typeof fetchComposioCalendarEvents === 'function' ? fetchComposioCalendarEvents(false) : Promise.resolve()
      ]);
     } else if (targetTab === 'email') {
-     await pollRealtimeEmailWebhookEvents();
-     await fetchEmailAccounts(false);
+     if (typeof pollRealtimeEmailWebhookEvents === 'function') await pollRealtimeEmailWebhookEvents();
+     if (typeof fetchEmailAccounts === 'function') await fetchEmailAccounts(false);
     } else if (targetTab === 'calls') {
      if (typeof initCallsHubView === 'function') {
       initCallsHubView();
      }
     } else if (targetTab === 'comments') {
-     await fetchComments(false);
+     if (typeof fetchComments === 'function') await fetchComments(false);
     } else if (targetTab === 'messages') {
-     await fetchConversations(false);
+     if (typeof fetchConversations === 'function') await fetchConversations(false);
     } else if (targetTab === 'analytics') {
-     await fetchAnalyticsData(false);
+     if (typeof fetchAnalyticsData === 'function') await fetchAnalyticsData(false);
     } else if (targetTab === 'contacts') {
-     await fetchCrmContacts(false);
+     if (typeof fetchCrmContacts === 'function') await fetchCrmContacts(false);
     } else if (targetTab === 'files') {
-     await fetchVaultFiles(false);
+     if (typeof fetchVaultFiles === 'function') await fetchVaultFiles(false);
     } else if (targetTab === 'spreadsheet') {
-     await fetchSavedSpreadsheets(false);
+     if (typeof fetchSavedSpreadsheets === 'function') await fetchSavedSpreadsheets(false);
     }
     return;
    }
@@ -3992,21 +3995,39 @@
    if (ssrAuth && ssrAuth.authenticated && ssrAuth.user) {
     await unlockGlennBotDashboardWithSession(null, ssrAuth.user);
     hydrateFromSessionEndpoint(true);
+   } else if (isHeadlessPopout) {
+    // Fast Popout Boot: unlock immediately in guest portfolio_live_view mode without blocking on /api/auth/session.
+    // If a stored localStorage token exists, hydrate role/settings asynchronously in the background.
+    let hasStoredAuthToken = false;
+    try {
+     hasStoredAuthToken = Boolean(localStorage.getItem('gb_auth_session_token'));
+    } catch (_) {}
+    await unlockGlennBotDashboardWithSession(null, {
+     role: 'client',
+     is_admin: false,
+     can_access_internal_api: false,
+     user_id: 'portfolio_live_view',
+     display_name: 'Portfolio Live View'
+    });
+    if (hasStoredAuthToken) {
+     hydrateFromSessionEndpoint(true);
+    }
    } else {
     await hydrateFromSessionEndpoint(false);
    }
    setInterval(() => {
     if (!window.gbCurrentAuthUser || window.gbActivePopoutMode === 'comment_thread' || window.gbActivePopoutMode === 'message_thread') return;
     if (activeTab === 'calendar' || activeTab === 'queue') {
-     fetchScheduledPosts();
+     if (typeof fetchScheduledPosts === 'function') fetchScheduledPosts();
     } else if (activeTab === 'analytics') {
-     fetchAnalyticsData(false);
+     if (typeof fetchAnalyticsData === 'function') fetchAnalyticsData(false);
     }
    }, 15000);
    // Quota-Safe Background Email Inbox Sync (every 15s) + Fast Webhook Event Queue Listener (every 3s)
    setInterval(async () => {
     if (!window.gbCurrentAuthUser || window.gbActivePopoutMode === 'comment_thread' || window.gbActivePopoutMode === 'message_thread') return;
     if (window.gbActivePopoutMode === 'workspace_view' && activeTab !== 'email') return;
+    if (typeof emailAccountsList === 'undefined' || typeof refreshActiveEmailInbox !== 'function') return;
     if (!activeEmailAccountId && Array.isArray(emailAccountsList) && emailAccountsList.length > 0) {
      activeEmailAccountId = emailAccountsList[0].id;
     }
@@ -4017,7 +4038,9 @@
    setInterval(async () => {
     if (!window.gbCurrentAuthUser || window.gbActivePopoutMode === 'comment_thread' || window.gbActivePopoutMode === 'message_thread') return;
     if (window.gbActivePopoutMode === 'workspace_view' && activeTab !== 'email') return;
-    await pollRealtimeEmailWebhookEvents();
+    if (typeof pollRealtimeEmailWebhookEvents === 'function') {
+     await pollRealtimeEmailWebhookEvents();
+    }
    }, 3000);
    // Fast Non-Blocking Real-Time Polling for Comments & Messages (scoped in Popout Windows so hidden tabs never saturate proxy bandwidth)
    let lastActivityPollTs = Date.now();
@@ -4038,10 +4061,10 @@
       (mode === 'workspace_view' && activeTab === 'messages') ||
       !mode
      );
-     if (shouldPollComments) {
+     if (shouldPollComments && typeof fetchComments === 'function') {
       fetchComments(false);
      }
-     if (shouldPollMessages) {
+     if (shouldPollMessages && typeof fetchConversations === 'function') {
       fetchConversations(false);
      }
     }
@@ -4061,17 +4084,19 @@
       (mode === 'workspace_view' && activeTab === 'messages') ||
       !mode
      );
-     if (shouldPollComments) {
+     if (shouldPollComments && typeof fetchComments === 'function') {
       fetchComments(false);
      }
-     if (shouldPollMessages) {
+     if (shouldPollMessages && typeof fetchConversations === 'function') {
       fetchConversations(false);
      }
      if (!mode || (mode === 'workspace_view' && activeTab === 'email') || mode === 'email_view') {
-      if (activeEmailAccountId) {
+      if (typeof activeEmailAccountId !== 'undefined' && activeEmailAccountId && typeof refreshActiveEmailInbox === 'function') {
        refreshActiveEmailInbox(false, true);
       }
-      pollRealtimeEmailWebhookEvents();
+      if (typeof pollRealtimeEmailWebhookEvents === 'function') {
+       pollRealtimeEmailWebhookEvents();
+      }
      }
     }
    });

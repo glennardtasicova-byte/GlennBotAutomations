@@ -12,15 +12,19 @@
    const navUnreadBadge = document.getElementById('comments-unread-badge');
    const navTotalBadge = document.getElementById('comments-total-badge');
    const headerPill = document.getElementById('comments-header-unread-pill');
-   navTotalBadge.textContent = totalCount;
+   if (navTotalBadge) navTotalBadge.textContent = totalCount;
    if (unreadCount > 0) {
-    navUnreadBadge.textContent = `${unreadCount} new`;
-    navUnreadBadge.classList.remove('hidden');
-    headerPill.textContent = `${unreadCount} Unread`;
-    headerPill.classList.remove('hidden');
+    if (navUnreadBadge) {
+     navUnreadBadge.textContent = `${unreadCount} new`;
+     navUnreadBadge.classList.remove('hidden');
+    }
+    if (headerPill) {
+     headerPill.textContent = `${unreadCount} Unread`;
+     headerPill.classList.remove('hidden');
+    }
    } else {
-    navUnreadBadge.classList.add('hidden');
-    headerPill.classList.add('hidden');
+    if (navUnreadBadge) navUnreadBadge.classList.add('hidden');
+    if (headerPill) headerPill.classList.add('hidden');
    }
   }
   function getGroupedPostNotifications() {
