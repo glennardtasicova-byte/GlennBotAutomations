@@ -11,6 +11,12 @@
   let automationsCanvasIsActive = true;
   let automationsCanvasSelectedNodeName = '';
   let automationsCanvasLastTraceByNode = {};
+  let automationsCanvasLastEdgesTaken = [];
+  let automationsCanvasViewMode = 'editor'; // 'editor' | 'executions'
+  let automationsExecAutoRefresh = true;
+  let automationsExecStatusFilter = 'all'; // 'all' | 'running' | 'success' | 'error'
+  let automationsExecOnlyCurrentWf = true;
+  let automationsSelectedExecId = '';
   let automationsCanvasZoom = 1;
   let automationsCanvasPanX = 30;
   let automationsCanvasPanY = 30;
@@ -40,7 +46,7 @@
    if (fsNameInput) fsNameInput.readOnly = readOnly;
    if (rawJsonArea) rawJsonArea.readOnly = readOnly;
    const runsTabBtn = document.getElementById('auto-insp-tab-runs');
-   if (runsTabBtn) runsTabBtn.classList.toggle('hidden', readOnly);
+   if (runsTabBtn) runsTabBtn.classList.remove('hidden');
   }
   function guardAutomationsReadOnlyAction() {
    if (isAutomationsCanvasReadOnly()) {
@@ -83,7 +89,7 @@
   }
   let automationsCanvasLivePollTimer = null;
   let automationsCanvasLastSeenExecId = '';
-  async function initAutomationsCanvasView() {
+   async function initAutomationsCanvasView() {
    try {
     const res = await fetch('/api/automations/workflows');
     const data = await res.json();
@@ -96,44 +102,322 @@
      }
      renderAutomationsSavedWorkflowSelect();
      renderAutomationsExecutionHistoryPane();
+     renderAutomationsExecutionsLeftSidebar();
     }
    } catch (e) {
     console.warn('Automations canvas init warning:', e);
    }
    applyAutomationsCanvasReadOnlyUI();
+   syncAutomationsViewModeUI();
    renderAutomationsCanvasAll();
    if (!automationsCanvasLivePollTimer) {
-    automationsCanvasLivePollTimer = setInterval(pollAutomationsCanvasLiveExecutions, 3000);
+    automationsCanvasLivePollTimer = setInterval(pollAutomationsCanvasLiveExecutions, 2000);
    }
   }
-  async function pollAutomationsCanvasLiveExecutions() {
-   if (typeof activeTab !== 'undefined' && activeTab !== 'automations') return;
+  function formatAutomationsExecDuration(ms) {
+   const n = Number(ms);
+   if (!Number.isFinite(n) || n < 0) return '0.000s';
+   return (n / 1000).toFixed(3) + 's';
+  }
+  function formatAutomationsExecDisplayTime(exec) {
+   if (exec && exec.display_time) return String(exec.display_time);
+   const raw = exec && (exec.started_at || exec.timestamp);
+   if (!raw) return 'Just now';
    try {
-    const res = await fetch('/api/automations/workflows');
-    const data = await res.json();
-    if (data.status === 'success' && Array.isArray(data.execution_history)) {
-     automationsCanvasExecutionHistory = data.execution_history;
-     const latest = automationsCanvasExecutionHistory[0];
-     if (latest && latest.execution_id && String(latest.execution_id) !== automationsCanvasLastSeenExecId) {
-      automationsCanvasLastSeenExecId = String(latest.execution_id);
-      if (automationsCanvasCurrentJson && Array.isArray(latest.trace)) {
-       automationsCanvasLastTraceByNode = {};
-       latest.trace.forEach(step => {
-        automationsCanvasLastTraceByNode[step.node_name] = step;
+    const d = new Date(raw);
+    if (!isNaN(d.getTime())) {
+     const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+     const pad = v => String(v).padStart(2, '0');
+     return `${months[d.getMonth()]} ${pad(d.getDate())}, ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+   } catch (_e) {}
+   return String(raw).slice(0, 19);
+  }
+  function inferAutomationsEdgesTakenFromTrace(exec) {
+   if (exec && Array.isArray(exec.edges_taken) && exec.edges_taken.length > 0) {
+    return exec.edges_taken;
+   }
+   if (!exec || !Array.isArray(exec.trace) || !automationsCanvasCurrentJson || !automationsCanvasCurrentJson.connections) {
+    return [];
+   }
+   const traceMap = {};
+   exec.trace.forEach(step => {
+    if (step && step.node_name) traceMap[step.node_name] = step;
+   });
+   const inferred = [];
+   const conns = automationsCanvasCurrentJson.connections || {};
+   Object.keys(conns).forEach(srcName => {
+    const srcStep = traceMap[srcName];
+    if (!srcStep || srcStep.status === 'error') return;
+    const branches = (conns[srcName] && conns[srcName].main) || [];
+    branches.forEach((branchEdges, bIdx) => {
+     if (!Array.isArray(branchEdges)) return;
+     if (srcStep.branch_taken === 'true' && bIdx !== 0) return;
+     if (srcStep.branch_taken === 'false' && bIdx !== 1) return;
+     branchEdges.forEach(edge => {
+      if (edge && edge.node && traceMap[edge.node]) {
+       const dstStep = traceMap[edge.node];
+       inferred.push({
+        from: srcName,
+        to: edge.node,
+        branch_index: bIdx,
+        items_count: Number(dstStep.items_count || 1),
+        status: dstStep.status || 'success'
        });
-       const summaryEl = document.getElementById('auto-canvas-last-trace-summary');
-       if (summaryEl) {
-        const badgeColor = latest.status === 'success' ? 'text-emerald-300' : 'text-rose-300';
-        summaryEl.innerHTML = `
- <span class="${badgeColor} font-extrabold">● Live Run (${escapeHtml(latest.event_type)}): ${latest.steps_count} nodes executed in ${latest.duration_ms}ms</span>
- <span class="text-slate-400">• ${(latest.trace || []).map(t => `${escapeHtml(t.node_name)} (${t.status === 'success' ? '✓' : '✕'})`).join(' → ')}</span>
-                                `;
-       }
-       renderAutomationsCanvasNodesAndEdges();
       }
-      renderAutomationsExecutionHistoryPane();
-      if (!latest.is_test_run) {
+     });
+    });
+   });
+   return inferred;
+  }
+  function getFilteredAutomationsExecutions() {
+   const list = Array.isArray(automationsCanvasExecutionHistory) ? automationsCanvasExecutionHistory : [];
+   const curWfId = String(automationsCanvasCurrentId || '').trim();
+   const curWfName = String((automationsCanvasCurrentJson && automationsCanvasCurrentJson.name) || '').trim().toLowerCase();
+   return list.filter(ex => {
+    if (!ex || typeof ex !== 'object') return false;
+    const st = String(ex.status || 'success').toLowerCase();
+    if (automationsExecStatusFilter !== 'all' && st !== automationsExecStatusFilter) return false;
+    if (automationsExecOnlyCurrentWf && automationsCanvasCurrentJson) {
+     const exId = String(ex.workflow_id || '').trim();
+     const exName = String(ex.workflow_name || '').trim().toLowerCase();
+     const matchesId = Boolean(curWfId && exId && curWfId === exId);
+     const matchesName = Boolean(curWfName && exName && (exName === curWfName || exName.includes(curWfName) || curWfName.includes(exName)));
+     if (!matchesId && !matchesName) return false;
+    }
+    return true;
+   });
+  }
+  function syncAutomationsExecutionsLiveBadge() {
+   const list = Array.isArray(automationsCanvasExecutionHistory) ? automationsCanvasExecutionHistory : [];
+   const runningCount = list.filter(e => String(e && e.status || '').toLowerCase() === 'running').length;
+   const errorCount = list.filter(e => String(e && e.status || '').toLowerCase() === 'error').length;
+   ['auto-mode-exec-live-badge', 'auto-fs-mode-exec-live-badge'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (runningCount > 0) {
+     el.textContent = `${runningCount} LIVE`;
+     el.className = 'inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-sky-500/25 text-sky-300 border border-sky-400/50 animate-pulse';
+    } else if (list.length > 0) {
+     el.textContent = String(list.length);
+     el.className = errorCount > 0
+      ? 'inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-zinc-700 text-zinc-200'
+      : 'inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-300';
+    } else {
+     el.classList.add('hidden');
+    }
+   });
+  }
+  function applyAutomationsExecutionRunToCanvas(exec) {
+   automationsCanvasLastTraceByNode = {};
+   automationsCanvasLastEdgesTaken = [];
+   const summaryEl = document.getElementById('auto-canvas-last-trace-summary');
+   if (!exec) {
+    if (summaryEl) {
+     summaryEl.innerHTML = `<span class="text-zinc-400">Select an execution in the left panel to inspect node-by-node status.</span>`;
+    }
+    renderAutomationsCanvasNodesAndEdges();
+    renderAutomationsNodeInspector();
+    return;
+   }
+   automationsSelectedExecId = String(exec.execution_id || '');
+   (exec.trace || []).forEach(step => {
+    if (step && step.node_name) {
+     automationsCanvasLastTraceByNode[step.node_name] = step;
+    }
+   });
+   automationsCanvasLastEdgesTaken = inferAutomationsEdgesTakenFromTrace(exec);
+   if (summaryEl) {
+    const st = String(exec.status || 'success').toLowerCase();
+    const badgeColor = st === 'running' ? 'text-sky-300' : (st === 'success' ? 'text-emerald-300' : 'text-rose-300');
+    const stText = st === 'running'
+     ? `Running live (${exec.steps_count || (exec.trace || []).length} nodes so far)`
+     : (st === 'success'
+      ? `Succeeded in ${formatAutomationsExecDuration(exec.duration_ms)}`
+      : `Error in ${formatAutomationsExecDuration(exec.duration_ms)}`);
+    summaryEl.innerHTML = `
+     <span class="${badgeColor} font-extrabold">● ${escapeHtml(formatAutomationsExecDisplayTime(exec))} — ${stText}</span>
+     <span class="text-zinc-400">• ${(exec.trace || []).map(t => `${escapeHtml(t.node_name)} (${t.status === 'success' ? '✓' : (t.status === 'running' ? '⟳' : '✕')})`).join(' → ')}</span>
+    `;
+   }
+   renderAutomationsCanvasNodesAndEdges();
+   renderAutomationsNodeInspector();
+  }
+  function selectAutomationsExecutionRun(execId) {
+   const targetId = String(execId || '');
+   const found = (automationsCanvasExecutionHistory || []).find(e => String(e && e.execution_id || '') === targetId);
+   if (!found) return;
+   automationsSelectedExecId = targetId;
+   if (automationsCanvasViewMode !== 'executions') {
+    automationsCanvasViewMode = 'executions';
+    syncAutomationsViewModeUI();
+   }
+   // If this execution belongs to a different saved workflow and user wants to inspect it, load that workflow if available
+   if (found.workflow_id && automationsCanvasCurrentId !== found.workflow_id) {
+    const wfRec = (automationsCanvasSavedWorkflows || []).find(w => String(w.id || '') === String(found.workflow_id));
+    if (wfRec && wfRec.workflow_json) {
+     unlockAndLoadJsonIntoAutomationsCanvas(wfRec.workflow_json, {
+      id: wfRec.id,
+      name: wfRec.name,
+      active: wfRec.active,
+      preserveExecSelection: targetId
+     });
+    }
+   }
+   applyAutomationsExecutionRunToCanvas(found);
+   renderAutomationsExecutionsLeftSidebar();
+  }
+  function syncAutomationsViewModeUI() {
+   const isExec = automationsCanvasViewMode === 'executions';
+   ['auto-mode-tab-editor', 'auto-fs-mode-tab-editor'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+     el.classList.toggle('is-active', !isExec);
+     el.setAttribute('aria-selected', String(!isExec));
+    }
+   });
+   ['auto-mode-tab-executions', 'auto-fs-mode-tab-executions'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+     el.classList.toggle('is-active', isExec);
+     el.setAttribute('aria-selected', String(isExec));
+    }
+   });
+   const sidebar = document.getElementById('auto-canvas-executions-sidebar');
+   if (sidebar) sidebar.classList.toggle('hidden', !isExec);
+   const vp = document.getElementById('auto-canvas-viewport');
+   if (vp) vp.classList.toggle('is-executions-mode', isExec);
+   syncAutomationsExecutionsLiveBadge();
+  }
+  async function setAutomationsCanvasViewMode(mode) {
+   const nextMode = mode === 'executions' ? 'executions' : 'editor';
+   automationsCanvasViewMode = nextMode;
+   syncAutomationsViewModeUI();
+   if (nextMode === 'executions') {
+    await pollAutomationsCanvasLiveExecutions(true);
+    const filtered = getFilteredAutomationsExecutions();
+    const currentSelected = filtered.find(e => String(e.execution_id || '') === automationsSelectedExecId);
+    const toApply = currentSelected || filtered[0] || automationsCanvasExecutionHistory[0] || null;
+    applyAutomationsExecutionRunToCanvas(toApply);
+    renderAutomationsExecutionsLeftSidebar();
+    setTimeout(fitAutomationsCanvasNodesToViewport, 35);
+   } else {
+    renderAutomationsCanvasNodesAndEdges();
+    renderAutomationsNodeInspector();
+    setTimeout(fitAutomationsCanvasNodesToViewport, 35);
+   }
+  }
+  function toggleAutomationsExecAutoRefresh(checked) {
+   automationsExecAutoRefresh = (checked === undefined) ? !automationsExecAutoRefresh : Boolean(checked);
+   const track = document.getElementById('auto-exec-autorefresh-track');
+   if (track) track.classList.toggle('is-on', automationsExecAutoRefresh);
+   if (automationsExecAutoRefresh) {
+    pollAutomationsCanvasLiveExecutions(true);
+   }
+  }
+  function toggleAutomationsExecFilterMenu(e) {
+   if (e) e.stopPropagation();
+   const pop = document.getElementById('auto-exec-filter-popover');
+   if (pop) pop.classList.toggle('is-open');
+  }
+  function setAutomationsExecStatusFilter(status) {
+   automationsExecStatusFilter = ['all', 'running', 'success', 'error'].includes(status) ? status : 'all';
+   const btn = document.getElementById('auto-exec-filter-btn');
+   if (btn) btn.classList.toggle('is-filtered', automationsExecStatusFilter !== 'all');
+   const pop = document.getElementById('auto-exec-filter-popover');
+   if (pop) pop.classList.remove('is-open');
+   renderAutomationsExecutionsLeftSidebar();
+  }
+  function toggleAutomationsExecScopeCurrentWf(checked) {
+   automationsExecOnlyCurrentWf = (checked === undefined) ? !automationsExecOnlyCurrentWf : Boolean(checked);
+   const icon = document.getElementById('auto-exec-scope-icon');
+   if (icon) {
+    icon.className = automationsExecOnlyCurrentWf
+     ? 'fas fa-check-square text-pink-400 w-3.5'
+     : 'far fa-square text-zinc-500 w-3.5';
+   }
+   renderAutomationsExecutionsLeftSidebar();
+  }
+  function renderAutomationsExecutionsLeftSidebar() {
+   syncAutomationsExecutionsLiveBadge();
+   const listEl = document.getElementById('auto-exec-sidebar-list');
+   const track = document.getElementById('auto-exec-autorefresh-track');
+   const scopeIcon = document.getElementById('auto-exec-scope-icon');
+   if (track) track.classList.toggle('is-on', Boolean(automationsExecAutoRefresh));
+   if (scopeIcon) {
+    scopeIcon.className = automationsExecOnlyCurrentWf
+     ? 'fas fa-check-square text-pink-400 w-3.5'
+     : 'far fa-square text-zinc-500 w-3.5';
+   }
+   if (!listEl) return;
+   const filtered = getFilteredAutomationsExecutions();
+   if (!filtered.length) {
+    const totalAll = (automationsCanvasExecutionHistory || []).length;
+    listEl.innerHTML = `
+     <div class="p-4 text-center text-[11px] text-zinc-500">
+      <i class="fas fa-history text-base mb-1.5 block opacity-60"></i>
+      <div class="font-semibold text-zinc-400">No executions found</div>
+      <div class="mt-1">${totalAll > 0 && automationsExecOnlyCurrentWf ? 'Try unchecking "Current Workflow Only" in Filter to see all workflows.' : 'Trigger a workflow or click Test Run to watch live node checks.'}</div>
+     </div>
+    `;
+    return;
+   }
+   listEl.innerHTML = filtered.map(ex => {
+    const exId = String(ex.execution_id || '');
+    const st = String(ex.status || 'success').toLowerCase();
+    const rowStatusCls = st === 'running' ? 'is-running' : (st === 'error' ? 'is-error' : 'is-success');
+    const isSelected = exId && exId === automationsSelectedExecId;
+    const durText = formatAutomationsExecDuration(ex.duration_ms);
+    const subtitle = st === 'running'
+     ? `<span class="text-sky-300 font-semibold"><i class="fas fa-circle-notch fa-spin mr-1 text-[10px]"></i>Running (${ex.steps_count || (ex.trace || []).length} steps)...</span>`
+     : (st === 'error'
+      ? `<span class="text-rose-400 font-semibold">Error in ${durText}</span>`
+      : `Succeeded in ${durText}`);
+    const wfLine = !automationsExecOnlyCurrentWf && ex.workflow_name
+     ? `<div class="mt-1 text-[10px] text-zinc-500 truncate">${escapeHtml(ex.workflow_name)}</div>`
+     : '';
+    return `
+     <div class="n8n-exec-row ${rowStatusCls}${isSelected ? ' is-active' : ''}"
+      data-exec-id="${escapeHtml(exId)}"
+      onclick="selectAutomationsExecutionRun('${escapeHtml(exId)}')">
+      <div class="n8n-exec-row-time">${escapeHtml(formatAutomationsExecDisplayTime(ex))}</div>
+      <div class="n8n-exec-row-meta">${subtitle}</div>
+      ${wfLine}
+     </div>
+    `;
+   }).join('');
+  }
+  async function pollAutomationsCanvasLiveExecutions(forceFetch = false) {
+   if (!forceFetch && typeof activeTab !== 'undefined' && activeTab !== 'automations') return;
+   if (!forceFetch && !automationsExecAutoRefresh) return;
+   try {
+    const res = await fetch('/api/automations/executions?limit=80');
+    const data = await res.json();
+    if (data.status === 'success' && Array.isArray(data.executions)) {
+     const prevSelected = (automationsCanvasExecutionHistory || []).find(e => String(e.execution_id || '') === automationsSelectedExecId);
+     const prevSelectedSig = prevSelected ? `${prevSelected.status}|${prevSelected.steps_count}|${prevSelected.duration_ms}` : '';
+     automationsCanvasExecutionHistory = data.executions;
+     const latest = automationsCanvasExecutionHistory[0];
+     const isNewRun = Boolean(latest && latest.execution_id && String(latest.execution_id) !== automationsCanvasLastSeenExecId);
+     if (isNewRun) {
+      automationsCanvasLastSeenExecId = String(latest.execution_id);
+      if (!latest.is_test_run && typeof showToast === 'function') {
        showToast(`⚡ Live Automation Triggered (${latest.event_type}): "${latest.workflow_name}"!`);
+      }
+     }
+     renderAutomationsExecutionsLeftSidebar();
+     renderAutomationsExecutionHistoryPane();
+     if (automationsCanvasViewMode === 'executions' && automationsCanvasCurrentJson) {
+      const filtered = getFilteredAutomationsExecutions();
+      let selectedObj = filtered.find(e => String(e.execution_id || '') === automationsSelectedExecId);
+      if (!selectedObj && isNewRun) {
+       selectedObj = filtered[0] || latest;
+      }
+      if (selectedObj) {
+       const nextSig = `${selectedObj.status}|${selectedObj.steps_count}|${selectedObj.duration_ms}`;
+       if (isNewRun || nextSig !== prevSelectedSig || String(selectedObj.execution_id) !== automationsSelectedExecId) {
+        applyAutomationsExecutionRunToCanvas(selectedObj);
+       }
       }
      }
     }
@@ -250,7 +534,20 @@
    wfJson.active = automationsCanvasIsActive;
    automationsCanvasCurrentJson = wfJson;
    automationsCanvasLastTraceByNode = {};
+   automationsCanvasLastEdgesTaken = [];
+   if (!meta.preserveExecSelection) {
+    automationsSelectedExecId = '';
+   }
    automationsCanvasSelectedNodeName = wfJson.nodes.length > 0 ? wfJson.nodes[0].name : '';
+   if (typeof renderAutomationsExecutionsLeftSidebar === 'function') {
+    renderAutomationsExecutionsLeftSidebar();
+    if (automationsCanvasViewMode === 'executions' && !meta.preserveExecSelection) {
+     const filtered = getFilteredAutomationsExecutions();
+     if (filtered.length > 0) {
+      applyAutomationsExecutionRunToCanvas(filtered[0]);
+     }
+    }
+   }
    // Reset viewport so all nodes are cleanly centered and fitted
    if (wfJson.nodes.length > 0) {
     const minX = Math.min(...wfJson.nodes.map(n => Number(n.position[0]) || 0));
@@ -934,12 +1231,33 @@
    });
    const NODE_W = 92;
    const NODE_H = 92;
-   // 1. Render Authentic n8n Neutral-Gray Bezier Edges & Crisp Arrowheads
+   const showExecTrace = automationsCanvasViewMode === 'executions';
+   const takenEdgeMap = {};
+   if (showExecTrace && Array.isArray(automationsCanvasLastEdgesTaken)) {
+    automationsCanvasLastEdgesTaken.forEach(te => {
+     if (te && te.from && te.to) {
+      const key = `${te.from}>>>${te.to}>>>${Number(te.branch_index || 0)}`;
+      takenEdgeMap[key] = te;
+      const fallbackKey = `${te.from}>>>${te.to}`;
+      if (!takenEdgeMap[fallbackKey]) takenEdgeMap[fallbackKey] = te;
+     }
+    });
+   }
+   // 1. Render Authentic n8n Neutral-Gray / Green Execution Bezier Edges & Crisp Arrowheads
    let edgeCount = 0;
    let svgHtml = `
     <defs>
      <marker id="n8n-arrow-gray" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
       <path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="#858891" />
+     </marker>
+     <marker id="n8n-arrow-green" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="#2ecc71" />
+     </marker>
+     <marker id="n8n-arrow-red" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="#ef4444" />
+     </marker>
+     <marker id="n8n-arrow-cyan" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="#38bdf8" />
      </marker>
     </defs>
    `;
@@ -962,11 +1280,39 @@
       const dist = Math.abs(x2 - x1);
       const dx = Math.max(48, Math.min(160, dist * 0.45));
       const pathD = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-      const strokeOpacity = (srcNode.disabled || dstNode.disabled) ? '0.38' : '0.92';
-      svgHtml += `<path d="${pathD}" fill="none" stroke="#858891" stroke-width="2" stroke-opacity="${strokeOpacity}" marker-end="url(#n8n-arrow-gray)" />`;
+      const takenEdge = showExecTrace
+       ? (takenEdgeMap[`${srcName}>>>${edge.node}>>>${branchIdx}`] || (!srcMeta.isIf ? takenEdgeMap[`${srcName}>>>${edge.node}`] : null))
+       : null;
+      const dstTrace = showExecTrace ? automationsCanvasLastTraceByNode[edge.node] : null;
+      let edgeStroke = '#858891';
+      let markerId = 'n8n-arrow-gray';
+      let strokeWidth = '2';
+      if (takenEdge) {
+       const edgeSt = String((dstTrace && dstTrace.status) || takenEdge.status || 'success').toLowerCase();
+       if (edgeSt === 'error') {
+        edgeStroke = '#ef4444';
+        markerId = 'n8n-arrow-red';
+       } else if (edgeSt === 'running') {
+        edgeStroke = '#38bdf8';
+        markerId = 'n8n-arrow-cyan';
+       } else {
+        edgeStroke = '#2ecc71';
+        markerId = 'n8n-arrow-green';
+       }
+       strokeWidth = '2.2';
+      }
+      const strokeOpacity = (srcNode.disabled || dstNode.disabled) ? '0.38' : '0.94';
+      svgHtml += `<path d="${pathD}" fill="none" stroke="${edgeStroke}" stroke-width="${strokeWidth}" stroke-opacity="${strokeOpacity}" marker-end="url(#${markerId})" />`;
+      if (takenEdge) {
+       const itemsCount = Number(takenEdge.items_count || 1);
+       const itemLbl = itemsCount === 1 ? '1 item' : `${itemsCount} items`;
+       const midX = (x1 + x2) / 2;
+       const midY = (y1 + y2) / 2 - 7;
+       svgHtml += `<text x="${midX}" y="${midY}" text-anchor="middle" fill="#a1a1aa" font-size="9.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif" style="paint-order:stroke;stroke:#1a1a1a;stroke-width:5px;stroke-linejoin:round;">${itemLbl}</text>`;
+      }
       if (srcMeta.isIf) {
        const lbl = branchIdx === 0 ? 'true' : 'false';
-       svgHtml += `<text x="${x1 + 11}" y="${y1 + 3.5}" fill="#a1a1aa" font-size="10.5" font-weight="500" font-family="system-ui, -apple-system, sans-serif" style="paint-order:stroke;stroke:#1a1a1a;stroke-width:5px;stroke-linejoin:round;">${lbl}</text>`;
+       svgHtml += `<text x="${x1 + 11}" y="${y1 + 3.5}" fill="${takenEdge ? '#d4d4d8' : '#a1a1aa'}" font-size="10.5" font-weight="500" font-family="system-ui, -apple-system, sans-serif" style="paint-order:stroke;stroke:#1a1a1a;stroke-width:5px;stroke-linejoin:round;">${lbl}</text>`;
       } else if (srcMeta.isTrigger && branchIdx === 0 && outgoingCountMap[srcName] === 1) {
        const methodLbl = String((srcNode.parameters && srcNode.parameters.httpMethod) || 'POST').toUpperCase();
        svgHtml += `<text x="${x1 + 12}" y="${y1 + 3.5}" fill="#a1a1aa" font-size="9.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif" style="paint-order:stroke;stroke:#1a1a1a;stroke-width:5px;stroke-linejoin:round;">${escapeHtml(methodLbl)}</text>`;
@@ -984,19 +1330,23 @@
     const isSelected = automationsCanvasSelectedNodeName === node.name;
     const isDisabled = Boolean(node.disabled);
     const isMenuOpen = automationsCanvasOpenMenuNode === node.name || automationsCanvasOpenLeafAddNode === node.name;
-    const traceInfo = automationsCanvasLastTraceByNode[node.name];
+    const traceInfo = showExecTrace ? automationsCanvasLastTraceByNode[node.name] : null;
     const subtitle = summarizeAutomationsNodeSubtitle(node);
     const encodedName = encodeURIComponent(node.name);
     const isLeafNode = !meta.isIf && (outgoingCountMap[node.name] || 0) === 0;
     let traceClass = '';
     let traceBadgeHtml = '';
     if (traceInfo) {
-     if (traceInfo.status === 'success') {
+     const st = String(traceInfo.status || '').toLowerCase();
+     if (st === 'success') {
       traceClass = ' is-trace-ok';
-      traceBadgeHtml = `<span class="n8n-trace-pill bg-emerald-500/25 border border-emerald-400/60 text-emerald-300">✓ ${traceInfo.duration_ms}ms</span>`;
-     } else if (traceInfo.status === 'error') {
+      traceBadgeHtml = `<span class="n8n-exec-status-badge is-ok" title="Succeeded in ${traceInfo.duration_ms || 0}ms"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg></span>`;
+     } else if (st === 'error') {
       traceClass = ' is-trace-err';
-      traceBadgeHtml = `<span class="n8n-trace-pill bg-rose-500/25 border border-rose-400/60 text-rose-300">✕ ERR</span>`;
+      traceBadgeHtml = `<span class="n8n-exec-status-badge is-err" title="Error: ${escapeHtml(traceInfo.detail || 'Node failed')}"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2L14.2 13H1.8L8 2.2z"/><path d="M8 6.2v3.2"/><circle cx="8" cy="11.4" r="0.6" fill="currentColor"/></svg></span>`;
+     } else if (st === 'running') {
+      traceClass = ' is-trace-running';
+      traceBadgeHtml = `<span class="n8n-exec-status-badge is-running" title="Running live..."><i class="fas fa-circle-notch fa-spin text-[12px]"></i></span>`;
      }
     }
     // Micro setting badges (retry / continueOnFail) matching n8n top-right corner icons
@@ -1007,13 +1357,17 @@
     if (node.onError === 'continueRegularOutput' || node.onError === 'continueErrorOutput' || node.continueOnFail) {
      microBadges += `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" title="Continue On Error"><path d="M3 8h9"/><path d="M9 4.5L12.5 8 9 11.5"/></svg>`;
     }
-    // Floating Hover Bubble Menu above node (Image 3: Play, Power, Trash, Sparkle, More)
+    // Floating Hover Bubble Menu above node (Play, Power, Trash, Sparkle, Executions, More)
     const hoverBarHtml = isReadOnly ? `
      <div class="n8n-hover-bridge" onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">
       <div class="n8n-hover-bar">
        <button type="button" class="n8n-hover-btn" title="Inspect Node Parameters" aria-label="Inspect ${escapeHtml(node.name)}"
         onclick="selectAutomationNodeFromBubble(event, decodeURIComponent('${encodedName}'))">
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="6" cy="4.5" r="1.5" fill="currentColor"/><circle cx="10.5" cy="8" r="1.5" fill="currentColor"/><circle cx="5" cy="11.5" r="1.5" fill="currentColor"/></svg>
+       </button>
+       <button type="button" class="n8n-hover-btn" title="View Live Executions" aria-label="View Executions for ${escapeHtml(node.name)}"
+        onclick="setAutomationsCanvasViewMode('executions')">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M8 4.8v3.4l2.4 1.5"/></svg>
        </button>
        <button type="button" class="n8n-hover-btn" title="Copy Node JSON" aria-label="Copy JSON for ${escapeHtml(node.name)}"
         onclick="copyAutomationNodeJsonByName(event, decodeURIComponent('${encodedName}'))">
@@ -1035,6 +1389,10 @@
        <button type="button" class="n8n-hover-btn is-danger" title="Delete Node" aria-label="Delete ${escapeHtml(node.name)}"
         onclick="deleteAutomationNodeByName(event, decodeURIComponent('${encodedName}'))">
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.2h11"/><path d="M6 4.2V2.8a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.4"/><path d="M4 4.2l.7 8.8a1.2 1.2 0 0 0 1.2 1.1h4.2a1.2 1.2 0 0 0 1.2-1.1l.7-8.8"/><path d="M6.6 7v4.2M9.4 7v4.2"/></svg>
+       </button>
+       <button type="button" class="n8n-hover-btn" title="View Live Executions" aria-label="View Executions"
+        onclick="setAutomationsCanvasViewMode('executions')">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M8 4.8v3.4l2.4 1.5"/></svg>
        </button>
        <button type="button" class="n8n-hover-btn" title="Edit with Ask AI" aria-label="Ask AI about ${escapeHtml(node.name)}"
         onclick="openAskAiN8nModal()">
@@ -1223,6 +1581,8 @@
    };
   }
   function onAutomationsCanvasViewportMouseDown(e) {
+   const execFilterPop = document.getElementById('auto-exec-filter-popover');
+   if (execFilterPop) execFilterPop.classList.remove('is-open');
    if (!automationsCanvasCurrentJson) return;
    if (automationsCanvasOpenMenuNode || automationsCanvasOpenLeafAddNode) {
     automationsCanvasOpenMenuNode = '';
@@ -1492,8 +1852,28 @@
      </div>
     `;
    }
+   const execStep = automationsCanvasLastTraceByNode[node.name];
+   let execStepBannerHtml = '';
+   if (execStep) {
+    const st = String(execStep.status || 'success').toLowerCase();
+    const boxCls = st === 'error'
+     ? 'bg-rose-950/60 border-rose-500/45 text-rose-200'
+     : (st === 'running' ? 'bg-sky-950/60 border-sky-500/45 text-sky-200' : 'bg-emerald-950/55 border-emerald-500/45 text-emerald-200');
+    const stLbl = st === 'error' ? '✕ Error' : (st === 'running' ? '⟳ Running...' : `✓ Succeeded (${execStep.duration_ms || 0}ms)`);
+    execStepBannerHtml = `
+     <div class="p-2.5 rounded-xl border ${boxCls} space-y-1.5 text-[11px]">
+      <div class="flex items-center justify-between gap-2 font-extrabold">
+       <span>Execution Result</span>
+       <span>${stLbl}</span>
+      </div>
+      ${execStep.detail ? `<div class="text-[11px] opacity-90 break-words">${escapeHtml(execStep.detail)}</div>` : ''}
+      ${execStep.output_preview ? `<pre class="text-[10px] font-mono bg-black/40 border border-white/10 rounded-lg p-2 overflow-x-auto max-h-32 whitespace-pre-wrap break-words">${escapeHtml(execStep.output_preview)}</pre>` : ''}
+     </div>
+    `;
+   }
    pane.innerHTML = `
     <div class="space-y-3">
+     ${execStepBannerHtml}
      <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
       <span style="background:${meta.badgeBg}; color:${meta.accentColor};" class="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase">
        <i class="fas ${meta.icon} mr-1"></i>${escapeHtml(meta.category)}
@@ -1936,23 +2316,18 @@
      showToast(`⏸️ ${data.message || 'Workflow is PAUSED and will not run in Automations Modal.'}`);
     } else if (data.status === 'success' && data.execution) {
      const exec = data.execution;
-     automationsCanvasLastTraceByNode = {};
-     (exec.trace || []).forEach(step => {
-      automationsCanvasLastTraceByNode[step.node_name] = step;
-     });
      if (Array.isArray(data.execution_history)) {
       automationsCanvasExecutionHistory = data.execution_history;
+     } else {
+      automationsCanvasExecutionHistory = [exec].concat((automationsCanvasExecutionHistory || []).filter(e => e && e.execution_id !== exec.execution_id));
      }
-     if (summaryEl) {
-      const badgeColor = exec.status === 'success' ? 'text-emerald-300' : 'text-rose-300';
-      summaryEl.innerHTML = `
-       <span class="${badgeColor} font-extrabold">● Last Run (${escapeHtml(exec.event_type)}): ${exec.steps_count} nodes executed in ${exec.duration_ms}ms</span>
-       <span class="text-slate-400">• ${(exec.trace || []).map(t => `${escapeHtml(t.node_name)} (${t.status === 'success' ? '✓' : '✕'})`).join(' → ')}</span>
-      `;
-     }
-     renderAutomationsCanvasNodesAndEdges();
+     automationsSelectedExecId = String(exec.execution_id || '');
+     automationsCanvasLastSeenExecId = automationsSelectedExecId;
+     automationsCanvasViewMode = 'executions';
+     syncAutomationsViewModeUI();
+     applyAutomationsExecutionRunToCanvas(exec);
+     renderAutomationsExecutionsLeftSidebar();
      renderAutomationsExecutionHistoryPane();
-     switchAutomationsInspectorTab('runs');
      if (automationsCanvasIsFullscreen) {
       automationsCanvasFloatingDrawerOpen = true;
       syncAutomationsCanvasFloatingDrawerUI();

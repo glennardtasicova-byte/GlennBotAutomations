@@ -131,6 +131,155 @@ AUTOMATIONS_CANVAS_STATE: Dict[str, Any] = {
 "workflows": [],
 "execution_history": []
 }
+_LIVE_ACTIVE_EXECUTIONS: Dict[str, Dict[str, Any]] = {}
+
+def _format_n8n_execution_display_time(dt_or_str: Any = None) -> str:
+ """Formats execution start time in authentic n8n left-pane style: 'Dec 24, 09:25:18 GMT+8'."""
+ if isinstance(dt_or_str, datetime):
+  return dt_or_str.astimezone(MANILA_TZ).strftime("%b %d, %H:%M:%S GMT+8")
+ raw = str(dt_or_str or "").strip()
+ if raw:
+  for fmt in ("%Y-%m-%d %I:%M:%S %p", "%Y-%m-%d %H:%M:%S", "%b %d, %H:%M:%S GMT+8"):
+   try:
+    parsed = datetime.strptime(raw, fmt)
+    return parsed.strftime("%b %d, %H:%M:%S GMT+8")
+   except Exception:
+    continue
+  return raw
+ return datetime.now(MANILA_TZ).strftime("%b %d, %H:%M:%S GMT+8")
+
+def _redact_public_execution_text(text: Any) -> str:
+ s = str(text or "")
+ if not s:
+  return ""
+ s = re.sub(r"gb_live_[A-Za-z0-9_\-]+", "gb_live_••••••••", s)
+ s = re.sub(r"Bearer\s+[A-Za-z0-9._\-]+", "Bearer ••••••••", s, flags=re.IGNORECASE)
+ s = re.sub(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", "[redacted-email]", s)
+ s = re.sub(r"\+?\d[\d\s\-()]{8,}\d", "[redacted-phone]", s)
+ return s[:280]
+
+def _infer_execution_canonical_slot(exec_rec: Dict[str, Any]) -> str:
+ existing = str(exec_rec.get("canonical_slot") or "").strip()
+ if existing:
+  return existing
+ wf_name = str(exec_rec.get("workflow_name") or "").strip()
+ if wf_name:
+  slot_from_name = _canonical_automation_slot(wf_name)
+  if slot_from_name:
+   return slot_from_name
+ evt = str(exec_rec.get("event_type") or "").strip().lower()
+ if "vapi" in evt or "appointment" in evt or "calendar" in evt:
+  return "glennbot_vapi_calendar_booking"
+ if "payment" in evt or "paypal" in evt:
+  return "glennbot_portfolio_paid_customer"
+ if "batch" in evt:
+  return "glennbot_portfolio_batch_email"
+ if "voice" in evt:
+  return "glennbot_voice_auto_reply"
+ if "email" in evt:
+  return "glennbot_email_auto_reply"
+ if "comment" in evt:
+  return "glennbot_post_auto_reply"
+ if "message" in evt or "dm" in evt:
+  return "glennbot_dm_auto_reply"
+ return ""
+
+def _sanitize_execution_record(exec_rec: Dict[str, Any], for_public: bool = False) -> Dict[str, Any]:
+ rec = copy.deepcopy(exec_rec) if isinstance(exec_rec, dict) else {}
+ status_val = str(rec.get("status") or "success").strip().lower()
+ started_at_ts = rec.get("started_at_ts")
+ if status_val == "running" and isinstance(started_at_ts, (int, float)):
+  duration_ms = max(0, int((time.time() - float(started_at_ts)) * 1000))
+ else:
+  duration_ms = int(rec.get("duration_ms") or 0)
+ raw_trace = rec.get("trace") if isinstance(rec.get("trace"), list) else []
+ clean_trace: List[Dict[str, Any]] = []
+ for step in raw_trace:
+  if not isinstance(step, dict):
+   continue
+  step_out = {
+   "node_id": str(step.get("node_id") or step.get("node_name") or ""),
+   "node_name": str(step.get("node_name") or ""),
+   "node_type": str(step.get("node_type") or ""),
+   "status": str(step.get("status") or "success").strip().lower(),
+   "branch_index": step.get("branch_index"),
+   "duration_ms": int(step.get("duration_ms") or 0),
+   "items_count": int(step.get("items_count") or 1),
+   "detail": _redact_public_execution_text(step.get("detail") or "") if for_public else str(step.get("detail") or ""),
+  }
+  if not for_public and step.get("output_preview") is not None:
+   step_out["output_preview"] = str(step.get("output_preview") or "")
+  clean_trace.append(step_out)
+ raw_edges = rec.get("edges_taken") if isinstance(rec.get("edges_taken"), list) else []
+ clean_edges: List[Dict[str, Any]] = []
+ for edge in raw_edges:
+  if not isinstance(edge, dict):
+   continue
+  clean_edges.append({
+   "from": str(edge.get("from") or ""),
+   "to": str(edge.get("to") or ""),
+   "branch_index": int(edge.get("branch_index") or 0),
+   "items_count": int(edge.get("items_count") or 1),
+   "status": str(edge.get("status") or "success").strip().lower(),
+  })
+ return {
+  "execution_id": str(rec.get("execution_id") or ""),
+  "workflow_id": str(rec.get("workflow_id") or ""),
+  "workflow_name": str(rec.get("workflow_name") or "Automation Workflow"),
+  "canonical_slot": _infer_execution_canonical_slot(rec),
+  "event_type": str(rec.get("event_type") or ""),
+  "is_test_run": bool(rec.get("is_test_run", False)),
+  "status": status_val,
+  "current_node": str(rec.get("current_node") or ""),
+  "steps_count": int(rec.get("steps_count") or len(clean_trace)),
+  "duration_ms": duration_ms,
+  "timestamp": str(rec.get("timestamp") or ""),
+  "display_time": str(rec.get("display_time") or _format_n8n_execution_display_time(rec.get("timestamp"))),
+  "trace": clean_trace,
+  "edges_taken": clean_edges,
+ }
+
+def _get_merged_workflow_executions_sync(
+ slot: str = "",
+ workflow_name: str = "",
+ status_filter: str = "all",
+ limit: int = 50,
+ for_public: bool = False
+) -> List[Dict[str, Any]]:
+ _load_automations_canvas_state(force_cloud=False)
+ with AUTOMATIONS_CANVAS_LOCK:
+  live_list = [copy.deepcopy(v) for v in _LIVE_ACTIVE_EXECUTIONS.values() if isinstance(v, dict)]
+  hist_list = [copy.deepcopy(v) for v in (AUTOMATIONS_CANVAS_STATE.get("execution_history") or []) if isinstance(v, dict)]
+ live_list.sort(key=lambda x: float(x.get("started_at_ts") or 0.0), reverse=True)
+ seen_ids = set()
+ merged: List[Dict[str, Any]] = []
+ for raw_item in (live_list + hist_list):
+  eid = str(raw_item.get("execution_id") or "")
+  if eid and eid in seen_ids:
+   continue
+  if eid:
+   seen_ids.add(eid)
+  merged.append(_sanitize_execution_record(raw_item, for_public=for_public))
+ target_slot = _normalize_public_workflow_slot_query(slot) if str(slot or "").strip() else ""
+ target_wf_low = str(workflow_name or "").strip().lower()
+ target_wf_slot = _canonical_automation_slot(workflow_name) if target_wf_low else ""
+ st_filter = str(status_filter or "all").strip().lower()
+ filtered: List[Dict[str, Any]] = []
+ for item in merged:
+  if target_slot:
+   if item.get("canonical_slot") != target_slot:
+    continue
+  elif target_wf_low:
+   item_wf_low = str(item.get("workflow_name") or "").strip().lower()
+   item_slot = str(item.get("canonical_slot") or "")
+   if item_wf_low != target_wf_low and not (target_wf_slot and item_slot == target_wf_slot):
+    continue
+  if st_filter in ("running", "success", "error") and item.get("status") != st_filter:
+   continue
+  filtered.append(item)
+  if len(filtered) >= max(1, min(int(limit or 50), 100)):
+   break
+ return filtered
 def _canonical_automation_slot(wf_obj_or_name: Any) -> str:
  """
     Normalizes workflow names/paths so variations like:
@@ -2432,497 +2581,566 @@ is_test_run: bool = False
  "body": envelope_body,
  **envelope_body
  }
+ execution_id = f"auto_exec_{int(start_ts * 1000)}_{uuid.uuid4().hex[:6]}"
+ wf_display_name = str(workflow_json.get("name") or "Automation Workflow")
+ wf_canonical_slot = _canonical_automation_slot({"name": wf_display_name, "workflow_json": workflow_json})
+ display_time_str = _format_n8n_execution_display_time(now_dt)
  node_outputs: Dict[str, Dict[str, Any]] = {}
  execution_trace: List[Dict[str, Any]] = []
+ edges_taken: List[Dict[str, Any]] = []
  webhook_response_payload: Optional[Dict[str, Any]] = None
  active_api_key = _get_active_internal_api_key_token()
  _default_port = "5001" if os.name == "nt" else "3000"
  local_port = os.getenv("PORT", _default_port).strip() or _default_port
  local_base_origin = f"http://127.0.0.1:{local_port}"
+ # Register live concurrent execution immediately so UI shows real-time progress across parallel triggers
+ with AUTOMATIONS_CANVAS_LOCK:
+  _LIVE_ACTIVE_EXECUTIONS[execution_id] = {
+   "execution_id": execution_id,
+   "workflow_name": wf_display_name,
+   "canonical_slot": wf_canonical_slot,
+   "event_type": event_type,
+   "is_test_run": is_test_run,
+   "worker_thread": threading.current_thread().name,
+   "status": "running",
+   "current_node": str(trigger_node.get("name") or ""),
+   "started_at_ts": start_ts,
+   "steps_count": 0,
+   "duration_ms": 0,
+   "timestamp": now_str,
+   "display_time": display_time_str,
+   "trace": [],
+   "edges_taken": [],
+  }
  # BFS / DFS execution queue: (node_name, input_json_dict)
  queue: List[Tuple[str, Dict[str, Any]]] = [(str(trigger_node.get("name")), initial_item_json)]
  steps_executed = 0
  max_steps = 35
- while queue and steps_executed < max_steps:
-  curr_name, curr_input = queue.pop(0)
-  node = nodes_by_name.get(curr_name)
-  if not node:
-   continue
-  if node.get("disabled") is True:
+ try:
+  while queue and steps_executed < max_steps:
+   curr_name, curr_input = queue.pop(0)
+   node = nodes_by_name.get(curr_name)
+   if not node:
+    continue
+   if node.get("disabled") is True:
+    execution_trace.append({
+    "node_id": node.get("id") or curr_name,
+    "node_name": curr_name,
+    "node_type": node.get("type") or "",
+    "status": "skipped",
+    "items_count": 0,
+    "detail": "Node is disabled"
+    })
+    continue
+   steps_executed += 1
+   step_t0 = time.time()
+   ntype = str(node.get("type") or "").strip()
+   ntype_low = ntype.lower()
+   params = node.get("parameters") or {}
+   with AUTOMATIONS_CANVAS_LOCK:
+    live_rec = _LIVE_ACTIVE_EXECUTIONS.get(execution_id)
+    if live_rec is not None:
+     live_rec["current_node"] = curr_name
+     live_rec["steps_count"] = len(execution_trace) + 1
+     live_rec["duration_ms"] = int((time.time() - start_ts) * 1000)
+     live_rec["trace"] = list(execution_trace) + [{
+      "node_id": node.get("id") or curr_name,
+      "node_name": curr_name,
+      "node_type": ntype,
+      "status": "running",
+      "branch_index": None,
+      "duration_ms": 0,
+      "items_count": 1,
+      "detail": "Executing...",
+     }]
+     live_rec["edges_taken"] = list(edges_taken)
+   out_json: Dict[str, Any] = dict(curr_input) if isinstance(curr_input, dict) else {"value": curr_input}
+   selected_branch_index: Optional[int] = 0
+   step_status = "success"
+   step_detail = ""
+   try:
+    # 0. RESPOND TO WEBHOOK NODE (Synchronous Workflow JSON Return Payload!)
+    if "respondtowebhook" in ntype_low:
+     raw_resp_body = params.get("responseBody")
+     if raw_resp_body is not None:
+      resolved_rb = _resolve_n8n_parameter_value(raw_resp_body, curr_input, node_outputs)
+      if isinstance(resolved_rb, dict):
+       out_json = resolved_rb
+      elif isinstance(resolved_rb, str):
+       s_rb = resolved_rb.strip()
+       try:
+        parsed_rb = json.loads(s_rb)
+        out_json = parsed_rb if isinstance(parsed_rb, dict) else {"data": parsed_rb}
+       except Exception:
+        out_json = {"text": s_rb}
+      else:
+       out_json = {"data": resolved_rb}
+     else:
+      out_json = dict(curr_input) if isinstance(curr_input, dict) else {"data": curr_input}
+     webhook_response_payload = out_json
+     node_outputs[curr_name] = out_json
+     step_detail = f"Returned JSON webhook response ({len(out_json)} keys)"
+    # 1. TRIGGER / WEBHOOK NODE (Acts as Native GlennBot Dashboard Event Trigger!)
+    elif any(k in ntype_low for k in ("webhook", "trigger", "manual")):
+     out_json = initial_item_json
+     node_outputs[curr_name] = out_json
+     # Also alias common trigger names so $('Webhook') and $('Webhook Trigger') both resolve
+     node_outputs.setdefault("Webhook", out_json)
+     node_outputs.setdefault("Webhook Trigger", out_json)
+     step_detail = f"Dashboard Event Trigger received '{event_type}'"
+    # 2. IF / FILTER NODE
+    elif ntype_low.endswith(".if") or ntype_low.endswith(".filter") or ntype_low == "if":
+     passed, cond_details = _evaluate_n8n_if_node(node, curr_input, node_outputs)
+     node_outputs[curr_name] = out_json
+     selected_branch_index = 0 if passed else 1
+     branch_label = "TRUE (Branch 0)" if passed else "FALSE (Branch 1)"
+     step_detail = f"Evaluated {len(cond_details)} condition(s) -> {branch_label}"
+    # 3. WAIT NODE
+    elif ntype_low.endswith(".wait") or ntype_low == "wait":
+     amt = float(params.get("amount") or 1)
+     unit = str(params.get("unit") or "seconds").strip().lower()
+     wait_seconds = amt
+     if unit.startswith("min"):
+      wait_seconds = amt * 60.0
+     elif unit.startswith("hour"):
+      wait_seconds = amt * 3600.0
+     if is_test_run:
+      # Cap test-run sleep at 1.0s so interactive UI testing responds quickly
+      time.sleep(min(wait_seconds, 1.0))
+      step_detail = f"Wait Timer ({amt} {unit}) — fast-forwarded in Test Mode"
+     else:
+      # Cap live sleep at 300s per worker thread safety
+      time.sleep(min(max(0.0, wait_seconds), 300.0))
+      step_detail = f"Waited {amt} {unit}"
+     node_outputs[curr_name] = out_json
+    # 4. CODE / FUNCTION NODE
+    elif ntype_low.endswith(".code") or ntype_low.endswith(".function") or ntype_low == "code":
+     out_json = _execute_n8n_code_node(node, curr_input, node_outputs)
+     node_outputs[curr_name] = out_json
+     step_detail = f"Executed Code node ({len(out_json)} output keys)"
+    # 5. SET / EDIT FIELDS NODE
+    elif ntype_low.endswith(".set") or ntype_low == "set":
+     out_json = dict(curr_input)
+     # v3 assignments or v1 values
+     assignments = ((params.get("assignments") or {}).get("assignments")) or []
+     if isinstance(assignments, list):
+      for a_item in assignments:
+       if isinstance(a_item, dict) and a_item.get("name"):
+        out_json[str(a_item["name"])] = _resolve_n8n_parameter_value(a_item.get("value"), curr_input, node_outputs)
+     vals_map = params.get("values") or {}
+     if isinstance(vals_map, dict):
+      for _, v_list in vals_map.items():
+       if isinstance(v_list, list):
+        for v_entry in v_list:
+         if isinstance(v_entry, dict) and v_entry.get("name"):
+          out_json[str(v_entry["name"])] = _resolve_n8n_parameter_value(v_entry.get("value"), curr_input, node_outputs)
+     node_outputs[curr_name] = out_json
+     step_detail = "Updated item fields"
+    # 6. HTTP REQUEST / GLENNBOT API NODE
+    elif "httprequest" in ntype_low or ntype_low == "http":
+     method_str = str(params.get("method") or "GET").strip().upper()
+     raw_url = str(params.get("url") or "").strip()
+     resolved_url = str(_resolve_n8n_parameter_value(raw_url, curr_input, node_outputs) or "").strip()
+     # Rewrite any external/ngrok `/api/v1/...` or `/api/...` URL to local GlennBot server for instant reliable execution
+     m_api_path = re.search(r"(/api/v1/[^\s\"']+|/api/[^\s\"']+)", resolved_url)
+     if m_api_path:
+      target_url = f"{local_base_origin}{m_api_path.group(1)}"
+     else:
+      target_url = resolved_url
+     req_headers: Dict[str, str] = {
+     "Content-Type": "application/json",
+     "X-API-Key": active_api_key
+     }
+     hdr_params = ((params.get("headerParameters") or {}).get("parameters")) or []
+     if isinstance(hdr_params, list):
+      for hp in hdr_params:
+       if isinstance(hp, dict) and hp.get("name"):
+        h_name = str(hp["name"]).strip()
+        h_val = str(_resolve_n8n_parameter_value(hp.get("value", ""), curr_input, node_outputs) or "").strip()
+        if h_name.lower() == "x-api-key" and (not h_val or "YOUR_" in h_val):
+         h_val = active_api_key
+        req_headers[h_name] = h_val
+     req_body_obj: Any = None
+     if method_str in ("POST", "PUT", "PATCH", "DELETE"):
+      raw_json_body = params.get("jsonBody")
+      if raw_json_body is not None:
+       resolved_body = _resolve_n8n_parameter_value(raw_json_body, curr_input, node_outputs)
+       if isinstance(resolved_body, (dict, list)):
+        req_body_obj = resolved_body
+       elif isinstance(resolved_body, str):
+        s_body = resolved_body.strip()
+        try:
+         req_body_obj = json.loads(s_body)
+        except Exception:
+         req_body_obj = {"raw": s_body}
+      else:
+       body_params = ((params.get("bodyParameters") or {}).get("parameters")) or []
+       if isinstance(body_params, list) and body_params:
+        req_body_obj = {}
+        for bp in body_params:
+         if isinstance(bp, dict) and bp.get("name"):
+          req_body_obj[str(bp["name"])] = _resolve_n8n_parameter_value(bp.get("value"), curr_input, node_outputs)
+     api_path_matched = m_api_path.group(1) if m_api_path else ""
+     api_route_clean = api_path_matched.split("?")[0].rstrip("/")
+     api_query_str = api_path_matched.split("?", 1)[1] if "?" in api_path_matched else ""
+     api_query_params = dict(urllib.parse.parse_qsl(api_query_str)) if api_query_str else {}
+     body_dict = req_body_obj if isinstance(req_body_obj, dict) else {}
+     # --- ZERO-OVERHEAD IN-PROCESS FAST-PATHS FOR ALL INTERNAL GLENNBOT /api/v1/* NODES ---
+     if method_str == "POST" and api_route_clean in ("/api/v1/ai/ask", "/api/ai/ask"):
+      u_topic = str(
+      body_dict.get("topic")
+      or body_dict.get("prompt")
+      or body_dict.get("question")
+      or body_dict.get("message")
+      or body_dict.get("comment")
+      or body_dict.get("query")
+      or ""
+      ).strip()
+      ai_res = _execute_glennbot_ask_ai_core(
+      user_topic=u_topic,
+      tone_str=str(body_dict.get("tone") or "engaging").strip(),
+      lang_str=str(body_dict.get("language") or "taglish").strip(),
+      post_type_str=str(body_dict.get("post_type") or "dm_reply").strip(),
+      platforms_list=body_dict.get("platforms") if isinstance(body_dict.get("platforms"), list) else None,
+      force_reply_mode=True,
+      use_search=bool(body_dict.get("use_search", False))
+      )
+      if isinstance(ai_res, dict):
+       out_json = ai_res
+       used_model = str(ai_res.get("model") or "gemini")
+       if ai_res.get("status") == "error":
+        step_status = "error"
+        step_detail = f"POST {api_route_clean} -> Error ({used_model}): {str(ai_res.get('message') or 'Gemini request failed')[:180]}"
+       elif ai_res.get("fallback_used") or used_model in ("glennbot-resilient-fallback", "gemini-flash-fallback-llm"):
+        step_status = "success"
+        fb_reason = str(ai_res.get("fallback_reason") or "").strip()[:180]
+        fb_suffix = f" — Gemini error: {fb_reason}" if fb_reason else ""
+        step_detail = f"POST {api_route_clean} -> Fallback ({used_model}){fb_suffix}"
+       else:
+        step_status = "success"
+        step_detail = f"POST {api_route_clean} -> HTTP 200 ({used_model}, In-Process FastPath)"
+      else:
+       err_status_code = int(getattr(ai_res, "status_code", 500) or 500)
+       err_msg = ""
+       try:
+        raw_body_bytes = getattr(ai_res, "body", b"")
+        if isinstance(raw_body_bytes, (bytes, bytearray)) and raw_body_bytes:
+         err_payload = json.loads(raw_body_bytes.decode("utf-8", errors="replace"))
+         if isinstance(err_payload, dict):
+          err_msg = str(err_payload.get("message") or err_payload.get("error") or "")[:180]
+       except Exception:
+        err_msg = ""
+       out_json = {"status": "error", "reply": "", "message": err_msg or "Gemini request failed"}
+       step_status = "error"
+       step_detail = f"POST {api_route_clean} -> HTTP {err_status_code}{(': ' + err_msg) if err_msg else ''}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/automations/supabase-queue/enqueue":
+      out_json = enqueue_and_acquire_supabase_comment_queue_turn(
+      body_dict or curr_input,
+      is_test_run=is_test_run
+      )
+      step_status = "success"
+      step_detail = f"POST {api_route_clean} -> HTTP 200 (In-Process Queue Turn)"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/automations/supabase-queue/complete":
+      out_json = complete_supabase_comment_queue_turn(
+      queue_id=str(body_dict.get("queue_id") or body_dict.get("queueId") or ""),
+      comment_id=str(body_dict.get("comment_id") or body_dict.get("commentId") or ""),
+      ai_reply=str(body_dict.get("ai_reply") or body_dict.get("aiReplyText") or body_dict.get("reply") or ""),
+      status=str(body_dict.get("status") or "completed"),
+      error_message=str(body_dict.get("error_message") or "")
+      )
+      step_status = "success"
+      step_detail = f"POST {api_route_clean} -> HTTP 200 (In-Process Queue Complete)"
+      node_outputs[curr_name] = out_json
+     elif api_route_clean == "/api/v1/spreadsheets/read":
+      sync_flag_str = str(api_query_params.get("sync_gdrive", body_dict.get("sync_gdrive", "true"))).strip().lower()
+      do_sync_fast = sync_flag_str not in ("false", "0", "no")
+      read_res = _read_spreadsheet_cells_sync(
+      workbook_id=str(api_query_params.get("workbook_id") or body_dict.get("workbook_id") or ""),
+      file_id=str(api_query_params.get("file_id") or body_dict.get("file_id") or ""),
+      sheet_name=str(api_query_params.get("sheet_name") or api_query_params.get("sheet") or body_dict.get("sheet_name") or ""),
+      cell=str(api_query_params.get("cell") or body_dict.get("cell") or ""),
+      row=int(api_query_params.get("row") or body_dict.get("row") or 0),
+      column=str(api_query_params.get("column") or body_dict.get("column") or ""),
+      lookup_column=str(api_query_params.get("lookup_column") or body_dict.get("lookup_column") or ""),
+      lookup_value=str(api_query_params.get("lookup_value") or body_dict.get("lookup_value") or ""),
+      sync_gdrive=do_sync_fast,
+      body=body_dict,
+      )
+      out_json = read_res
+      step_status = "success" if read_res.get("status") == "success" else "error"
+      step_detail = f"{method_str} {api_path_matched} -> HTTP {200 if step_status == 'success' else 404} (In-Process FastPath)"
+      node_outputs[curr_name] = out_json
+     elif api_route_clean in ("/api/v1/rag/search", "/api/rag/search"):
+      from services.rag_vector_service import run_rag_search_payload
+      rag_q = str(
+      body_dict.get("query") or body_dict.get("q") or body_dict.get("text")
+      or api_query_params.get("query") or api_query_params.get("q") or api_query_params.get("text") or ""
+      ).strip()
+      if not rag_q:
+       # Fallback: extract incoming comment / DM / email text from webhook trigger output in node_outputs
+       for _nk, _nv in list(node_outputs.items()) + [("_curr", curr_input)]:
+        if not isinstance(_nv, dict):
+         continue
+        _rb = _nv.get("body") if isinstance(_nv.get("body"), dict) else _nv
+        _d = _rb.get("data") if isinstance(_rb.get("data"), dict) else _rb
+        _m_obj = _d.get("message") if isinstance(_d.get("message"), dict) else {}
+        _parts = []
+        for _cand in (
+         _d.get("subject"),
+         _d.get("text"),
+         _d.get("comment_text"),
+         _d.get("message_text"),
+         _d.get("message") if isinstance(_d.get("message"), str) else "",
+         _m_obj.get("message"),
+         _m_obj.get("text"),
+         _d.get("comment") if isinstance(_d.get("comment"), str) else "",
+         _d.get("body") if isinstance(_d.get("body"), str) else "",
+         _d.get("snippet"),
+        ):
+         if isinstance(_cand, str) and _cand.strip():
+          _parts.append(_cand.strip())
+        if _parts:
+         rag_q = " ".join(_parts)[:1000]
+         break
+      rag_src = str(body_dict.get("source_name") or api_query_params.get("source_name") or "Script.xlsx").strip()
+      try:
+       rag_k = max(1, min(int(body_dict.get("top_k", api_query_params.get("top_k", 5))), 25))
+      except Exception:
+       rag_k = 5
+      try:
+       rag_sim = max(0.0, min(float(body_dict.get("min_similarity", api_query_params.get("min_similarity", 0.50))), 1.0))
+      except Exception:
+       rag_sim = 0.50
+      rag_inc = str(body_dict.get("include_rows", api_query_params.get("include_rows", True))).strip().lower() not in ("false", "0", "no")
+      rag_res = run_rag_search_payload(
+      query_text=rag_q,
+      source_name=rag_src,
+      top_k=rag_k,
+      min_similarity=rag_sim,
+      include_rows=rag_inc,
+      )
+      out_json = rag_res
+      step_status = "success" if rag_res.get("status") == "success" else "error"
+      step_detail = f"{method_str} {api_route_clean} ({rag_res.get('count', 0)} pgvector matches) -> HTTP 200 (In-Process pgvector FastPath)"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/spreadsheets/append-row":
+      app_res = _append_spreadsheet_row_sync(body_dict)
+      out_json = app_res
+      step_status = "success" if app_res.get("status") == "success" else "error"
+      step_detail = f"POST {api_route_clean} (Row #{app_res.get('appended_row_number')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Atomic FastPath)"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/spreadsheets/update-cells":
+      upd_res = _update_spreadsheet_cells_sync(body_dict)
+      out_json = upd_res
+      step_status = "success" if upd_res.get("status") == "success" else "error"
+      step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath)"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean in ("/api/v1/comments/reply", "/api/v1/comments/send-dm"):
+      out_json = _execute_v1_comment_reply_or_dm_inprocess(
+      body_dict,
+      is_send_dm_route=api_route_clean.endswith("/send-dm"),
+      is_test_run=is_test_run
+      )
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
+      step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/messages/send":
+      out_json = _execute_v1_send_message_inprocess(body_dict, is_test_run=is_test_run)
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
+      step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean in ("/api/v1/emails/send", "/api/email/send"):
+      out_json = _execute_v1_send_email_inprocess(body_dict, is_test_run=is_test_run)
+      step_status = "success" if out_json.get("status") in ("success", "skipped") else "error"
+      err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
+      step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean in ("/api/v1/voice/transcribe", "/api/voice/transcribe"):
+      from services.voice_agent_service import execute_voice_transcribe_tool
+      out_json = execute_voice_transcribe_tool(
+       transcript=str(body_dict.get("transcript") or body_dict.get("text") or body_dict.get("message") or ""),
+       audio_base64=str(body_dict.get("audio_base64") or body_dict.get("audio") or ""),
+       audio_mime_type=str(body_dict.get("audio_mime_type") or body_dict.get("mime_type") or "audio/webm"),
+      )
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      step_detail = f"POST {api_route_clean} ({out_json.get('stt_model')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Voice STT FastPath)"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean in ("/api/v1/voice/synthesize", "/api/voice/synthesize"):
+      from services.voice_agent_service import execute_voice_synthesize_tool
+      out_json = execute_voice_synthesize_tool(
+       reply_text=str(body_dict.get("reply_text") or body_dict.get("reply") or body_dict.get("text") or ""),
+       transcript=str(body_dict.get("transcript") or ""),
+       voice_name=str(body_dict.get("voice_name") or body_dict.get("voice") or "Kore"),
+       enable_tts=bool(body_dict.get("enable_tts", True)),
+      )
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      step_detail = f"POST {api_route_clean} ({out_json.get('tts_provider')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Voice TTS FastPath)"
+      node_outputs[curr_name] = out_json
+     elif method_str == "GET" and api_route_clean in ("/api/v1/calendar/events", "/api/calendar/events"):
+      from routers.calendar_sync_routes import (
+       CALENDAR_HUB_STATE as _CAL_HUB_STATE,
+       CALENDAR_SYNC_LOCK as _CAL_SYNC_LOCK,
+       _load_calendar_hub_state as _load_cal_state,
+       _sync_external_composio_calendar_events as _sync_cal_evts,
+       _enrich_calendar_event_date_fields as _enrich_cal_ev,
+       _deduplicate_mirrored_calendar_events as _dedup_cal_evts,
+      )
+      from routers.settings_rbac_routes import (
+       _account_belongs_to_owner_scope as _acc_in_scope,
+       _get_account_owner_username as _acc_owner_user,
+      )
+      _load_cal_state()
+      q_month = int(api_query_params["month"]) if str(api_query_params.get("month") or "").isdigit() else None
+      q_year = int(api_query_params["year"]) if str(api_query_params.get("year") or "").isdigit() else None
+      q_sync = str(api_query_params.get("sync", "true")).strip().lower() not in ("false", "0", "no")
+      q_acc = str(api_query_params.get("account_id") or "").strip()
+      q_mf = str(api_query_params.get("meeting_filter") or "all").strip().lower()
+      all_accs_pre = _CAL_HUB_STATE.get("accounts") or []
+      base_accs_pre = [a for a in all_accs_pre if _acc_in_scope(a, "")]
+      last_cal_ts = float(_CAL_HUB_STATE.get("last_live_sync_ts") or 0.0)
+      if base_accs_pre and q_sync and not _CAL_SYNC_LOCK.locked() and (not _CAL_HUB_STATE.get("events") or (time.time() - last_cal_ts > 3.5)):
+       try:
+        _sync_cal_evts(month=q_month, year=q_year)
+       except Exception:
+        pass
+      all_accs_cal = _CAL_HUB_STATE.get("accounts") or []
+      base_accs_cal = [
+       {**a, "owner_username": _acc_owner_user(a)}
+       for a in all_accs_cal
+       if _acc_in_scope(a, "")
+      ]
+      allowed_cal_ids = {str(a.get("id") or "") for a in base_accs_cal}
+      cal_events_out = [
+       {**_enrich_cal_ev(ev), "owner_username": ""}
+       for ev in (_CAL_HUB_STATE.get("events") or [])
+       if (not str(ev.get("account_id") or "").strip()) or (str(ev.get("account_id") or "").strip() in allowed_cal_ids)
+      ]
+      if q_acc and q_acc != "all":
+       cal_events_out = [ev for ev in cal_events_out if str(ev.get("account_id") or "") == q_acc or str(ev.get("provider") or "") == q_acc]
+      else:
+       cal_events_out = _dedup_cal_evts(cal_events_out)
+      if q_mf == "with_meeting":
+       cal_events_out = [ev for ev in cal_events_out if ev.get("is_online_meeting")]
+      elif q_mf == "without_meeting":
+       cal_events_out = [ev for ev in cal_events_out if not ev.get("is_online_meeting")]
+      elif q_mf in ("google_meet", "microsoft_teams", "zoom"):
+       cal_events_out = [ev for ev in cal_events_out if str(ev.get("meeting_platform") or "") == q_mf]
+      cal_events_out.sort(key=lambda x: str(x.get("start_iso") or ""))
+      out_json = {
+       "status": "success",
+       "events": cal_events_out,
+       "count": len(cal_events_out),
+       "accounts": base_accs_cal,
+      }
+      step_status = "success"
+      step_detail = f"GET {api_route_clean} ({len(cal_events_out)} events, {len(base_accs_cal)} accounts) -> HTTP 200 (In-Process Calendar FastPath)"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean in ("/api/v1/calendar/schedule", "/api/calendar/events"):
+      from routers.calendar_booking_routes import _schedule_composio_calendar_event_sync
+      cal_res = _schedule_composio_calendar_event_sync(body_dict, owner_scope="")
+      out_json = cal_res if isinstance(cal_res, dict) else {"status": "error", "message": "Unexpected calendar response"}
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process Calendar FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif target_url.startswith("http"):
+      def _do_http_req(u: str):
+       if method_str == "GET":
+        return HTTP_SESSION.get(u, headers=req_headers, timeout=30)
+       return HTTP_SESSION.request(
+       method_str,
+       u,
+       headers=req_headers,
+       json=req_body_obj if req_body_obj is not None else {},
+       timeout=90
+       )
+      try:
+       r_http = _do_http_req(target_url)
+      except Exception:
+       if m_api_path:
+        alt_port = "3000" if local_port == "5001" else "5001"
+        r_http = _do_http_req(f"http://127.0.0.1:{alt_port}{m_api_path.group(1)}")
+       else:
+        raise
+      try:
+       out_json = r_http.json() if r_http.content else {"status_code": r_http.status_code}
+       if not isinstance(out_json, dict):
+        out_json = {"data": out_json, "status_code": r_http.status_code}
+      except Exception:
+       out_json = {"status_code": r_http.status_code, "text": (r_http.text or "")[:500]}
+      node_outputs[curr_name] = out_json
+      step_status = "success" if 200 <= r_http.status_code < 400 else "error"
+      step_detail = f"{method_str} {m_api_path.group(1) if m_api_path else target_url} -> HTTP {r_http.status_code}"
+     else:
+      step_status = "error"
+      step_detail = f"Invalid HTTP URL: '{resolved_url}'"
+      node_outputs[curr_name] = out_json
+    else:
+     # Generic pass-through node (Merge, NoOp, Switch, etc.)
+     node_outputs[curr_name] = out_json
+     step_detail = f"Executed node ({ntype})"
+   except Exception as step_exc:
+    step_status = "error"
+    step_detail = f"Error: {step_exc}"
+    node_outputs[curr_name] = out_json
+   step_ms = int((time.time() - step_t0) * 1000)
    execution_trace.append({
    "node_id": node.get("id") or curr_name,
    "node_name": curr_name,
-   "node_type": node.get("type") or "",
-   "status": "skipped",
-   "detail": "Node is disabled"
+   "node_type": ntype,
+   "status": step_status,
+   "branch_index": selected_branch_index,
+   "duration_ms": step_ms,
+   "items_count": 1,
+   "detail": step_detail,
+   "output_preview": json.dumps(out_json, ensure_ascii=False)[:360]
    })
-   continue
-  steps_executed += 1
-  step_t0 = time.time()
-  ntype = str(node.get("type") or "").strip()
-  ntype_low = ntype.lower()
-  params = node.get("parameters") or {}
-  out_json: Dict[str, Any] = dict(curr_input) if isinstance(curr_input, dict) else {"value": curr_input}
-  selected_branch_index: Optional[int] = 0
-  step_status = "success"
-  step_detail = ""
-  try:
-   # 0. RESPOND TO WEBHOOK NODE (Synchronous Workflow JSON Return Payload!)
-   if "respondtowebhook" in ntype_low:
-    raw_resp_body = params.get("responseBody")
-    if raw_resp_body is not None:
-     resolved_rb = _resolve_n8n_parameter_value(raw_resp_body, curr_input, node_outputs)
-     if isinstance(resolved_rb, dict):
-      out_json = resolved_rb
-     elif isinstance(resolved_rb, str):
-      s_rb = resolved_rb.strip()
-      try:
-       parsed_rb = json.loads(s_rb)
-       out_json = parsed_rb if isinstance(parsed_rb, dict) else {"data": parsed_rb}
-      except Exception:
-       out_json = {"text": s_rb}
-     else:
-      out_json = {"data": resolved_rb}
-    else:
-     out_json = dict(curr_input) if isinstance(curr_input, dict) else {"data": curr_input}
-    webhook_response_payload = out_json
-    node_outputs[curr_name] = out_json
-    step_detail = f"Returned JSON webhook response ({len(out_json)} keys)"
-   # 1. TRIGGER / WEBHOOK NODE (Acts as Native GlennBot Dashboard Event Trigger!)
-   elif any(k in ntype_low for k in ("webhook", "trigger", "manual")):
-    out_json = initial_item_json
-    node_outputs[curr_name] = out_json
-    # Also alias common trigger names so $('Webhook') and $('Webhook Trigger') both resolve
-    node_outputs.setdefault("Webhook", out_json)
-    node_outputs.setdefault("Webhook Trigger", out_json)
-    step_detail = f"Dashboard Event Trigger received '{event_type}'"
-   # 2. IF / FILTER NODE
-   elif ntype_low.endswith(".if") or ntype_low.endswith(".filter") or ntype_low == "if":
-    passed, cond_details = _evaluate_n8n_if_node(node, curr_input, node_outputs)
-    node_outputs[curr_name] = out_json
-    selected_branch_index = 0 if passed else 1
-    branch_label = "TRUE (Branch 0)" if passed else "FALSE (Branch 1)"
-    step_detail = f"Evaluated {len(cond_details)} condition(s) -> {branch_label}"
-   # 3. WAIT NODE
-   elif ntype_low.endswith(".wait") or ntype_low == "wait":
-    amt = float(params.get("amount") or 1)
-    unit = str(params.get("unit") or "seconds").strip().lower()
-    wait_seconds = amt
-    if unit.startswith("min"):
-     wait_seconds = amt * 60.0
-    elif unit.startswith("hour"):
-     wait_seconds = amt * 3600.0
-    if is_test_run:
-     # Cap test-run sleep at 1.0s so interactive UI testing responds quickly
-     time.sleep(min(wait_seconds, 1.0))
-     step_detail = f"Wait Timer ({amt} {unit}) — fast-forwarded in Test Mode"
-    else:
-     # Cap live sleep at 300s per worker thread safety
-     time.sleep(min(max(0.0, wait_seconds), 300.0))
-     step_detail = f"Waited {amt} {unit}"
-    node_outputs[curr_name] = out_json
-   # 4. CODE / FUNCTION NODE
-   elif ntype_low.endswith(".code") or ntype_low.endswith(".function") or ntype_low == "code":
-    out_json = _execute_n8n_code_node(node, curr_input, node_outputs)
-    node_outputs[curr_name] = out_json
-    step_detail = f"Executed Code node ({len(out_json)} output keys)"
-   # 5. SET / EDIT FIELDS NODE
-   elif ntype_low.endswith(".set") or ntype_low == "set":
-    out_json = dict(curr_input)
-    # v3 assignments or v1 values
-    assignments = ((params.get("assignments") or {}).get("assignments")) or []
-    if isinstance(assignments, list):
-     for a_item in assignments:
-      if isinstance(a_item, dict) and a_item.get("name"):
-       out_json[str(a_item["name"])] = _resolve_n8n_parameter_value(a_item.get("value"), curr_input, node_outputs)
-    vals_map = params.get("values") or {}
-    if isinstance(vals_map, dict):
-     for _, v_list in vals_map.items():
-      if isinstance(v_list, list):
-       for v_entry in v_list:
-        if isinstance(v_entry, dict) and v_entry.get("name"):
-         out_json[str(v_entry["name"])] = _resolve_n8n_parameter_value(v_entry.get("value"), curr_input, node_outputs)
-    node_outputs[curr_name] = out_json
-    step_detail = "Updated item fields"
-   # 6. HTTP REQUEST / GLENNBOT API NODE
-   elif "httprequest" in ntype_low or ntype_low == "http":
-    method_str = str(params.get("method") or "GET").strip().upper()
-    raw_url = str(params.get("url") or "").strip()
-    resolved_url = str(_resolve_n8n_parameter_value(raw_url, curr_input, node_outputs) or "").strip()
-    # Rewrite any external/ngrok `/api/v1/...` or `/api/...` URL to local GlennBot server for instant reliable execution
-    m_api_path = re.search(r"(/api/v1/[^\s\"']+|/api/[^\s\"']+)", resolved_url)
-    if m_api_path:
-     target_url = f"{local_base_origin}{m_api_path.group(1)}"
-    else:
-     target_url = resolved_url
-    req_headers: Dict[str, str] = {
-    "Content-Type": "application/json",
-    "X-API-Key": active_api_key
-    }
-    hdr_params = ((params.get("headerParameters") or {}).get("parameters")) or []
-    if isinstance(hdr_params, list):
-     for hp in hdr_params:
-      if isinstance(hp, dict) and hp.get("name"):
-       h_name = str(hp["name"]).strip()
-       h_val = str(_resolve_n8n_parameter_value(hp.get("value", ""), curr_input, node_outputs) or "").strip()
-       if h_name.lower() == "x-api-key" and (not h_val or "YOUR_" in h_val):
-        h_val = active_api_key
-       req_headers[h_name] = h_val
-    req_body_obj: Any = None
-    if method_str in ("POST", "PUT", "PATCH", "DELETE"):
-     raw_json_body = params.get("jsonBody")
-     if raw_json_body is not None:
-      resolved_body = _resolve_n8n_parameter_value(raw_json_body, curr_input, node_outputs)
-      if isinstance(resolved_body, (dict, list)):
-       req_body_obj = resolved_body
-      elif isinstance(resolved_body, str):
-       s_body = resolved_body.strip()
-       try:
-        req_body_obj = json.loads(s_body)
-       except Exception:
-        req_body_obj = {"raw": s_body}
-     else:
-      body_params = ((params.get("bodyParameters") or {}).get("parameters")) or []
-      if isinstance(body_params, list) and body_params:
-       req_body_obj = {}
-       for bp in body_params:
-        if isinstance(bp, dict) and bp.get("name"):
-         req_body_obj[str(bp["name"])] = _resolve_n8n_parameter_value(bp.get("value"), curr_input, node_outputs)
-    api_path_matched = m_api_path.group(1) if m_api_path else ""
-    api_route_clean = api_path_matched.split("?")[0].rstrip("/")
-    api_query_str = api_path_matched.split("?", 1)[1] if "?" in api_path_matched else ""
-    api_query_params = dict(urllib.parse.parse_qsl(api_query_str)) if api_query_str else {}
-    body_dict = req_body_obj if isinstance(req_body_obj, dict) else {}
-    # --- ZERO-OVERHEAD IN-PROCESS FAST-PATHS FOR ALL INTERNAL GLENNBOT /api/v1/* NODES ---
-    if method_str == "POST" and api_route_clean in ("/api/v1/ai/ask", "/api/ai/ask"):
-     u_topic = str(
-     body_dict.get("topic")
-     or body_dict.get("prompt")
-     or body_dict.get("question")
-     or body_dict.get("message")
-     or body_dict.get("comment")
-     or body_dict.get("query")
-     or ""
-     ).strip()
-     ai_res = _execute_glennbot_ask_ai_core(
-     user_topic=u_topic,
-     tone_str=str(body_dict.get("tone") or "engaging").strip(),
-     lang_str=str(body_dict.get("language") or "taglish").strip(),
-     post_type_str=str(body_dict.get("post_type") or "dm_reply").strip(),
-     platforms_list=body_dict.get("platforms") if isinstance(body_dict.get("platforms"), list) else None,
-     force_reply_mode=True,
-     use_search=bool(body_dict.get("use_search", False))
-     )
-     if isinstance(ai_res, dict):
-      out_json = ai_res
-      used_model = str(ai_res.get("model") or "gemini")
-      if ai_res.get("status") == "error":
-       step_status = "error"
-       step_detail = f"POST {api_route_clean} -> Error ({used_model}): {str(ai_res.get('message') or 'Gemini request failed')[:180]}"
-      elif ai_res.get("fallback_used") or used_model in ("glennbot-resilient-fallback", "gemini-flash-fallback-llm"):
-       step_status = "success"
-       fb_reason = str(ai_res.get("fallback_reason") or "").strip()[:180]
-       fb_suffix = f" — Gemini error: {fb_reason}" if fb_reason else ""
-       step_detail = f"POST {api_route_clean} -> Fallback ({used_model}){fb_suffix}"
-      else:
-       step_status = "success"
-       step_detail = f"POST {api_route_clean} -> HTTP 200 ({used_model}, In-Process FastPath)"
-     else:
-      err_status_code = int(getattr(ai_res, "status_code", 500) or 500)
-      err_msg = ""
-      try:
-       raw_body_bytes = getattr(ai_res, "body", b"")
-       if isinstance(raw_body_bytes, (bytes, bytearray)) and raw_body_bytes:
-        err_payload = json.loads(raw_body_bytes.decode("utf-8", errors="replace"))
-        if isinstance(err_payload, dict):
-         err_msg = str(err_payload.get("message") or err_payload.get("error") or "")[:180]
-      except Exception:
-       err_msg = ""
-      out_json = {"status": "error", "reply": "", "message": err_msg or "Gemini request failed"}
-      step_status = "error"
-      step_detail = f"POST {api_route_clean} -> HTTP {err_status_code}{(': ' + err_msg) if err_msg else ''}"
-     node_outputs[curr_name] = out_json
-    elif method_str == "POST" and api_route_clean == "/api/v1/automations/supabase-queue/enqueue":
-     out_json = enqueue_and_acquire_supabase_comment_queue_turn(
-     body_dict or curr_input,
-     is_test_run=is_test_run
-     )
-     step_status = "success"
-     step_detail = f"POST {api_route_clean} -> HTTP 200 (In-Process Queue Turn)"
-     node_outputs[curr_name] = out_json
-    elif method_str == "POST" and api_route_clean == "/api/v1/automations/supabase-queue/complete":
-     out_json = complete_supabase_comment_queue_turn(
-     queue_id=str(body_dict.get("queue_id") or body_dict.get("queueId") or ""),
-     comment_id=str(body_dict.get("comment_id") or body_dict.get("commentId") or ""),
-     ai_reply=str(body_dict.get("ai_reply") or body_dict.get("aiReplyText") or body_dict.get("reply") or ""),
-     status=str(body_dict.get("status") or "completed"),
-     error_message=str(body_dict.get("error_message") or "")
-     )
-     step_status = "success"
-     step_detail = f"POST {api_route_clean} -> HTTP 200 (In-Process Queue Complete)"
-     node_outputs[curr_name] = out_json
-    elif api_route_clean == "/api/v1/spreadsheets/read":
-     sync_flag_str = str(api_query_params.get("sync_gdrive", body_dict.get("sync_gdrive", "true"))).strip().lower()
-     do_sync_fast = sync_flag_str not in ("false", "0", "no")
-     read_res = _read_spreadsheet_cells_sync(
-     workbook_id=str(api_query_params.get("workbook_id") or body_dict.get("workbook_id") or ""),
-     file_id=str(api_query_params.get("file_id") or body_dict.get("file_id") or ""),
-     sheet_name=str(api_query_params.get("sheet_name") or api_query_params.get("sheet") or body_dict.get("sheet_name") or ""),
-     cell=str(api_query_params.get("cell") or body_dict.get("cell") or ""),
-     row=int(api_query_params.get("row") or body_dict.get("row") or 0),
-     column=str(api_query_params.get("column") or body_dict.get("column") or ""),
-     lookup_column=str(api_query_params.get("lookup_column") or body_dict.get("lookup_column") or ""),
-     lookup_value=str(api_query_params.get("lookup_value") or body_dict.get("lookup_value") or ""),
-     sync_gdrive=do_sync_fast,
-     body=body_dict,
-     )
-     out_json = read_res
-     step_status = "success" if read_res.get("status") == "success" else "error"
-     step_detail = f"{method_str} {api_path_matched} -> HTTP {200 if step_status == 'success' else 404} (In-Process FastPath)"
-     node_outputs[curr_name] = out_json
-    elif api_route_clean in ("/api/v1/rag/search", "/api/rag/search"):
-     from services.rag_vector_service import run_rag_search_payload
-     rag_q = str(
-     body_dict.get("query") or body_dict.get("q") or body_dict.get("text")
-     or api_query_params.get("query") or api_query_params.get("q") or api_query_params.get("text") or ""
-     ).strip()
-     if not rag_q:
-      # Fallback: extract incoming comment / DM / email text from webhook trigger output in node_outputs
-      for _nk, _nv in list(node_outputs.items()) + [("_curr", curr_input)]:
-       if not isinstance(_nv, dict):
-        continue
-       _rb = _nv.get("body") if isinstance(_nv.get("body"), dict) else _nv
-       _d = _rb.get("data") if isinstance(_rb.get("data"), dict) else _rb
-       _m_obj = _d.get("message") if isinstance(_d.get("message"), dict) else {}
-       _parts = []
-       for _cand in (
-        _d.get("subject"),
-        _d.get("text"),
-        _d.get("comment_text"),
-        _d.get("message_text"),
-        _d.get("message") if isinstance(_d.get("message"), str) else "",
-        _m_obj.get("message"),
-        _m_obj.get("text"),
-        _d.get("comment") if isinstance(_d.get("comment"), str) else "",
-        _d.get("body") if isinstance(_d.get("body"), str) else "",
-        _d.get("snippet"),
-       ):
-        if isinstance(_cand, str) and _cand.strip():
-         _parts.append(_cand.strip())
-       if _parts:
-        rag_q = " ".join(_parts)[:1000]
-        break
-     rag_src = str(body_dict.get("source_name") or api_query_params.get("source_name") or "Script.xlsx").strip()
-     try:
-      rag_k = max(1, min(int(body_dict.get("top_k", api_query_params.get("top_k", 5))), 25))
-     except Exception:
-      rag_k = 5
-     try:
-      rag_sim = max(0.0, min(float(body_dict.get("min_similarity", api_query_params.get("min_similarity", 0.50))), 1.0))
-     except Exception:
-      rag_sim = 0.50
-     rag_inc = str(body_dict.get("include_rows", api_query_params.get("include_rows", True))).strip().lower() not in ("false", "0", "no")
-     rag_res = run_rag_search_payload(
-     query_text=rag_q,
-     source_name=rag_src,
-     top_k=rag_k,
-     min_similarity=rag_sim,
-     include_rows=rag_inc,
-     )
-     out_json = rag_res
-     step_status = "success" if rag_res.get("status") == "success" else "error"
-     step_detail = f"{method_str} {api_route_clean} ({rag_res.get('count', 0)} pgvector matches) -> HTTP 200 (In-Process pgvector FastPath)"
-     node_outputs[curr_name] = out_json
-    elif method_str == "POST" and api_route_clean == "/api/v1/spreadsheets/append-row":
-     app_res = _append_spreadsheet_row_sync(body_dict)
-     out_json = app_res
-     step_status = "success" if app_res.get("status") == "success" else "error"
-     step_detail = f"POST {api_route_clean} (Row #{app_res.get('appended_row_number')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Atomic FastPath)"
-     node_outputs[curr_name] = out_json
-    elif method_str == "POST" and api_route_clean == "/api/v1/spreadsheets/update-cells":
-     upd_res = _update_spreadsheet_cells_sync(body_dict)
-     out_json = upd_res
-     step_status = "success" if upd_res.get("status") == "success" else "error"
-     step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath)"
-     node_outputs[curr_name] = out_json
-    elif method_str == "POST" and api_route_clean in ("/api/v1/comments/reply", "/api/v1/comments/send-dm"):
-     out_json = _execute_v1_comment_reply_or_dm_inprocess(
-     body_dict,
-     is_send_dm_route=api_route_clean.endswith("/send-dm"),
-     is_test_run=is_test_run
-     )
-     step_status = "success" if out_json.get("status") == "success" else "error"
-     err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
-     step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath){err_hint}"
-     node_outputs[curr_name] = out_json
-    elif method_str == "POST" and api_route_clean == "/api/v1/messages/send":
-     out_json = _execute_v1_send_message_inprocess(body_dict, is_test_run=is_test_run)
-     step_status = "success" if out_json.get("status") == "success" else "error"
-     err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
-     step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath){err_hint}"
-     node_outputs[curr_name] = out_json
-    elif method_str == "POST" and api_route_clean in ("/api/v1/emails/send", "/api/email/send"):
-     out_json = _execute_v1_send_email_inprocess(body_dict, is_test_run=is_test_run)
-     step_status = "success" if out_json.get("status") in ("success", "skipped") else "error"
-     err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
-     step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath){err_hint}"
-     node_outputs[curr_name] = out_json
-    elif method_str == "POST" and api_route_clean in ("/api/v1/voice/transcribe", "/api/voice/transcribe"):
-     from services.voice_agent_service import execute_voice_transcribe_tool
-     out_json = execute_voice_transcribe_tool(
-      transcript=str(body_dict.get("transcript") or body_dict.get("text") or body_dict.get("message") or ""),
-      audio_base64=str(body_dict.get("audio_base64") or body_dict.get("audio") or ""),
-      audio_mime_type=str(body_dict.get("audio_mime_type") or body_dict.get("mime_type") or "audio/webm"),
-     )
-     step_status = "success" if out_json.get("status") == "success" else "error"
-     step_detail = f"POST {api_route_clean} ({out_json.get('stt_model')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Voice STT FastPath)"
-     node_outputs[curr_name] = out_json
-    elif method_str == "POST" and api_route_clean in ("/api/v1/voice/synthesize", "/api/voice/synthesize"):
-     from services.voice_agent_service import execute_voice_synthesize_tool
-     out_json = execute_voice_synthesize_tool(
-      reply_text=str(body_dict.get("reply_text") or body_dict.get("reply") or body_dict.get("text") or ""),
-      transcript=str(body_dict.get("transcript") or ""),
-      voice_name=str(body_dict.get("voice_name") or body_dict.get("voice") or "Kore"),
-      enable_tts=bool(body_dict.get("enable_tts", True)),
-     )
-     step_status = "success" if out_json.get("status") == "success" else "error"
-     step_detail = f"POST {api_route_clean} ({out_json.get('tts_provider')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Voice TTS FastPath)"
-     node_outputs[curr_name] = out_json
-    elif method_str == "GET" and api_route_clean in ("/api/v1/calendar/events", "/api/calendar/events"):
-     from routers.calendar_sync_routes import (
-      CALENDAR_HUB_STATE as _CAL_HUB_STATE,
-      CALENDAR_SYNC_LOCK as _CAL_SYNC_LOCK,
-      _load_calendar_hub_state as _load_cal_state,
-      _sync_external_composio_calendar_events as _sync_cal_evts,
-      _enrich_calendar_event_date_fields as _enrich_cal_ev,
-      _deduplicate_mirrored_calendar_events as _dedup_cal_evts,
-     )
-     from routers.settings_rbac_routes import (
-      _account_belongs_to_owner_scope as _acc_in_scope,
-      _get_account_owner_username as _acc_owner_user,
-     )
-     _load_cal_state()
-     q_month = int(api_query_params["month"]) if str(api_query_params.get("month") or "").isdigit() else None
-     q_year = int(api_query_params["year"]) if str(api_query_params.get("year") or "").isdigit() else None
-     q_sync = str(api_query_params.get("sync", "true")).strip().lower() not in ("false", "0", "no")
-     q_acc = str(api_query_params.get("account_id") or "").strip()
-     q_mf = str(api_query_params.get("meeting_filter") or "all").strip().lower()
-     all_accs_pre = _CAL_HUB_STATE.get("accounts") or []
-     base_accs_pre = [a for a in all_accs_pre if _acc_in_scope(a, "")]
-     last_cal_ts = float(_CAL_HUB_STATE.get("last_live_sync_ts") or 0.0)
-     if base_accs_pre and q_sync and not _CAL_SYNC_LOCK.locked() and (not _CAL_HUB_STATE.get("events") or (time.time() - last_cal_ts > 3.5)):
-      try:
-       _sync_cal_evts(month=q_month, year=q_year)
-      except Exception:
-       pass
-     all_accs_cal = _CAL_HUB_STATE.get("accounts") or []
-     base_accs_cal = [
-      {**a, "owner_username": _acc_owner_user(a)}
-      for a in all_accs_cal
-      if _acc_in_scope(a, "")
-     ]
-     allowed_cal_ids = {str(a.get("id") or "") for a in base_accs_cal}
-     cal_events_out = [
-      {**_enrich_cal_ev(ev), "owner_username": ""}
-      for ev in (_CAL_HUB_STATE.get("events") or [])
-      if (not str(ev.get("account_id") or "").strip()) or (str(ev.get("account_id") or "").strip() in allowed_cal_ids)
-     ]
-     if q_acc and q_acc != "all":
-      cal_events_out = [ev for ev in cal_events_out if str(ev.get("account_id") or "") == q_acc or str(ev.get("provider") or "") == q_acc]
-     else:
-      cal_events_out = _dedup_cal_evts(cal_events_out)
-     if q_mf == "with_meeting":
-      cal_events_out = [ev for ev in cal_events_out if ev.get("is_online_meeting")]
-     elif q_mf == "without_meeting":
-      cal_events_out = [ev for ev in cal_events_out if not ev.get("is_online_meeting")]
-     elif q_mf in ("google_meet", "microsoft_teams", "zoom"):
-      cal_events_out = [ev for ev in cal_events_out if str(ev.get("meeting_platform") or "") == q_mf]
-     cal_events_out.sort(key=lambda x: str(x.get("start_iso") or ""))
-     out_json = {
-      "status": "success",
-      "events": cal_events_out,
-      "count": len(cal_events_out),
-      "accounts": base_accs_cal,
-     }
-     step_status = "success"
-     step_detail = f"GET {api_route_clean} ({len(cal_events_out)} events, {len(base_accs_cal)} accounts) -> HTTP 200 (In-Process Calendar FastPath)"
-     node_outputs[curr_name] = out_json
-    elif method_str == "POST" and api_route_clean in ("/api/v1/calendar/schedule", "/api/calendar/events"):
-     from routers.calendar_booking_routes import _schedule_composio_calendar_event_sync
-     cal_res = _schedule_composio_calendar_event_sync(body_dict, owner_scope="")
-     out_json = cal_res if isinstance(cal_res, dict) else {"status": "error", "message": "Unexpected calendar response"}
-     step_status = "success" if out_json.get("status") == "success" else "error"
-     err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
-     step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process Calendar FastPath){err_hint}"
-     node_outputs[curr_name] = out_json
-    elif target_url.startswith("http"):
-     def _do_http_req(u: str):
-      if method_str == "GET":
-       return HTTP_SESSION.get(u, headers=req_headers, timeout=30)
-      return HTTP_SESSION.request(
-      method_str,
-      u,
-      headers=req_headers,
-      json=req_body_obj if req_body_obj is not None else {},
-      timeout=90
-      )
-     try:
-      r_http = _do_http_req(target_url)
-     except Exception:
-      if m_api_path:
-       alt_port = "3000" if local_port == "5001" else "5001"
-       r_http = _do_http_req(f"http://127.0.0.1:{alt_port}{m_api_path.group(1)}")
-      else:
-       raise
-     try:
-      out_json = r_http.json() if r_http.content else {"status_code": r_http.status_code}
-      if not isinstance(out_json, dict):
-       out_json = {"data": out_json, "status_code": r_http.status_code}
-     except Exception:
-      out_json = {"status_code": r_http.status_code, "text": (r_http.text or "")[:500]}
-     node_outputs[curr_name] = out_json
-     step_status = "success" if 200 <= r_http.status_code < 400 else "error"
-     step_detail = f"{method_str} {m_api_path.group(1) if m_api_path else target_url} -> HTTP {r_http.status_code}"
-    else:
-     step_status = "error"
-     step_detail = f"Invalid HTTP URL: '{resolved_url}'"
-     node_outputs[curr_name] = out_json
-   else:
-    # Generic pass-through node (Merge, NoOp, Switch, etc.)
-    node_outputs[curr_name] = out_json
-    step_detail = f"Executed node ({ntype})"
-  except Exception as step_exc:
-   step_status = "error"
-   step_detail = f"Error: {step_exc}"
-   node_outputs[curr_name] = out_json
-  step_ms = int((time.time() - step_t0) * 1000)
-  execution_trace.append({
-  "node_id": node.get("id") or curr_name,
-  "node_name": curr_name,
-  "node_type": ntype,
-  "status": step_status,
-  "branch_index": selected_branch_index,
-  "duration_ms": step_ms,
-  "detail": step_detail,
-  "output_preview": json.dumps(out_json, ensure_ascii=False)[:360]
-  })
-  allow_continue_on_err = bool(
-  node.get("continueOnFail")
-  or str(node.get("onError") or "").startswith("continue")
-  )
-  if step_status == "error" and not allow_continue_on_err:
-   break
-  # Enqueue connected downstream nodes on `selected_branch_index`
-  conn_entry = connections_map.get(curr_name)
-  if isinstance(conn_entry, dict):
-   main_branches = conn_entry.get("main")
-   if isinstance(main_branches, list) and selected_branch_index is not None:
-    if 0 <= selected_branch_index < len(main_branches):
-     target_edges = main_branches[selected_branch_index]
-     if isinstance(target_edges, list):
-      for edge in target_edges:
-       if isinstance(edge, dict) and edge.get("node"):
-        queue.append((str(edge["node"]), out_json))
+   allow_continue_on_err = bool(
+   node.get("continueOnFail")
+   or str(node.get("onError") or "").startswith("continue")
+   )
+   if step_status == "error" and not allow_continue_on_err:
+    with AUTOMATIONS_CANVAS_LOCK:
+     live_rec = _LIVE_ACTIVE_EXECUTIONS.get(execution_id)
+     if live_rec is not None:
+      live_rec["steps_count"] = len(execution_trace)
+      live_rec["duration_ms"] = int((time.time() - start_ts) * 1000)
+      live_rec["trace"] = list(execution_trace)
+      live_rec["edges_taken"] = list(edges_taken)
+    break
+   # Enqueue connected downstream nodes on `selected_branch_index`
+   conn_entry = connections_map.get(curr_name)
+   if isinstance(conn_entry, dict):
+    main_branches = conn_entry.get("main")
+    if isinstance(main_branches, list) and selected_branch_index is not None:
+     if 0 <= selected_branch_index < len(main_branches):
+      target_edges = main_branches[selected_branch_index]
+      if isinstance(target_edges, list):
+       for edge in target_edges:
+        if isinstance(edge, dict) and edge.get("node"):
+         dst_name = str(edge["node"])
+         edges_taken.append({
+          "from": curr_name,
+          "to": dst_name,
+          "branch_index": int(selected_branch_index),
+          "items_count": 1,
+          "status": step_status,
+         })
+         queue.append((dst_name, out_json))
+   with AUTOMATIONS_CANVAS_LOCK:
+    live_rec = _LIVE_ACTIVE_EXECUTIONS.get(execution_id)
+    if live_rec is not None:
+     live_rec["steps_count"] = len(execution_trace)
+     live_rec["duration_ms"] = int((time.time() - start_ts) * 1000)
+     live_rec["trace"] = list(execution_trace)
+     live_rec["edges_taken"] = list(edges_taken)
+ finally:
+  with AUTOMATIONS_CANVAS_LOCK:
+   _LIVE_ACTIVE_EXECUTIONS.pop(execution_id, None)
  # Safety guard: if workflow acquired a Supabase queue lock (`queueId`) and exited early before the completion node ran,
  # automatically release the turn in `glennbot_comment_automation_queue` so subsequent queued comments never stall.
  sb_enqueue_out = (
@@ -2944,8 +3162,9 @@ is_test_run: bool = False
  total_ms = int((time.time() - start_ts) * 1000)
  any_err = any(t.get("status") == "error" for t in execution_trace)
  summary_record = {
- "execution_id": f"auto_exec_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}",
- "workflow_name": str(workflow_json.get("name") or "Automation Workflow"),
+ "execution_id": execution_id,
+ "workflow_name": wf_display_name,
+ "canonical_slot": wf_canonical_slot,
  "event_type": event_type,
  "is_test_run": is_test_run,
  "worker_thread": threading.current_thread().name,
@@ -2953,14 +3172,16 @@ is_test_run: bool = False
  "steps_count": len(execution_trace),
  "duration_ms": total_ms,
  "timestamp": now_str,
+ "display_time": display_time_str,
  "trace": execution_trace,
+ "edges_taken": edges_taken,
  "webhook_response": webhook_response_payload,
  }
  with AUTOMATIONS_CANVAS_LOCK:
   hist = list(AUTOMATIONS_CANVAS_STATE.get("execution_history") or [])
   hist_record = {k: v for k, v in summary_record.items() if k != "webhook_response"}
   hist.insert(0, copy.deepcopy(hist_record))
-  AUTOMATIONS_CANVAS_STATE["execution_history"] = hist[:50]
+  AUTOMATIONS_CANVAS_STATE["execution_history"] = hist[:80]
  _schedule_debounced_automations_canvas_save(delay_seconds=0.6)
  with INTERNAL_API_LOCK:
   logs = list(INTERNAL_API_STATE.get("recent_logs") or [])
@@ -3232,21 +3453,53 @@ async def api_get_automations_canvas_workflows(request: Request):
     except Exception:
      pass
    redacted_wfs.append(wf_c)
+  sanitized_execs = await run_in_threadpool(lambda: _get_merged_workflow_executions_sync(limit=60, for_public=True))
   return {
   "status": "success",
   "read_only": True,
   "base_api_url": live_base_api,
   "active_api_key": "",
   "workflows": redacted_wfs,
-  "execution_history": []
+  "execution_history": sanitized_execs
   }
+ merged_execs = await run_in_threadpool(lambda: _get_merged_workflow_executions_sync(limit=80, for_public=False))
  return {
  "status": "success",
  "read_only": False,
  "base_api_url": live_base_api,
  "active_api_key": _get_active_internal_api_key_token(),
  "workflows": canvas_wfs,
- "execution_history": canvas_state.get("execution_history") or []
+ "execution_history": merged_execs
+ }
+
+@router.get("/api/automations/executions")
+@router.get("/api/v1/automations/executions")
+async def api_get_automations_live_executions(
+ request: Request,
+ slot: str = "",
+ workflow_name: str = "",
+ status: str = "all",
+ limit: int = 60
+):
+ """Fast polling endpoint returning live in-flight & completed workflow executions for the Automations Modal."""
+ sess = _get_authenticated_dashboard_session(request)
+ is_admin_viewer = bool(sess and sess.get("is_admin"))
+ execs = await run_in_threadpool(
+  lambda: _get_merged_workflow_executions_sync(
+   slot=slot,
+   workflow_name=workflow_name,
+   status_filter=status,
+   limit=limit,
+   for_public=not is_admin_viewer,
+  )
+ )
+ running_count = sum(1 for e in execs if e.get("status") == "running")
+ return {
+  "status": "success",
+  "read_only": not is_admin_viewer,
+  "running_count": running_count,
+  "count": len(execs),
+  "executions": execs,
  }
 @router.post("/api/automations/workflows/save")
 async def api_save_automations_canvas_workflow(request: Request):
@@ -6041,6 +6294,38 @@ raw: int = 0
   return JSONResponse(res.get("workflow_json") or {})
  return res
 
+@router.get("/api/automations/public-executions")
+@router.get("/api/v1/automations/public-executions")
+async def api_get_public_portfolio_workflow_executions(
+ request: Request,
+ slot: str = "dm",
+ status: str = "all",
+ limit: int = 40
+):
+ """
+    Public Read-Only live execution history endpoint for Portfolio 'View Workflow' viewer.
+    Strictly sanitized: masks API keys, emails, phone numbers, and omits raw private payloads,
+    while streaming live running / succeeded / errored node highlights and edge paths in real time!
+    """
+ target_slot = str(slot or "").strip()
+ execs = await run_in_threadpool(
+  lambda: _get_merged_workflow_executions_sync(
+   slot=target_slot,
+   status_filter=status,
+   limit=limit,
+   for_public=True,
+  )
+ )
+ running_count = sum(1 for e in execs if e.get("status") == "running")
+ return {
+  "status": "success",
+  "read_only": True,
+  "slot": target_slot,
+  "running_count": running_count,
+  "count": len(execs),
+  "executions": execs,
+ }
+
 @router.get("/api/automations/workflow-viewer", response_class=HTMLResponse)
 @router.get("/api/v1/automations/workflow-viewer", response_class=HTMLResponse)
 async def api_portfolio_readonly_workflow_viewer(
@@ -6180,13 +6465,13 @@ theme: str = "dark"
   .actions-row {{
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 5px;
     flex-wrap: wrap;
   }}
   .slot-tabs {{
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     background: #18181b;
     padding: 3px;
     border-radius: 9px;
@@ -6198,13 +6483,13 @@ theme: str = "dark"
     color: #a1a1aa;
     font-size: 11px;
     font-weight: 600;
-    padding: 5px 9px;
+    padding: 4px 7px;
     border-radius: 7px;
     cursor: pointer;
     transition: all 0.14s;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
   }}
   .slot-tab:hover {{
     color: #f4f4f5;
@@ -6219,14 +6504,14 @@ theme: str = "dark"
     background: #ff6d5a;
     color: #ffffff;
     border: 1px solid #ff8575;
-    padding: 7px 13px;
+    padding: 6px 11px;
     border-radius: 8px;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     transition: background-color 0.14s, transform 0.1s;
   }}
   .btn-copy-n8n:hover {{
@@ -6237,9 +6522,9 @@ theme: str = "dark"
     background: #2a2a2f;
     border: 1px solid #3f3f46;
     color: #d4d4d8;
-    padding: 6px 10px;
+    padding: 5px 8px;
     border-radius: 8px;
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 600;
     cursor: pointer;
     display: inline-flex;
@@ -6250,6 +6535,52 @@ theme: str = "dark"
     background: #36363d;
     color: #ffffff;
   }}
+  /* Authentic n8n Editor | Executions Segmented Mode Switcher */
+  .n8n-mode-segmented {{
+    display: inline-flex;
+    align-items: center;
+    background: #18181b;
+    border: 1px solid #323238;
+    border-radius: 9px;
+    padding: 3px;
+    gap: 3px;
+  }}
+  .n8n-mode-btn {{
+    padding: 5px 11px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #a1a1aa;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  }}
+  .n8n-mode-btn:hover {{
+    color: #f4f4f5;
+    background: #27272a;
+  }}
+  .n8n-mode-btn.is-active {{
+    background: #323238;
+    border-color: #52525b;
+    color: #ffffff;
+  }}
+  .exec-live-pill {{
+    display: none;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+  }}
+  .exec-live-pill.is-visible {{ display: inline-flex; }}
+  .exec-live-pill.is-running {{ background: rgba(56, 189, 248, 0.2); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.45); }}
+  .exec-live-pill.is-ok {{ background: rgba(46, 204, 113, 0.18); color: #6ee7b7; }}
+  .exec-live-pill.is-neutral {{ background: #3f3f46; color: #e4e4e7; }}
   /* Main Split Workspace */
   .workspace {{
     flex: 1;
@@ -6257,11 +6588,205 @@ theme: str = "dark"
     display: grid;
     grid-template-columns: 1fr 375px;
   }}
-  @media (max-width: 960px) {{
-    .workspace {{
-      grid-template-columns: 1fr;
-      grid-template-rows: 1fr 310px;
+  .workspace.is-executions-mode {{
+    grid-template-columns: 256px 1fr 375px;
+  }}
+  @media (max-width: 1080px) {{
+    .workspace.is-executions-mode {{
+      grid-template-columns: 220px 1fr 300px;
     }}
+  }}
+  @media (max-width: 960px) {{
+    .workspace,
+    .workspace.is-executions-mode {{
+      grid-template-columns: 1fr;
+      grid-template-rows: auto 1fr 290px;
+    }}
+    .exec-sidebar {{
+      max-height: 190px;
+      border-right: none !important;
+      border-bottom: 1px solid #2e2e34;
+    }}
+  }}
+  /* Left Executions Sidebar (Authentic n8n GUI) */
+  .exec-sidebar {{
+    display: none;
+    flex-direction: column;
+    min-height: 0;
+    background: #1c1c20;
+    border-right: 1px solid #2e2e34;
+    user-select: none;
+    z-index: 25;
+  }}
+  .workspace.is-executions-mode .exec-sidebar {{
+    display: flex;
+  }}
+  .exec-sidebar-header {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 14px;
+    border-bottom: 1px solid #2a2a30;
+    position: relative;
+  }}
+  .exec-autorefresh-label {{
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #f4f4f5;
+    cursor: pointer;
+  }}
+  .n8n-toggle-switch {{
+    position: relative;
+    display: inline-block;
+    width: 36px;
+    height: 20px;
+    flex-shrink: 0;
+  }}
+  .n8n-toggle-switch input {{
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }}
+  .n8n-toggle-slider {{
+    position: absolute;
+    cursor: pointer;
+    inset: 0;
+    background-color: #3f3f46;
+    transition: background-color 0.16s ease;
+    border-radius: 9999px;
+  }}
+  .n8n-toggle-slider:before {{
+    position: absolute;
+    content: "";
+    height: 14px;
+    width: 14px;
+    left: 3px;
+    bottom: 3px;
+    background-color: #ffffff;
+    transition: transform 0.16s ease;
+    border-radius: 9999px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  }}
+  .n8n-toggle-switch input:checked + .n8n-toggle-slider {{
+    background-color: #ff7597;
+  }}
+  .n8n-toggle-switch input:checked + .n8n-toggle-slider:before {{
+    transform: translateX(16px);
+  }}
+  .exec-filter-btn {{
+    width: 30px;
+    height: 30px;
+    border-radius: 9999px;
+    border: 1px solid #3f3f46;
+    background: #242429;
+    color: #d4d4d8;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }}
+  .exec-filter-btn:hover,
+  .exec-filter-btn.is-active {{
+    background: #303038;
+    border-color: #ff7597;
+    color: #ffffff;
+  }}
+  .exec-filter-popover {{
+    position: absolute;
+    top: calc(100% - 2px);
+    right: 12px;
+    width: 175px;
+    padding: 6px;
+    border-radius: 10px;
+    background: #232329;
+    border: 1px solid #3f3f46;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+    z-index: 60;
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+  }}
+  .exec-filter-popover.is-open {{
+    display: flex;
+  }}
+  .exec-filter-opt {{
+    width: 100%;
+    text-align: left;
+    padding: 6px 9px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: #d4d4d8;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }}
+  .exec-filter-opt:hover {{
+    background: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+  }}
+  .exec-filter-opt.is-selected {{
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+    font-weight: 700;
+  }}
+  .exec-list {{
+    flex: 1;
+    overflow-y: auto;
+  }}
+  .exec-row {{
+    position: relative;
+    padding: 12px 14px 12px 16px;
+    border-bottom: 1px solid #26262c;
+    border-left: 4px solid #52525b;
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+  }}
+  .exec-row:hover {{
+    background: #26262c;
+  }}
+  .exec-row.is-selected {{
+    background: #2c2c33;
+  }}
+  .exec-row.is-success {{
+    border-left-color: #2ecc71;
+  }}
+  .exec-row.is-error {{
+    border-left-color: #ef4444;
+  }}
+  .exec-row.is-running {{
+    border-left-color: #38bdf8;
+  }}
+  .exec-row-time {{
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #f4f4f5;
+    line-height: 1.3;
+  }}
+  .exec-row-meta {{
+    margin-top: 3px;
+    font-size: 11.5px;
+    color: #a1a1aa;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }}
+  .exec-sidebar-footer {{
+    padding: 8px 12px;
+    border-top: 1px solid #2a2a30;
+    background: #18181c;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: #71717a;
   }}
   .canvas-wrap {{
     position: relative;
@@ -6270,6 +6795,16 @@ theme: str = "dark"
     cursor: grab;
     background-color: #1a1a1a;
     background-image: none;
+  }}
+  .canvas-wrap.is-executions-mode {{
+    background-color: #1a1a1a;
+    background-image: repeating-linear-gradient(
+      -45deg,
+      #1a1a1a 0px,
+      #1a1a1a 8px,
+      #1e1e21 8px,
+      #1e1e21 12px
+    );
   }}
   .canvas-wrap:active {{
     cursor: grabbing;
@@ -6342,6 +6877,36 @@ theme: str = "dark"
     opacity: 0.46;
     border-style: dashed;
   }}
+  .n8n-node-wrap.is-trace-ok .n8n-node-tile {{
+    border-color: #2ecc71;
+    border-width: 2px;
+    box-shadow: 0 0 0 1px rgba(46, 204, 113, 0.25), 0 4px 16px rgba(0, 0, 0, 0.4);
+  }}
+  .n8n-node-wrap.is-trace-err .n8n-node-tile {{
+    border-color: #ef4444;
+    border-width: 2px;
+    box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.24), 0 4px 16px rgba(0, 0, 0, 0.42);
+  }}
+  .n8n-node-wrap.is-trace-running .n8n-node-tile {{
+    border-color: #38bdf8;
+    border-width: 2px;
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.26), 0 4px 18px rgba(14, 165, 233, 0.35);
+  }}
+  .n8n-exec-status-badge {{
+    position: absolute;
+    bottom: 6px;
+    right: 6px;
+    width: 18px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    z-index: 6;
+  }}
+  .n8n-exec-status-badge.is-ok {{ color: #2ecc71; }}
+  .n8n-exec-status-badge.is-err {{ color: #ef4444; }}
+  .n8n-exec-status-badge.is-running {{ color: #38bdf8; }}
   .n8n-trigger-bolt {{
     position: absolute;
     left: -26px;
@@ -6629,6 +7194,62 @@ theme: str = "dark"
   html[data-theme="light"] .insp-tab.active {{ background: rgba(255, 109, 90, 0.12); border-color: rgba(255, 109, 90, 0.45); color: #c2410c; }}
   html[data-theme="light"] .ro-input, html[data-theme="light"] .ro-textarea {{ background: #f8fafc; border-color: #cbd5e1; color: #0f172a; }}
   html[data-theme="light"] .ro-label {{ color: #475569; }}
+  html[data-theme="light"] .n8n-mode-segmented {{ background: #f1f5f9; border-color: #e2e8f0; }}
+  html[data-theme="light"] .n8n-mode-btn {{ color: #475569; }}
+  html[data-theme="light"] .n8n-mode-btn:hover {{ color: #0f172a; background: rgba(15, 23, 42, 0.06); }}
+  html[data-theme="light"] .n8n-mode-btn.is-active {{ background: #ffffff; border-color: #cbd5e1; color: #0f172a; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }}
+  html[data-theme="light"] .exec-sidebar {{ background: #ffffff; border-right-color: #e2e8f0; }}
+  html[data-theme="light"] .exec-sidebar-header {{ border-bottom-color: #e2e8f0; }}
+  html[data-theme="light"] .exec-autorefresh-label {{ color: #0f172a; }}
+  html[data-theme="light"] .n8n-toggle-slider {{ background-color: #cbd5e1; }}
+  html[data-theme="light"] .exec-filter-btn {{ background: #f8fafc; border-color: #cbd5e1; color: #475569; }}
+  html[data-theme="light"] .exec-filter-btn:hover, html[data-theme="light"] .exec-filter-btn.is-active {{ background: #f1f5f9; border-color: #ff7597; color: #0f172a; }}
+  html[data-theme="light"] .exec-filter-popover {{ background: #ffffff; border-color: #cbd5e1; box-shadow: 0 12px 26px rgba(15, 23, 42, 0.14); }}
+  html[data-theme="light"] .exec-filter-opt {{ color: #334155; }}
+  html[data-theme="light"] .exec-filter-opt:hover {{ background: #f1f5f9; color: #0f172a; }}
+  html[data-theme="light"] .exec-filter-opt.is-selected {{ background: #e2e8f0; color: #0f172a; }}
+  html[data-theme="light"] .exec-row {{ border-bottom-color: #e2e8f0; }}
+  html[data-theme="light"] .exec-row:hover {{ background: #f8fafc; }}
+  html[data-theme="light"] .exec-row.is-selected {{ background: #f1f5f9; }}
+  html[data-theme="light"] .exec-row-time {{ color: #0f172a; }}
+  html[data-theme="light"] .exec-row-meta {{ color: #64748b; }}
+  html[data-theme="light"] .exec-sidebar-footer {{ background: #f8fafc; border-top-color: #e2e8f0; color: #64748b; }}
+  html[data-theme="light"] .canvas-wrap.is-executions-mode {{
+    background-color: #f5f5f5;
+    background-image: repeating-linear-gradient(
+      -45deg,
+      #f5f5f5 0px,
+      #f5f5f5 8px,
+      #eceef2 8px,
+      #eceef2 12px
+    );
+  }}
+  html[data-theme="light"] .n8n-node-wrap.is-trace-ok .n8n-node-tile {{
+    border-color: #16a34a;
+    box-shadow: 0 0 0 1px rgba(22, 163, 74, 0.25), 0 4px 14px rgba(15, 23, 42, 0.08);
+  }}
+  html[data-theme="light"] .n8n-node-wrap.is-trace-err .n8n-node-tile {{
+    border-color: #dc2626;
+    box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.22), 0 4px 14px rgba(15, 23, 42, 0.08);
+  }}
+  .exec-step-detail {{ margin-top: 5px; font-size: 11px; line-height: 1.4; color: #cbd5e1; word-break: break-word; }}
+  .exec-step-meta {{ font-family: monospace; font-size: 10.5px; color: #94a3b8; }}
+  .ro-warn-banner {{ padding: 9px 11px; border-radius: 10px; background: rgba(245,158,11,0.1); border: 1px solid rgba(245,158,11,0.35); color: #fcd34d; font-size: 11px; margin-bottom: 12px; display: flex; align-items: center; gap: 7px; }}
+  .ro-code-url {{ color: #34d399; }}
+  .ro-code-body {{ color: #a7f3d0; }}
+  .ro-code-js {{ color: #d8b4fe; }}
+  .node-count-badge {{ font-family: monospace; color: #cbd5e1; }}
+  html[data-theme="light"] .exec-step-detail {{ color: #1e293b; }}
+  html[data-theme="light"] .exec-step-meta {{ color: #475569; }}
+  html[data-theme="light"] .ro-warn-banner {{ background: rgba(217,119,6,0.09); border-color: rgba(217,119,6,0.34); color: #92400e; }}
+  html[data-theme="light"] .ro-code-url {{ color: #047857; }}
+  html[data-theme="light"] .ro-code-body {{ color: #065f46; }}
+  html[data-theme="light"] .ro-code-js {{ color: #6d28d9; }}
+  html[data-theme="light"] .node-count-badge {{ color: #475569; }}
+  html[data-theme="light"] .n8n-node-wrap.is-trace-running .n8n-node-tile {{
+    border-color: #0284c7;
+    box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.24), 0 4px 14px rgba(15, 23, 42, 0.08);
+  }}
 </style>
 </head>
 <body>
@@ -6650,6 +7271,15 @@ theme: str = "dark"
       </div>
     </div>
     <div class="actions-row">
+      <div class="n8n-mode-segmented" role="tablist" aria-label="Workflow View Mode">
+        <button type="button" class="n8n-mode-btn is-active" id="modeBtnEditor" onclick="setViewMode('editor')">
+          <span>Editor</span>
+        </button>
+        <button type="button" class="n8n-mode-btn" id="modeBtnExecutions" onclick="setViewMode('executions')">
+          <span>Executions</span>
+          <span class="exec-live-pill" id="execLiveCountBadge"></span>
+        </button>
+      </div>
       <div class="slot-tabs" title="Switch Read-Only Workflow Preview">
         <button type="button" class="slot-tab" data-slot="post" onclick="switchReadOnlySlot('post')">
           <span>💬 Post</span>
@@ -6693,7 +7323,35 @@ theme: str = "dark"
     </div>
   </div>
 
-  <div class="workspace">
+  <div class="workspace" id="mainWorkspace">
+    <aside class="exec-sidebar" id="execSidebar" aria-label="Live Workflow Executions">
+      <div class="exec-sidebar-header">
+        <label class="exec-autorefresh-label">
+          <span class="n8n-toggle-switch">
+            <input type="checkbox" id="execAutoRefreshToggle" checked onchange="toggleExecAutoRefresh(this.checked)">
+            <span class="n8n-toggle-slider"></span>
+          </span>
+          <span>Auto refresh</span>
+        </label>
+        <button type="button" class="exec-filter-btn" id="execFilterBtn" onclick="toggleExecFilterMenu(event)" title="Filter Executions">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h12l-4.6 5.4v4.2l-2.8 1.2V8.4L2 3z"/></svg>
+        </button>
+        <div class="exec-filter-popover" id="execFilterPopover" onclick="event.stopPropagation()">
+          <button type="button" class="exec-filter-opt is-selected" data-ef="all" onclick="setExecStatusFilter('all')"><span>All Executions</span></button>
+          <button type="button" class="exec-filter-opt" data-ef="running" onclick="setExecStatusFilter('running')"><span style="width:8px;height:8px;border-radius:99px;background:#38bdf8;display:inline-block;"></span><span>Running Live</span></button>
+          <button type="button" class="exec-filter-opt" data-ef="success" onclick="setExecStatusFilter('success')"><span style="width:8px;height:8px;border-radius:99px;background:#2ecc71;display:inline-block;"></span><span>Succeeded</span></button>
+          <button type="button" class="exec-filter-opt" data-ef="error" onclick="setExecStatusFilter('error')"><span style="width:8px;height:8px;border-radius:99px;background:#ef4444;display:inline-block;"></span><span>Error</span></button>
+        </div>
+      </div>
+      <div class="exec-list" id="execSidebarList">
+        <div style="padding:18px;text-align:center;font-size:11.5px;color:#71717a;">Loading live executions...</div>
+      </div>
+      <div class="exec-sidebar-footer">
+        <span id="execSidebarCount">0 execution(s)</span>
+        <span>Live Read-Only</span>
+      </div>
+    </aside>
+
     <div class="canvas-wrap" id="canvasViewport"
       onmousedown="onViewportMouseDown(event)"
       onmousemove="onViewportMouseMove(event)"
@@ -6704,8 +7362,8 @@ theme: str = "dark"
         <div id="nodesLayer" style="position:absolute;inset:0;"></div>
       </div>
       <div class="canvas-footer">
-        <span><i class="fas fa-eye" style="color:#fbbf24;margin-right:5px;"></i> <strong>Read-Only Architecture View:</strong> Click any node to inspect, drag nodes to rearrange (temporary preview — never saved), or drag canvas to pan &amp; scroll to zoom.</span>
-        <span id="nodeCountBadge" style="font-family:monospace;color:#cbd5e1;">0 nodes • 0 connections</span>
+        <span id="canvasFooterStatus"><i class="fas fa-eye" style="color:#fbbf24;margin-right:5px;"></i> <strong>Read-Only Architecture View:</strong> Click any node to inspect, drag nodes to rearrange (temporary preview — never saved), or drag canvas to pan &amp; scroll to zoom.</span>
+        <span id="nodeCountBadge" class="node-count-badge">0 nodes • 0 connections</span>
       </div>
     </div>
 
@@ -6767,6 +7425,14 @@ theme: str = "dark"
     var panX = 40;
     var panY = 40;
     var dragState = null;
+    var viewMode = 'editor'; // 'editor' | 'executions'
+    var execAutoRefresh = true;
+    var execStatusFilter = 'all'; // 'all' | 'running' | 'success' | 'error'
+    var execRunsList = [];
+    var selectedExecId = '';
+    var execTraceByNode = {{}};
+    var execEdgesTaken = [];
+    var execPollTimer = null;
 
     function esc(s) {{
       return String(s == null ? '' : s)
@@ -6903,6 +7569,8 @@ theme: str = "dark"
     }}
 
     function onViewportMouseDown(e) {{
+      var pop = document.getElementById('execFilterPopover');
+      if (pop) pop.classList.remove('is-open');
       if (e.button !== 0) return;
       dragState = {{ mode: 'pan', startX: e.clientX, startY: e.clientY, origPanX: panX, origPanY: panY }};
     }}
@@ -6996,6 +7664,227 @@ theme: str = "dark"
       showToast('📋 Copied node <strong>' + esc(found.name) + '</strong> JSON!');
     }}
 
+    function formatExecDuration(ms) {{
+      var n = Number(ms);
+      if (!isFinite(n) || n < 0) return '0.000s';
+      return (n / 1000).toFixed(3) + 's';
+    }}
+
+    function formatExecDisplayTime(ex) {{
+      if (ex && ex.display_time) return String(ex.display_time);
+      var raw = ex && (ex.started_at || ex.timestamp);
+      if (!raw) return 'Just now';
+      return String(raw).slice(0, 19);
+    }}
+
+    function inferEdgesTakenFromTrace(ex) {{
+      if (ex && Array.isArray(ex.edges_taken) && ex.edges_taken.length > 0) return ex.edges_taken;
+      if (!ex || !Array.isArray(ex.trace) || !currentWfJson || !currentWfJson.connections) return [];
+      var tMap = {{}};
+      ex.trace.forEach(function(st) {{ if (st && st.node_name) tMap[st.node_name] = st; }});
+      var out = [];
+      var conns = currentWfJson.connections || {{}};
+      Object.keys(conns).forEach(function(srcName) {{
+        var srcStep = tMap[srcName];
+        if (!srcStep || srcStep.status === 'error') return;
+        var branches = (conns[srcName] && conns[srcName].main) || [];
+        branches.forEach(function(bEdges, bIdx) {{
+          if (!Array.isArray(bEdges)) return;
+          if (srcStep.branch_taken === 'true' && bIdx !== 0) return;
+          if (srcStep.branch_taken === 'false' && bIdx !== 1) return;
+          bEdges.forEach(function(edge) {{
+            if (edge && edge.node && tMap[edge.node]) {{
+              var dstStep = tMap[edge.node];
+              out.push({{
+                from: srcName,
+                to: edge.node,
+                branch_index: bIdx,
+                items_count: Number(dstStep.items_count || 1),
+                status: dstStep.status || 'success'
+              }});
+            }}
+          }});
+        }});
+      }});
+      return out;
+    }}
+
+    function getFilteredExecRuns() {{
+      return (execRunsList || []).filter(function(ex) {{
+        if (!ex || typeof ex !== 'object') return false;
+        var st = String(ex.status || 'success').toLowerCase();
+        if (execStatusFilter !== 'all' && st !== execStatusFilter) return false;
+        return true;
+      }});
+    }}
+
+    function updateExecLiveBadge() {{
+      var badge = document.getElementById('execLiveCountBadge');
+      if (!badge) return;
+      var runningCount = (execRunsList || []).filter(function(e) {{ return String(e && e.status || '').toLowerCase() === 'running'; }}).length;
+      if (runningCount > 0) {{
+        badge.textContent = runningCount + ' LIVE';
+        badge.className = 'exec-live-pill is-visible is-running';
+      }} else if (execRunsList.length > 0) {{
+        badge.textContent = String(execRunsList.length);
+        var hasErr = execRunsList.some(function(e) {{ return String(e && e.status || '').toLowerCase() === 'error'; }});
+        badge.className = 'exec-live-pill is-visible ' + (hasErr ? 'is-neutral' : 'is-ok');
+      }} else {{
+        badge.className = 'exec-live-pill';
+      }}
+    }}
+
+    function applyExecutionRunToCanvas(ex) {{
+      execTraceByNode = {{}};
+      execEdgesTaken = [];
+      var footerEl = document.getElementById('canvasFooterStatus');
+      if (!ex) {{
+        if (footerEl) {{
+          footerEl.innerHTML = viewMode === 'executions'
+            ? '<i class="fas fa-history" style="color:#a1a1aa;margin-right:5px;"></i> <strong>Live Executions View:</strong> Select any execution on the left to inspect per-node checkmarks and executed paths.'
+            : '<i class="fas fa-eye" style="color:#fbbf24;margin-right:5px;"></i> <strong>Read-Only Architecture View:</strong> Click any node to inspect, drag nodes to rearrange (temporary preview — never saved), or drag canvas to pan &amp; scroll to zoom.';
+        }}
+        renderCanvasGraph();
+        renderNodeInspector();
+        return;
+      }}
+      selectedExecId = String(ex.execution_id || '');
+      (ex.trace || []).forEach(function(st) {{
+        if (st && st.node_name) execTraceByNode[st.node_name] = st;
+      }});
+      execEdgesTaken = inferEdgesTakenFromTrace(ex);
+      if (footerEl && viewMode === 'executions') {{
+        var st = String(ex.status || 'success').toLowerCase();
+        var col = st === 'running' ? '#38bdf8' : (st === 'error' ? '#ef4444' : '#2ecc71');
+        var txt = st === 'running'
+          ? ('Running live (' + (ex.steps_count || (ex.trace || []).length) + ' nodes)...')
+          : (st === 'error' ? ('Error in ' + formatExecDuration(ex.duration_ms)) : ('Succeeded in ' + formatExecDuration(ex.duration_ms)));
+        footerEl.innerHTML = '<span style="color:' + col + ';font-weight:800;">● ' + esc(formatExecDisplayTime(ex)) + ' — ' + esc(txt) + '</span> &nbsp;•&nbsp; Click any highlighted node to view its sanitized execution result.';
+      }}
+      renderCanvasGraph();
+      renderNodeInspector();
+    }}
+
+    function renderExecSidebar() {{
+      updateExecLiveBadge();
+      var listEl = document.getElementById('execSidebarList');
+      var countEl = document.getElementById('execSidebarCount');
+      if (!listEl) return;
+      var filtered = getFilteredExecRuns();
+      if (countEl) {{
+        var liveN = filtered.filter(function(e) {{ return String(e.status || '').toLowerCase() === 'running'; }}).length;
+        countEl.textContent = liveN > 0 ? (filtered.length + ' run(s) • ' + liveN + ' live') : (filtered.length + ' execution(s)');
+      }}
+      if (!filtered.length) {{
+        listEl.innerHTML = '<div style="padding:20px 14px;text-align:center;font-size:11.5px;color:#71717a;">' +
+          '<i class="fas fa-history" style="font-size:16px;margin-bottom:8px;display:block;opacity:0.65;"></i>' +
+          '<div style="font-weight:700;margin-bottom:4px;">No executions recorded yet</div>' +
+          '<div>When this workflow triggers live, each run will appear here in real time with green or red node highlights.</div>' +
+        '</div>';
+        return;
+      }}
+      listEl.innerHTML = filtered.map(function(ex) {{
+        var exId = String(ex.execution_id || '');
+        var st = String(ex.status || 'success').toLowerCase();
+        var cls = st === 'running' ? 'is-running' : (st === 'error' ? 'is-error' : 'is-success');
+        var isSel = exId && exId === selectedExecId;
+        var dur = formatExecDuration(ex.duration_ms);
+        var sub = st === 'running'
+          ? '<span style="color:#38bdf8;font-weight:700;"><i class="fas fa-circle-notch fa-spin" style="margin-right:5px;font-size:10px;"></i>Running (' + (ex.steps_count || (ex.trace || []).length) + ' steps)...</span>'
+          : (st === 'error'
+            ? '<span style="color:#ef4444;font-weight:700;">Error in ' + dur + '</span>'
+            : 'Succeeded in ' + dur);
+        return '<div class="exec-row ' + cls + (isSel ? ' is-selected' : '') + '" data-exec-id="' + esc(exId) + '" onclick="selectExecRun(\\'' + esc(exId) + '\\')">' +
+          '<div class="exec-row-time">' + esc(formatExecDisplayTime(ex)) + '</div>' +
+          '<div class="exec-row-meta">' + sub + '</div>' +
+        '</div>';
+      }}).join('');
+    }}
+
+    function selectExecRun(exId) {{
+      var found = (execRunsList || []).find(function(e) {{ return String(e && e.execution_id || '') === String(exId || ''); }});
+      if (!found) return;
+      selectedExecId = String(exId || '');
+      if (viewMode !== 'executions') {{
+        setViewMode('executions');
+      }}
+      applyExecutionRunToCanvas(found);
+      renderExecSidebar();
+    }}
+
+    function toggleExecAutoRefresh(checked) {{
+      execAutoRefresh = Boolean(checked);
+      if (execAutoRefresh) fetchPublicExecutions(true);
+    }}
+
+    function toggleExecFilterMenu(ev) {{
+      if (ev) ev.stopPropagation();
+      var pop = document.getElementById('execFilterPopover');
+      if (pop) pop.classList.toggle('is-open');
+    }}
+
+    function setExecStatusFilter(st) {{
+      execStatusFilter = (st === 'running' || st === 'success' || st === 'error') ? st : 'all';
+      var btn = document.getElementById('execFilterBtn');
+      if (btn) btn.classList.toggle('is-active', execStatusFilter !== 'all');
+      document.querySelectorAll('[data-ef]').forEach(function(el) {{
+        el.classList.toggle('is-selected', el.getAttribute('data-ef') === execStatusFilter);
+      }});
+      var pop = document.getElementById('execFilterPopover');
+      if (pop) pop.classList.remove('is-open');
+      renderExecSidebar();
+    }}
+
+    async function fetchPublicExecutions(forceFetch) {{
+      if (!forceFetch && !execAutoRefresh) return;
+      try {{
+        var url = '/api/v1/automations/public-executions?slot=' + encodeURIComponent(currentSlot) + '&limit=60';
+        var r = await fetch(url);
+        var d = await r.json();
+        if (r.ok && d.status === 'success' && Array.isArray(d.executions)) {{
+          var prevSel = (execRunsList || []).find(function(e) {{ return String(e.execution_id || '') === selectedExecId; }});
+          var prevSig = prevSel ? (prevSel.status + '|' + prevSel.steps_count + '|' + prevSel.duration_ms) : '';
+          execRunsList = d.executions;
+          renderExecSidebar();
+          if (viewMode === 'executions') {{
+            var filtered = getFilteredExecRuns();
+            var cur = filtered.find(function(e) {{ return String(e.execution_id || '') === selectedExecId; }}) || filtered[0] || null;
+            var nextSig = cur ? (cur.status + '|' + cur.steps_count + '|' + cur.duration_ms) : '';
+            if (!cur) {{
+              applyExecutionRunToCanvas(null);
+            }} else if (String(cur.execution_id || '') !== selectedExecId || nextSig !== prevSig) {{
+              applyExecutionRunToCanvas(cur);
+              renderExecSidebar();
+            }}
+          }}
+        }}
+      }} catch (_e) {{}}
+    }}
+
+    async function setViewMode(mode) {{
+      viewMode = mode === 'executions' ? 'executions' : 'editor';
+      var isExec = viewMode === 'executions';
+      document.getElementById('modeBtnEditor').classList.toggle('is-active', !isExec);
+      document.getElementById('modeBtnExecutions').classList.toggle('is-active', isExec);
+      document.getElementById('mainWorkspace').classList.toggle('is-executions-mode', isExec);
+      document.getElementById('canvasViewport').classList.toggle('is-executions-mode', isExec);
+      if (isExec) {{
+        await fetchPublicExecutions(true);
+        var filtered = getFilteredExecRuns();
+        var cur = filtered.find(function(e) {{ return String(e.execution_id || '') === selectedExecId; }}) || filtered[0] || null;
+        applyExecutionRunToCanvas(cur);
+        renderExecSidebar();
+      }} else {{
+        var footerEl = document.getElementById('canvasFooterStatus');
+        if (footerEl) {{
+          footerEl.innerHTML = '<i class="fas fa-eye" style="color:#fbbf24;margin-right:5px;"></i> <strong>Read-Only Architecture View:</strong> Click any node to inspect, drag nodes to rearrange (temporary preview — never saved), or drag canvas to pan &amp; scroll to zoom.';
+        }}
+        renderCanvasGraph();
+        renderNodeInspector();
+      }}
+      setTimeout(fitNodesToViewport, 35);
+    }}
+
     function renderCanvasGraph() {{
       var nodes = (currentWfJson && currentWfJson.nodes) || [];
       var connections = (currentWfJson && currentWfJson.connections) || {{}};
@@ -7007,9 +7896,22 @@ theme: str = "dark"
         outgoingCountMap[n.name] = 0;
       }});
       var NODE_W = 92, NODE_H = 92;
+      var showExec = viewMode === 'executions';
+      var takenEdgeMap = {{}};
+      if (showExec && Array.isArray(execEdgesTaken)) {{
+        execEdgesTaken.forEach(function(te) {{
+          if (te && te.from && te.to) {{
+            takenEdgeMap[te.from + '>>>' + te.to + '>>>' + Number(te.branch_index || 0)] = te;
+            if (!takenEdgeMap[te.from + '>>>' + te.to]) takenEdgeMap[te.from + '>>>' + te.to] = te;
+          }}
+        }});
+      }}
       var edgeCount = 0;
       var svgHtml = '<defs>' +
         '<marker id="ro-n8n-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="#858891"/></marker>' +
+        '<marker id="ro-n8n-arrow-green" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="#2ecc71"/></marker>' +
+        '<marker id="ro-n8n-arrow-red" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="#ef4444"/></marker>' +
+        '<marker id="ro-n8n-arrow-cyan" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="#38bdf8"/></marker>' +
       '</defs>';
       Object.keys(connections).forEach(function(srcName) {{
         var srcNode = nodeMap[srcName];
@@ -7030,7 +7932,23 @@ theme: str = "dark"
             var dist = Math.abs(x2 - x1);
             var dx = Math.max(48, Math.min(160, dist * 0.45));
             var pathD = 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2;
-            svgHtml += '<path class="n8n-edge-path" d="' + pathD + '" marker-end="url(#ro-n8n-arrow)"/>';
+            var takenEdge = showExec
+              ? (takenEdgeMap[srcName + '>>>' + edge.node + '>>>' + branchIdx] || (!srcMeta.isIf ? takenEdgeMap[srcName + '>>>' + edge.node] : null))
+              : null;
+            var dstTrace = showExec ? execTraceByNode[edge.node] : null;
+            if (takenEdge) {{
+              var edgeSt = String((dstTrace && dstTrace.status) || takenEdge.status || 'success').toLowerCase();
+              var strokeCol = edgeSt === 'error' ? '#ef4444' : (edgeSt === 'running' ? '#38bdf8' : '#2ecc71');
+              var mkId = edgeSt === 'error' ? 'ro-n8n-arrow-red' : (edgeSt === 'running' ? 'ro-n8n-arrow-cyan' : 'ro-n8n-arrow-green');
+              svgHtml += '<path d="' + pathD + '" fill="none" stroke="' + strokeCol + '" stroke-width="2.2" stroke-opacity="0.96" marker-end="url(#' + mkId + ')"/>';
+              var itemsCount = Number(takenEdge.items_count || 1);
+              var itemLbl = itemsCount === 1 ? '1 item' : (itemsCount + ' items');
+              var midX = (x1 + x2) / 2;
+              var midY = (y1 + y2) / 2 - 7;
+              svgHtml += '<text class="n8n-edge-label" style="font-size:9.5px;font-weight:600;" text-anchor="middle" x="' + midX + '" y="' + midY + '">' + itemLbl + '</text>';
+            }} else {{
+              svgHtml += '<path class="n8n-edge-path" d="' + pathD + '" marker-end="url(#ro-n8n-arrow)"/>';
+            }}
             if (srcMeta.isIf) {{
               var lbl = branchIdx === 0 ? 'true' : 'false';
               svgHtml += '<text class="n8n-edge-label" x="' + (x1 + 11) + '" y="' + (y1 + 3.5) + '">' + lbl + '</text>';
@@ -7053,6 +7971,22 @@ theme: str = "dark"
         var isLeaf = !meta.isIf && (outgoingCountMap[node.name] || 0) === 0;
         var subtitle = summarizeNodeSubtitle(node);
         var encName = encodeURIComponent(node.name);
+        var traceInfo = showExec ? execTraceByNode[node.name] : null;
+        var traceClass = '';
+        var traceBadgeHtml = '';
+        if (traceInfo) {{
+          var st = String(traceInfo.status || '').toLowerCase();
+          if (st === 'success') {{
+            traceClass = ' is-trace-ok';
+            traceBadgeHtml = '<span class="n8n-exec-status-badge is-ok" title="Succeeded in ' + (traceInfo.duration_ms || 0) + 'ms"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg></span>';
+          }} else if (st === 'error') {{
+            traceClass = ' is-trace-err';
+            traceBadgeHtml = '<span class="n8n-exec-status-badge is-err" title="Error: ' + esc(traceInfo.detail || 'Node failed') + '"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2L14.2 13H1.8L8 2.2z"/><path d="M8 6.2v3.2"/><circle cx="8" cy="11.4" r="0.6" fill="currentColor"/></svg></span>';
+          }} else if (st === 'running') {{
+            traceClass = ' is-trace-running';
+            traceBadgeHtml = '<span class="n8n-exec-status-badge is-running" title="Running live..."><i class="fas fa-circle-notch fa-spin" style="font-size:12px;"></i></span>';
+          }}
+        }}
         var microBadges = '';
         if (node.retryOnFail) {{
           microBadges += '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.3-3.4"/><path d="M13 3.2v2.6h-2.6"/></svg>';
@@ -7061,11 +7995,14 @@ theme: str = "dark"
           microBadges += '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h9"/><path d="M9 4.5L12.5 8 9 11.5"/></svg>';
         }}
         var isDraggingThis = Boolean(dragState && dragState.mode === 'node' && dragState.nodeName === node.name);
-        nodesHtml += '<div class="n8n-node-wrap' + (isSel ? ' is-selected' : '') + (isDis ? ' is-disabled' : '') + (isDraggingThis ? ' is-dragging' : '') + '" data-node-name="' + esc(node.name) + '" style="left:' + x + 'px;top:' + y + 'px;">' +
+        nodesHtml += '<div class="n8n-node-wrap' + (isSel ? ' is-selected' : '') + (isDis ? ' is-disabled' : '') + (isDraggingThis ? ' is-dragging' : '') + traceClass + '" data-node-name="' + esc(node.name) + '" style="left:' + x + 'px;top:' + y + 'px;">' +
           '<div class="n8n-hover-bridge" onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">' +
             '<div class="n8n-hover-bar">' +
               '<button type="button" class="n8n-hover-btn" title="Inspect Node Parameters" aria-label="Inspect ' + esc(node.name) + '" onclick="selectNode(decodeURIComponent(\\'' + encName + '\\'), event); switchInspectorTab(\\'node\\');">' +
                 '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="6" cy="4.5" r="1.5" fill="currentColor"/><circle cx="10.5" cy="8" r="1.5" fill="currentColor"/><circle cx="5" cy="11.5" r="1.5" fill="currentColor"/></svg>' +
+              '</button>' +
+              '<button type="button" class="n8n-hover-btn" title="View Live Executions" aria-label="View Executions for ' + esc(node.name) + '" onclick="setViewMode(\\'executions\\')">' +
+                '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M8 4.8v3.4l2.4 1.5"/></svg>' +
               '</button>' +
               '<button type="button" class="n8n-hover-btn" title="Copy Node JSON" aria-label="Copy JSON for ' + esc(node.name) + '" onclick="copySingleNodeJson(decodeURIComponent(\\'' + encName + '\\'), event)">' +
                 '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5h-.5a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>' +
@@ -7080,6 +8017,7 @@ theme: str = "dark"
               : '<div class="n8n-port-out" style="top:50%;transform:translateY(-50%);"></div>') +
             (microBadges ? '<div class="n8n-node-micro-badges">' + microBadges + '</div>' : '') +
             getN8nNodeSvgIcon(meta.iconKind) +
+            traceBadgeHtml +
           '</div>' +
           (isLeaf ? '<div class="n8n-leaf-stub"><div class="n8n-leaf-line"></div><div class="n8n-leaf-plus">+</div></div>' : '') +
           '<div class="n8n-node-caption">' +
@@ -7114,21 +8052,39 @@ theme: str = "dark"
       }} else if (tLow.slice(-5) === '.code' || tLow.slice(-9) === '.function') {{
         var jsCode = p.jsCode || p.functionCode || '';
         detailsHtml = '<div class="ro-field"><label class="ro-label">JavaScript Node Logic (Read-Only)</label>' +
-          '<textarea class="ro-textarea" rows="13" readonly style="color:#d8b4fe;">' + esc(jsCode) + '</textarea></div>';
+          '<textarea class="ro-textarea ro-code-js" rows="13" readonly>' + esc(jsCode) + '</textarea></div>';
       }} else if (tLow.indexOf('httprequest') !== -1) {{
         var method = String(p.method || 'GET').toUpperCase();
         var url = p.url || '';
         var jb = typeof p.jsonBody === 'string' ? p.jsonBody : (p.jsonBody ? JSON.stringify(p.jsonBody, null, 2) : '');
         detailsHtml = '<div class="ro-field"><label class="ro-label">HTTP Method &amp; Endpoint URL (Read-Only)</label>' +
-          '<input class="ro-input" type="text" readonly style="color:#34d399;" value="' + esc(method + '  ' + url) + '"/></div>' +
-          (jb ? '<div class="ro-field"><label class="ro-label">JSON Payload Expression (Read-Only)</label><textarea class="ro-textarea" rows="8" readonly style="color:#a7f3d0;">' + esc(jb) + '</textarea></div>' : '');
+          '<input class="ro-input ro-code-url" type="text" readonly value="' + esc(method + '  ' + url) + '"/></div>' +
+          (jb ? '<div class="ro-field"><label class="ro-label">JSON Payload Expression (Read-Only)</label><textarea class="ro-textarea ro-code-body" rows="8" readonly>' + esc(jb) + '</textarea></div>' : '');
       }} else {{
         detailsHtml = '<div class="ro-field"><label class="ro-label">Node Parameters JSON (Read-Only)</label>' +
           '<textarea class="ro-textarea" rows="11" readonly>' + esc(JSON.stringify(p, null, 2)) + '</textarea></div>';
       }}
 
+      var execBannerHtml = '';
+      if (viewMode === 'executions' && execTraceByNode[node.name]) {{
+        var tr = execTraceByNode[node.name];
+        var trSt = String(tr.status || 'success').toLowerCase();
+        var bBg = trSt === 'error' ? 'rgba(239,68,68,0.12)' : (trSt === 'running' ? 'rgba(56,189,248,0.12)' : 'rgba(46,204,113,0.12)');
+        var bBorder = trSt === 'error' ? 'rgba(239,68,68,0.45)' : (trSt === 'running' ? 'rgba(56,189,248,0.45)' : 'rgba(46,204,113,0.45)');
+        var bCol = trSt === 'error' ? '#ef4444' : (trSt === 'running' ? '#0284c7' : '#16a34a');
+        var bLabel = trSt === 'error' ? '✕ ERROR' : (trSt === 'running' ? '⟳ RUNNING' : '✓ SUCCEEDED');
+        execBannerHtml = '<div style="padding:10px 12px;border-radius:10px;background:' + bBg + ';border:1px solid ' + bBorder + ';margin-bottom:12px;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+            '<span style="color:' + bCol + ';font-size:11px;font-weight:800;letter-spacing:0.04em;">' + bLabel + '</span>' +
+            '<span class="exec-step-meta">' + Number(tr.duration_ms || 0) + 'ms • ' + Number(tr.items_count || 1) + ' item(s)</span>' +
+          '</div>' +
+          (tr.detail ? '<div class="exec-step-detail">' + esc(tr.detail) + '</div>' : '') +
+        '</div>';
+      }}
+
       pane.innerHTML =
-        '<div style="padding:9px 11px;border-radius:10px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.35);color:#fcd34d;font-size:11px;margin-bottom:12px;display:flex;align-items:center;gap:7px;">' +
+        execBannerHtml +
+        '<div class="ro-warn-banner">' +
           '<i class="fas fa-lock"></i><span><strong>Read-Only Mode:</strong> Parameters cannot be modified in client preview. Use <em>Copy JSON</em> to import into your own n8n canvas.</span>' +
         '</div>' +
         '<div class="ro-field"><label class="ro-label">Node Category</label>' +
@@ -7191,12 +8147,17 @@ theme: str = "dark"
           currentSlot = d.slot || slotName;
           currentWfJson = normalizeWorkflowUrlsToBrowserOrigin(d.workflow_json);
           selectedNodeName = (currentWfJson.nodes && currentWfJson.nodes[0] && currentWfJson.nodes[0].name) || '';
+          selectedExecId = '';
+          execTraceByNode = {{}};
+          execEdgesTaken = [];
+          execRunsList = [];
           document.getElementById('wfTitleHeading').textContent = d.name || currentWfJson.name || 'Automation Workflow';
           document.title = (d.name || 'Workflow') + ' — Read-Only Workflow Canvas';
           syncActiveSlotTabUI();
           renderCanvasGraph();
           renderNodeInspector();
           setTimeout(fitNodesToViewport, 30);
+          fetchPublicExecutions(true);
         }}
       }} catch (e) {{
         showToast('⚠️ Could not load workflow: ' + e.message);
@@ -7237,6 +8198,15 @@ theme: str = "dark"
       setTimeout(fitNodesToViewport, 50);
       window.addEventListener('resize', fitNodesToViewport);
       window.addEventListener('mouseup', onViewportMouseUp);
+      var params = new URLSearchParams(window.location.search || '');
+      if (String(params.get('mode') || '').toLowerCase() === 'executions') {{
+        setViewMode('executions');
+      }} else {{
+        fetchPublicExecutions(true);
+      }}
+      if (!execPollTimer) {{
+        execPollTimer = setInterval(function() {{ fetchPublicExecutions(false); }}, 2500);
+      }}
     }})();
   </script>
 </body>

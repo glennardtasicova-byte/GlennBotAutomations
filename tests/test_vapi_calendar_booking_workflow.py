@@ -1258,6 +1258,119 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
             self.assertEqual(res.get("appended_row_number"), 2)
             mock_gd_sync.assert_not_called()
 
+    def test_14_live_executions_concurrent_tracking_and_public_sanitization(self):
+        # 1. Successful native execution records per-node trace, edges_taken, and display_time
+        ok_wf = {
+            "name": "VAPI Live Calendar Booking & Appointment.xlsx (SYS-05 Demo)",
+            "active": True,
+            "nodes": [
+                {"id": "n1", "name": "Webhook Trigger", "type": "n8n-nodes-base.webhook", "position": [100, 200], "parameters": {"path": "vapi-calendar-appointment-booking"}},
+                {"id": "n2", "name": "Prepare Data", "type": "n8n-nodes-base.code", "position": [360, 200], "parameters": {"jsCode": "return [{ json: { ok: true, greeting: 'hi' } }];"}},
+                {"id": "n3", "name": "Set Output", "type": "n8n-nodes-base.set", "position": [620, 200], "parameters": {"values": {"string": [{"name": "status", "value": "done"}]}}},
+            ],
+            "connections": {
+                "Webhook Trigger": {"main": [[{"node": "Prepare Data", "type": "main", "index": 0}]]},
+                "Prepare Data": {"main": [[{"node": "Set Output", "type": "main", "index": 0}]]},
+            },
+        }
+        err_wf = {
+            "name": "VAPI Live Calendar Booking & Appointment.xlsx (SYS-05 Demo)",
+            "active": True,
+            "nodes": [
+                {"id": "e1", "name": "Webhook Trigger", "type": "n8n-nodes-base.webhook", "position": [100, 200], "parameters": {"path": "vapi-calendar-appointment-booking"}},
+                {"id": "e2", "name": "Broken Node", "type": "n8n-nodes-base.httpRequest", "position": [360, 200], "parameters": {"method": "POST", "url": "http://127.0.0.1:1/unreachable-test-endpoint"}},
+            ],
+            "connections": {
+                "Webhook Trigger": {"main": [[{"node": "Broken Node", "type": "main", "index": 0}]]},
+            },
+        }
+        isolated_state = {"loaded": True, "workflows": [], "execution_history": []}
+        with (
+            patch.object(auto_routes, "_load_automations_canvas_state", return_value=isolated_state),
+            patch.object(auto_routes, "_save_automations_canvas_state", return_value=True),
+            patch.dict(auto_routes.AUTOMATIONS_CANVAS_STATE, isolated_state, clear=True),
+            patch.dict(auto_routes._LIVE_ACTIVE_EXECUTIONS, {}, clear=True),
+        ):
+            ok_run = auto_routes._execute_n8n_workflow_json_natively(ok_wf, "vapi_tool_call", {"hello": "world"}, is_test_run=True)
+            self.assertEqual(ok_run["status"], "success")
+            self.assertEqual(ok_run["canonical_slot"], "glennbot_vapi_calendar_booking")
+            self.assertTrue(bool(ok_run.get("display_time")))
+            self.assertEqual([s["node_name"] for s in ok_run["trace"]], ["Webhook Trigger", "Prepare Data", "Set Output"])
+            self.assertTrue(all(s["status"] == "success" for s in ok_run["trace"]))
+            self.assertEqual(len(ok_run["edges_taken"]), 2)
+            self.assertEqual(ok_run["edges_taken"][0]["from"], "Webhook Trigger")
+            self.assertEqual(ok_run["edges_taken"][0]["to"], "Prepare Data")
+            self.assertEqual(ok_run["edges_taken"][0]["items_count"], 1)
+
+            err_run = auto_routes._execute_n8n_workflow_json_natively(err_wf, "vapi_tool_call", {"hello": "err"}, is_test_run=True)
+            self.assertEqual(err_run["status"], "error")
+            broken_step = next(s for s in err_run["trace"] if s["node_name"] == "Broken Node")
+            self.assertEqual(broken_step["status"], "error")
+
+            # 2. Inject 2 concurrent live running executions (one SYS-05 public, one private Live Audit) with sensitive details
+            auto_routes._LIVE_ACTIVE_EXECUTIONS["exec_live_sys05_1"] = {
+                "execution_id": "exec_live_sys05_1",
+                "workflow_name": "VAPI Live Calendar Booking & Appointment.xlsx (SYS-05 Demo)",
+                "canonical_slot": "glennbot_vapi_calendar_booking",
+                "event_type": "vapi_tool_call",
+                "status": "running",
+                "started_at_ts": 9999999999.0,
+                "steps_count": 1,
+                "trace": [
+                    {
+                        "node_name": "Webhook Trigger",
+                        "status": "running",
+                        "duration_ms": 12,
+                        "items_count": 1,
+                        "detail": "Caller client@example.com phone +63 917 555 1234 key gb_live_SECRETKEY123 Bearer tok_secret_999",
+                        "output_preview": '{"secret": "must_not_leak"}',
+                    }
+                ],
+                "edges_taken": [],
+            }
+            auto_routes._LIVE_ACTIVE_EXECUTIONS["exec_live_private_audit"] = {
+                "execution_id": "exec_live_private_audit",
+                "workflow_name": "VAPI Live 15-Min Client Audit & Appointment v2.xlsx (GlennBot Automations)",
+                "canonical_slot": "glennbot_vapi_live_audit_booking",
+                "event_type": "vapi_live_audit_tool_call",
+                "status": "running",
+                "started_at_ts": 9999999998.0,
+                "steps_count": 1,
+                "trace": [{"node_name": "Webhook Trigger", "status": "running", "duration_ms": 5, "items_count": 1, "detail": "Private audit"}],
+                "edges_taken": [],
+            }
+
+            r_pub = self.client.get("/api/v1/automations/public-executions?slot=sys05&limit=20")
+            self.assertEqual(r_pub.status_code, 200)
+            pub_data = r_pub.json()
+            self.assertEqual(pub_data["status"], "success")
+            self.assertTrue(pub_data["read_only"])
+            self.assertEqual(pub_data["running_count"], 1)
+            exec_ids = [e["execution_id"] for e in pub_data["executions"]]
+            # Live running execution appears FIRST, followed by persisted SYS-05 runs, and NEVER includes private audit!
+            self.assertEqual(exec_ids[0], "exec_live_sys05_1")
+            self.assertIn(ok_run["execution_id"], exec_ids)
+            self.assertIn(err_run["execution_id"], exec_ids)
+            self.assertNotIn("exec_live_private_audit", exec_ids)
+
+            # Verify strict sanitization on public feed
+            raw_pub = json.dumps(pub_data)
+            self.assertNotIn("gb_live_SECRETKEY123", raw_pub)
+            self.assertNotIn("tok_secret_999", raw_pub)
+            self.assertNotIn("client@example.com", raw_pub)
+            self.assertNotIn("917 555 1234", raw_pub)
+            self.assertNotIn("must_not_leak", raw_pub)
+            self.assertNotIn("output_preview", raw_pub)
+
+            # 3. Verify Portfolio Read-Only Workflow Viewer renders Executions UI in Dark & Light modes
+            for theme_mode in ("dark", "light"):
+                r_view = self.client.get(f"/api/v1/automations/workflow-viewer?slot=sys05&theme={theme_mode}")
+                self.assertEqual(r_view.status_code, 200)
+                self.assertIn("modeBtnExecutions", r_view.text)
+                self.assertIn("Auto refresh", r_view.text)
+                self.assertIn("/api/v1/automations/public-executions", r_view.text)
+                self.assertIn("n8n-exec-status-badge", r_view.text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -11,6 +11,16 @@
     background-color: #1a1a1a !important;
     background-image: none !important;
    }
+   #auto-canvas-viewport.is-executions-mode {
+    background-color: #18181b !important;
+    background-image: repeating-linear-gradient(
+     -45deg,
+     rgba(255, 255, 255, 0.018) 0px,
+     rgba(255, 255, 255, 0.018) 2px,
+     transparent 2px,
+     transparent 12px
+    ) !important;
+   }
    .n8n-node-wrap {
     position: absolute;
     width: 92px;
@@ -54,12 +64,186 @@
     border-color: #6b7280;
    }
    .n8n-node-wrap.is-trace-ok .n8n-node-tile {
-    border-color: #22c55e;
-    box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.2), 0 6px 18px rgba(0, 0, 0, 0.45);
+    border-color: #2ecc71;
+    box-shadow: 0 0 0 1px rgba(46, 204, 113, 0.48), 0 6px 18px rgba(0, 0, 0, 0.45);
    }
    .n8n-node-wrap.is-trace-err .n8n-node-tile {
     border-color: #ef4444;
-    box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.22), 0 6px 18px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.48), 0 6px 18px rgba(0, 0, 0, 0.45);
+   }
+   .n8n-node-wrap.is-trace-running .n8n-node-tile {
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.32), 0 6px 18px rgba(0, 0, 0, 0.45);
+   }
+   .n8n-exec-status-badge {
+    position: absolute;
+    bottom: 6px;
+    right: 7px;
+    width: 18px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+   }
+   /* Authentic n8n Left Executions Sidebar */
+   .n8n-exec-sidebar {
+    width: 248px;
+    flex-shrink: 0;
+    background: #1d1d20;
+    border-right: 1px solid #303036;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    z-index: 25;
+   }
+   .n8n-exec-sidebar-head {
+    padding: 10px 12px;
+    border-bottom: 1px solid #2e2e34;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    position: relative;
+   }
+   .n8n-toggle-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: #e4e4e7;
+    user-select: none;
+   }
+   .n8n-toggle-track {
+    width: 34px;
+    height: 18px;
+    border-radius: 9999px;
+    background: #3f3f46;
+    position: relative;
+    transition: background-color 0.16s ease;
+    flex-shrink: 0;
+   }
+   .n8n-toggle-track.is-on {
+    background: #ff7597;
+   }
+   .n8n-toggle-knob {
+    width: 14px;
+    height: 14px;
+    border-radius: 9999px;
+    background: #ffffff;
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    transition: transform 0.16s ease;
+   }
+   .n8n-toggle-track.is-on .n8n-toggle-knob {
+    transform: translateX(16px);
+   }
+   .n8n-exec-filter-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 9999px;
+    border: 1px solid #3f3f46;
+    background: #252529;
+    color: #d4d4d8;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.14s ease;
+   }
+   .n8n-exec-filter-btn:hover,
+   .n8n-exec-filter-btn.is-filtered {
+    border-color: #ff7597;
+    color: #ffffff;
+    background: rgba(255, 117, 151, 0.16);
+   }
+   .n8n-exec-list {
+    flex: 1;
+    overflow-y: auto;
+    min-height: 0;
+   }
+   .n8n-exec-row {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    border-left: 4px solid #52525b;
+    border-bottom: 1px solid #27272c;
+    padding: 12px 12px 12px 13px;
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+    display: block;
+   }
+   .n8n-exec-row:hover {
+    background: #25252a;
+   }
+   .n8n-exec-row.is-active {
+    background: #2d2d33;
+   }
+   .n8n-exec-row.is-success {
+    border-left-color: #2ecc71;
+   }
+   .n8n-exec-row.is-error {
+    border-left-color: #ef4444;
+   }
+   .n8n-exec-row.is-running {
+    border-left-color: #38bdf8;
+   }
+   .n8n-exec-row-time {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #f4f4f5;
+    line-height: 1.3;
+   }
+   .n8n-exec-row-meta {
+    margin-top: 3px;
+    font-size: 11px;
+    color: #a1a1aa;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+   }
+   .n8n-exec-row.is-error .n8n-exec-row-meta {
+    color: #fca5a5;
+   }
+   .n8n-exec-row.is-running .n8n-exec-row-meta {
+    color: #7dd3fc;
+   }
+   .n8n-mode-segmented {
+    display: inline-flex;
+    align-items: center;
+    background: #18181b;
+    border: 1px solid #323238;
+    border-radius: 9px;
+    padding: 2px;
+    gap: 2px;
+   }
+   .n8n-mode-tab {
+    padding: 4px 11px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: #a1a1aa;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.14s ease;
+   }
+   .n8n-mode-tab:hover {
+    color: #f4f4f5;
+   }
+   .n8n-mode-tab.is-active {
+    background: #2f2f36;
+    color: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
    }
    .n8n-trigger-bolt {
     position: absolute;
@@ -423,14 +607,26 @@
    <!-- Visual Node Canvas Container (Becomes 100vw x 100vh fixed in Fullscreen Mode!) -->
    <div id="auto-canvas-main-card" class="xl:col-span-8 glass-panel rounded-2xl border border-slate-800 overflow-hidden relative flex flex-col min-h-[540px] lg:h-full">
     <!-- Normal Mode Canvas Top Sub-bar (Hidden in Fullscreen Mode in favor of Floating HUD) -->
-    <div id="auto-canvas-normal-subbar" class="px-4 py-2.5 bg-slate-950/90 border-b border-slate-800/90 flex flex-wrap items-center justify-between gap-2 z-20">
-     <div class="flex flex-wrap items-center gap-2 text-[11px]">
-      <span class="text-slate-400 font-semibold flex items-center gap-1.5">
+    <div id="auto-canvas-normal-subbar" class="px-4 py-2 bg-[#222226] border-b border-[#323238] flex flex-wrap items-center justify-between gap-2 z-20">
+     <div class="flex flex-wrap items-center gap-2.5 text-[11px]">
+      <!-- Authentic n8n Editor | Executions Segmented Mode Switcher -->
+      <div class="n8n-mode-segmented" role="tablist" aria-label="Canvas View Mode">
+       <button type="button" id="auto-mode-tab-editor" role="tab" aria-selected="true" onclick="setAutomationsCanvasViewMode('editor')" class="n8n-mode-tab is-active">
+        <i class="fas fa-project-diagram text-[10px]"></i>
+        <span>Editor</span>
+       </button>
+       <button type="button" id="auto-mode-tab-executions" role="tab" aria-selected="false" onclick="setAutomationsCanvasViewMode('executions')" class="n8n-mode-tab">
+        <i class="fas fa-history text-[10px]"></i>
+        <span>Executions</span>
+        <span id="auto-mode-exec-live-badge" class="hidden px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">0</span>
+       </button>
+      </div>
+      <span class="text-slate-400 font-semibold hidden md:flex items-center gap-1.5">
        <i class="fas fa-satellite-dish text-gb-cyan"></i>
-       <span>Dashboard Webhook Bridge:</span>
+       <span>Bridge:</span>
       </span>
-      <span id="auto-canvas-trigger-bridge-info" class="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-400 font-mono text-[10px]">
-       No .JSON loaded — Upload or Ask AI to bind internal dashboard events
+      <span id="auto-canvas-trigger-bridge-info" class="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-400 font-mono text-[10px] max-w-[260px] truncate">
+       No .JSON loaded — Upload or Ask AI
       </span>
      </div>
      <div class="flex items-center gap-1.5">
@@ -483,6 +679,13 @@
         <span id="auto-canvas-fs-active-dot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
         <span id="auto-canvas-fs-active-label">ACTIVE</span>
        </button>
+       <div class="n8n-mode-segmented ml-1">
+        <button type="button" id="auto-fs-mode-tab-editor" onclick="setAutomationsCanvasViewMode('editor')" class="n8n-mode-tab is-active" style="padding:3px 9px;font-size:11px;">Editor</button>
+        <button type="button" id="auto-fs-mode-tab-executions" onclick="setAutomationsCanvasViewMode('executions')" class="n8n-mode-tab" style="padding:3px 9px;font-size:11px;">
+         <span>Executions</span>
+         <span id="auto-fs-mode-exec-live-badge" class="hidden px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-500/20 text-emerald-300">0</span>
+        </button>
+       </div>
       </div>
       <!-- Quick Add Generic Nodes in Fullscreen -->
       <div id="auto-canvas-fs-add-nodes-group" data-auto-admin-only="true" class="flex flex-wrap items-center gap-1 pr-2 border-r border-slate-800">
@@ -565,61 +768,90 @@
       </button>
      </div>
     </div>
-    <!-- Interactive Pan/Zoom Viewport -->
-    <div id="auto-canvas-viewport"
-     onmousedown="onAutomationsCanvasViewportMouseDown(event)"
-     onmousemove="onAutomationsCanvasViewportMouseMove(event)"
-     onmouseup="onAutomationsCanvasViewportMouseUp(event)"
-     onwheel="onAutomationsCanvasWheel(event)"
-     class="relative flex-1 overflow-hidden select-none cursor-grab active:cursor-grabbing"
-     style="background-color: #1a1a1a; background-image: none;">
-     <!-- Locked Blank Canvas Overlay (Shown whenever no .JSON is loaded) -->
-     <div id="auto-canvas-locked-overlay" class="absolute inset-0 z-30 flex items-center justify-center p-6 bg-slate-950/60 backdrop-blur-[2px]">
-      <div class="max-w-lg w-full rounded-2xl bg-slate-900/95 border border-purple-500/40 p-6 sm:p-8 text-center shadow-[0_0_50px_rgba(0,0,0,0.75)] space-y-4">
-       <div class="w-16 h-16 rounded-2xl bg-purple-500/15 border border-purple-400/40 flex items-center justify-center mx-auto text-purple-300 shadow-[0_0_25px_rgba(168,85,247,0.25)]">
-        <i class="fas fa-lock text-2xl"></i>
+    <!-- Canvas Body Wrapper: Collapsible Left Executions Sidebar + Interactive Pan/Zoom Viewport -->
+    <div id="auto-canvas-body-flex" class="relative flex-1 min-h-0 flex overflow-hidden">
+     <!-- Authentic n8n Left Executions Sidebar (Visible in Executions mode) -->
+     <aside id="auto-canvas-executions-sidebar" class="hidden n8n-exec-sidebar" aria-label="Workflow Executions History">
+      <div class="n8n-exec-sidebar-head">
+       <div class="n8n-toggle-switch" role="switch" aria-checked="true" tabindex="0" onclick="toggleAutomationsExecAutoRefresh()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleAutomationsExecAutoRefresh();}">
+        <span id="auto-exec-autorefresh-track" class="n8n-toggle-track is-on"><span class="n8n-toggle-knob"></span></span>
+        <span>Auto refresh</span>
        </div>
-       <div class="space-y-1.5">
-        <h3 class="text-base sm:text-lg font-extrabold text-white">Blank Automation Canvas (Locked)</h3>
-        <p class="text-xs text-slate-300 leading-relaxed">
-         Hindi ka makakapag-edit o makakapag-dagdag ng nodes hangga't hindi ka nag-a-upload ng <code class="text-purple-300 font-mono font-bold">.JSON</code> workflow file na galing sa <strong class="text-gb-cyan">Ask AI</strong> o exported mula sa <strong class="text-emerald-300">n8n</strong>.
-        </p>
-       </div>
-       <div class="p-3 rounded-xl bg-slate-950/90 border border-slate-800 text-left text-[11px] text-slate-400 space-y-1">
-        <div class="text-slate-200 font-bold flex items-center gap-1.5">
-         <i class="fas fa-check-circle text-emerald-400"></i>
-         <span>Supported n8n Generic Nodes &amp; In-Dashboard Webhook:</span>
+       <div style="position:relative;">
+        <button type="button" id="auto-exec-filter-btn" class="n8n-exec-filter-btn" title="Filter Executions" aria-label="Filter Executions" onclick="toggleAutomationsExecFilterMenu(event)">
+         <i class="fas fa-filter text-[11px]"></i>
+        </button>
+        <div id="auto-exec-filter-popover" class="n8n-node-popover" style="right:0;min-width:176px;" onclick="event.stopPropagation()">
+         <button type="button" onclick="setAutomationsExecStatusFilter('all')"><i class="fas fa-list text-slate-300 w-3.5"></i><span>All Statuses</span></button>
+         <button type="button" onclick="setAutomationsExecStatusFilter('running')"><i class="fas fa-spinner text-sky-400 w-3.5"></i><span>Running Now</span></button>
+         <button type="button" onclick="setAutomationsExecStatusFilter('success')"><i class="fas fa-check-circle text-emerald-400 w-3.5"></i><span>Succeeded</span></button>
+         <button type="button" onclick="setAutomationsExecStatusFilter('error')"><i class="fas fa-exclamation-circle text-rose-400 w-3.5"></i><span>Error</span></button>
+         <div class="my-1 border-t border-zinc-700/80"></div>
+         <button type="button" onclick="toggleAutomationsExecScopeCurrentWf()">
+          <i id="auto-exec-scope-icon" class="fas fa-check-square text-pink-400 w-3.5"></i>
+          <span>Current Workflow Only</span>
+         </button>
         </div>
-        <p>• <strong class="text-gb-cyan">Webhook Trigger</strong>: Automatically acts as an <em>In-Dashboard Event Trigger</em> (`comment.received`, `message.received`, `email.received`, `sms.*`, `calendar.*`) — no external webhook server needed!</p>
-        <p>• <strong class="text-amber-300">IF Node</strong>, <strong class="text-sky-300">Wait Node</strong>, <strong class="text-purple-300">Code Node (JS/Thread Grouping)</strong>, <strong class="text-emerald-300">HTTP Request (`/api/v1/*`)</strong> &amp; <strong class="text-pink-300">Set Fields</strong>.</p>
-       </div>
-       <div id="auto-canvas-locked-actions" data-auto-admin-only="true" class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-        <button type="button" onclick="document.getElementById('automations-canvas-json-file-input').click()"
-         class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-indigo-500 hover:from-purple-400 hover:to-indigo-400 text-white font-extrabold text-xs shadow-[0_0_20px_rgba(168,85,247,0.45)] flex items-center gap-2 transition-all cursor-pointer">
-         <i class="fas fa-file-upload"></i>
-         <span>Upload .JSON File</span>
-        </button>
-        <button type="button" onclick="openAskAiN8nModal()"
-         class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-gb-cyan to-emerald-400 text-slate-950 font-extrabold text-xs shadow-[0_0_20px_rgba(0,240,255,0.4)] flex items-center gap-2 transition-all cursor-pointer">
-         <i class="fas fa-robot"></i>
-         <span>Generate .JSON with Ask AI</span>
-        </button>
-        <button type="button" onclick="loadSavvyFindsPresetIntoAutomationsCanvas()"
-         class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Load the optimized Savvy Finds Single-Row Thread Grouping .JSON directly onto the canvas!">
-         <i class="fas fa-bolt"></i>
-         <span>Load Savvy Finds Thread .JSON</span>
-        </button>
-       </div>
-       <div id="auto-canvas-readonly-locked-note" class="hidden p-3 rounded-xl bg-amber-500/10 border border-amber-400/35 text-amber-200 text-xs font-semibold">
-        <i class="fas fa-eye mr-1.5 text-amber-300"></i>
-        <span>Read-Only Mode: Select a saved workflow from the dropdown above to inspect its visual nodes and JSON structure.</span>
        </div>
       </div>
-     </div>
-     <!-- Transform Stage (SVG Edges + Draggable HTML Node Cards) -->
-     <div id="auto-canvas-stage" style="transform: translate(0px, 0px) scale(1); transform-origin: 0 0; width: 3200px; height: 2000px; position: absolute; top: 0; left: 0;">
-      <svg id="auto-canvas-edges-svg" width="3200" height="2000" class="absolute inset-0 pointer-events-none" style="overflow: visible;"></svg>
-      <div id="auto-canvas-nodes-layer" class="absolute inset-0"></div>
+      <div id="auto-exec-sidebar-list" class="n8n-exec-list"></div>
+     </aside>
+     <!-- Interactive Pan/Zoom Viewport -->
+     <div id="auto-canvas-viewport"
+      onmousedown="onAutomationsCanvasViewportMouseDown(event)"
+      onmousemove="onAutomationsCanvasViewportMouseMove(event)"
+      onmouseup="onAutomationsCanvasViewportMouseUp(event)"
+      onwheel="onAutomationsCanvasWheel(event)"
+      class="relative flex-1 overflow-hidden select-none cursor-grab active:cursor-grabbing"
+      style="background-color: #1a1a1a;">
+      <!-- Locked Blank Canvas Overlay (Shown whenever no .JSON is loaded) -->
+      <div id="auto-canvas-locked-overlay" class="absolute inset-0 z-30 flex items-center justify-center p-6 bg-slate-950/60 backdrop-blur-[2px]">
+       <div class="max-w-lg w-full rounded-2xl bg-slate-900/95 border border-purple-500/40 p-6 sm:p-8 text-center shadow-[0_0_50px_rgba(0,0,0,0.75)] space-y-4">
+        <div class="w-16 h-16 rounded-2xl bg-purple-500/15 border border-purple-400/40 flex items-center justify-center mx-auto text-purple-300 shadow-[0_0_25px_rgba(168,85,247,0.25)]">
+         <i class="fas fa-lock text-2xl"></i>
+        </div>
+        <div class="space-y-1.5">
+         <h3 class="text-base sm:text-lg font-extrabold text-white">Blank Automation Canvas (Locked)</h3>
+         <p class="text-xs text-slate-300 leading-relaxed">
+          Hindi ka makakapag-edit o makakapag-dagdag ng nodes hangga't hindi ka nag-a-upload ng <code class="text-purple-300 font-mono font-bold">.JSON</code> workflow file na galing sa <strong class="text-gb-cyan">Ask AI</strong> o exported mula sa <strong class="text-emerald-300">n8n</strong>.
+         </p>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-950/90 border border-slate-800 text-left text-[11px] text-slate-400 space-y-1">
+         <div class="text-slate-200 font-bold flex items-center gap-1.5">
+          <i class="fas fa-check-circle text-emerald-400"></i>
+          <span>Supported n8n Generic Nodes &amp; In-Dashboard Webhook:</span>
+         </div>
+         <p>• <strong class="text-gb-cyan">Webhook Trigger</strong>: Automatically acts as an <em>In-Dashboard Event Trigger</em> (`comment.received`, `message.received`, `email.received`, `sms.*`, `calendar.*`) — no external webhook server needed!</p>
+         <p>• <strong class="text-amber-300">IF Node</strong>, <strong class="text-sky-300">Wait Node</strong>, <strong class="text-purple-300">Code Node (JS/Thread Grouping)</strong>, <strong class="text-emerald-300">HTTP Request (`/api/v1/*`)</strong> &amp; <strong class="text-pink-300">Set Fields</strong>.</p>
+        </div>
+        <div id="auto-canvas-locked-actions" data-auto-admin-only="true" class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+         <button type="button" onclick="document.getElementById('automations-canvas-json-file-input').click()"
+          class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-indigo-500 hover:from-purple-400 hover:to-indigo-400 text-white font-extrabold text-xs shadow-[0_0_20px_rgba(168,85,247,0.45)] flex items-center gap-2 transition-all cursor-pointer">
+          <i class="fas fa-file-upload"></i>
+          <span>Upload .JSON File</span>
+         </button>
+         <button type="button" onclick="openAskAiN8nModal()"
+          class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-gb-cyan to-emerald-400 text-slate-950 font-extrabold text-xs shadow-[0_0_20px_rgba(0,240,255,0.4)] flex items-center gap-2 transition-all cursor-pointer">
+          <i class="fas fa-robot"></i>
+          <span>Generate .JSON with Ask AI</span>
+         </button>
+         <button type="button" onclick="loadSavvyFindsPresetIntoAutomationsCanvas()"
+          class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer" title="Load the optimized Savvy Finds Single-Row Thread Grouping .JSON directly onto the canvas!">
+          <i class="fas fa-bolt"></i>
+          <span>Load Savvy Finds Thread .JSON</span>
+         </button>
+        </div>
+        <div id="auto-canvas-readonly-locked-note" class="hidden p-3 rounded-xl bg-amber-500/10 border border-amber-400/35 text-amber-200 text-xs font-semibold">
+         <i class="fas fa-eye mr-1.5 text-amber-300"></i>
+         <span>Read-Only Mode: Select a saved workflow from the dropdown above to inspect its visual nodes and JSON structure.</span>
+        </div>
+       </div>
+      </div>
+      <!-- Transform Stage (SVG Edges + Draggable HTML Node Cards) -->
+      <div id="auto-canvas-stage" style="transform: translate(0px, 0px) scale(1); transform-origin: 0 0; width: 3200px; height: 2000px; position: absolute; top: 0; left: 0;">
+       <svg id="auto-canvas-edges-svg" width="3200" height="2000" class="absolute inset-0 pointer-events-none" style="overflow: visible;"></svg>
+       <div id="auto-canvas-nodes-layer" class="absolute inset-0"></div>
+      </div>
      </div>
     </div>
     <!-- Canvas Footer Execution Trace Bar (Floats at bottom in Fullscreen Mode) -->
