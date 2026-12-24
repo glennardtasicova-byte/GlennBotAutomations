@@ -9,8 +9,7 @@
    /* Authentic n8n Dark Canvas & Node Styling (Scoped to #view-automations) */
    #auto-canvas-viewport {
     background-color: #1a1a1a !important;
-    background-image: radial-gradient(rgba(255, 255, 255, 0.13) 1px, transparent 1px) !important;
-    background-size: 20px 20px !important;
+    background-image: none !important;
    }
    .n8n-node-wrap {
     position: absolute;
@@ -287,8 +286,11 @@
    </div>
    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
     <div class="flex items-start sm:items-center gap-3.5">
-     <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-purple-500/25 to-gb-cyan/20 border border-purple-400/50 flex items-center justify-center text-purple-300 shadow-[0_0_20px_rgba(168,85,247,0.25)] shrink-0">
-      <i class="fas fa-project-diagram text-lg"></i>
+     <div class="px-3 h-11 rounded-2xl bg-[#1a1a1a] border border-[#3f3f46] flex items-center gap-2 shrink-0 shadow-[0_4px_16px_rgba(0,0,0,0.45)]" title="n8n Compatible Visual Engine">
+      <svg viewBox="0 0 72 34" width="38" height="18" fill="#ff7597" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+       <path d="M5 19.5A2.5 2.5 0 0 1 5 14.5H9.5Q13.5 14.5 13.5 10.5V5.5A2.5 2.5 0 0 1 18.5 5.5V10.5Q18.5 14.5 22.5 14.5H29.5Q33.5 14.5 33.5 10.5V5.5A2.5 2.5 0 0 1 38.5 5.5V10.5Q38.5 14.5 42.5 14.5H49.5Q53.5 14.5 53.5 10.5V5.5A2.5 2.5 0 0 1 58.5 5.5V10.5Q58.5 14.5 62.5 14.5H67A2.5 2.5 0 0 1 67 19.5H62.5Q58.5 19.5 58.5 23.5V28.5A2.5 2.5 0 0 1 53.5 28.5V23.5Q53.5 19.5 49.5 19.5H42.5Q38.5 19.5 38.5 23.5V28.5A2.5 2.5 0 0 1 33.5 28.5V23.5Q33.5 19.5 29.5 19.5H22.5Q18.5 19.5 18.5 23.5V28.5A2.5 2.5 0 0 1 13.5 28.5V23.5Q13.5 19.5 9.5 19.5Z"/>
+      </svg>
+      <span class="text-white font-extrabold text-[15px] tracking-tight leading-none">n8n</span>
      </div>
      <div>
       <div class="flex flex-wrap items-center gap-2">
@@ -467,8 +469,11 @@
      <!-- Top-Left Floating Pill: Workflow Identity, Active Toggle & Quick Add Nodes -->
      <div class="pointer-events-auto flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-2xl bg-slate-950/85 backdrop-blur-xl border border-slate-700/80 shadow-[0_12px_40px_rgba(0,0,0,0.75)] max-w-full">
       <div class="flex items-center gap-2 pr-2 border-r border-slate-800">
-       <span class="w-7 h-7 rounded-xl bg-purple-500/20 border border-purple-400/50 flex items-center justify-center text-purple-300 text-xs">
-        <i class="fas fa-project-diagram"></i>
+       <span class="px-2 h-7 rounded-xl bg-[#1a1a1a] border border-[#3f3f46] flex items-center gap-1.5 shrink-0">
+        <svg viewBox="0 0 72 34" width="26" height="12" fill="#ff7597" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+         <path d="M5 19.5A2.5 2.5 0 0 1 5 14.5H9.5Q13.5 14.5 13.5 10.5V5.5A2.5 2.5 0 0 1 18.5 5.5V10.5Q18.5 14.5 22.5 14.5H29.5Q33.5 14.5 33.5 10.5V5.5A2.5 2.5 0 0 1 38.5 5.5V10.5Q38.5 14.5 42.5 14.5H49.5Q53.5 14.5 53.5 10.5V5.5A2.5 2.5 0 0 1 58.5 5.5V10.5Q58.5 14.5 62.5 14.5H67A2.5 2.5 0 0 1 67 19.5H62.5Q58.5 19.5 58.5 23.5V28.5A2.5 2.5 0 0 1 53.5 28.5V23.5Q53.5 19.5 49.5 19.5H42.5Q38.5 19.5 38.5 23.5V28.5A2.5 2.5 0 0 1 33.5 28.5V23.5Q33.5 19.5 29.5 19.5H22.5Q18.5 19.5 18.5 23.5V28.5A2.5 2.5 0 0 1 13.5 28.5V23.5Q13.5 19.5 9.5 19.5Z"/>
+        </svg>
+        <span class="text-white font-extrabold text-[11px] leading-none">n8n</span>
        </span>
        <input type="text" id="auto-canvas-fs-name-input" placeholder="Workflow Name..."
         oninput="onAutomationsCanvasWorkflowNameInput(this.value)"
@@ -567,7 +572,7 @@
      onmouseup="onAutomationsCanvasViewportMouseUp(event)"
      onwheel="onAutomationsCanvasWheel(event)"
      class="relative flex-1 overflow-hidden select-none cursor-grab active:cursor-grabbing"
-     style="background-color: #060b16; background-image: radial-gradient(rgba(148, 163, 184, 0.16) 1.25px, transparent 1.25px); background-size: 24px 24px;">
+     style="background-color: #1a1a1a; background-image: none;">
      <!-- Locked Blank Canvas Overlay (Shown whenever no .JSON is loaded) -->
      <div id="auto-canvas-locked-overlay" class="absolute inset-0 z-30 flex items-center justify-center p-6 bg-slate-950/60 backdrop-blur-[2px]">
       <div class="max-w-lg w-full rounded-2xl bg-slate-900/95 border border-purple-500/40 p-6 sm:p-8 text-center shadow-[0_0_50px_rgba(0,0,0,0.75)] space-y-4">

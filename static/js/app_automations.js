@@ -470,56 +470,56 @@
   });
   function getAutomationsN8nNodeSvgIcon(iconKind) {
    if (iconKind === 'webhook') {
-    return `<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-     <path d="M20.5 14.5a6.5 6.5 0 1 1 9.5 5.8L25.5 29" stroke="#f43f8e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
-     <path d="M29.8 25.2a6.5 6.5 0 1 1-2.5 10.6L17.6 32" stroke="#f43f8e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
-     <path d="M19.5 34.5a6.5 6.5 0 1 1-4.8-10.2l5.8-8.2" stroke="#f43f8e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
-     <circle cx="24" cy="14.5" r="2.7" fill="#f43f8e"/>
-     <circle cx="33.2" cy="30.8" r="2.7" fill="#f43f8e"/>
-     <circle cx="14.8" cy="30.8" r="2.7" fill="#f43f8e"/>
+    return `<svg viewBox="0 0 48 48" width="52" height="52" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <path d="M20.5 14.5a6.5 6.5 0 1 1 9.5 5.8L25.5 29" stroke="#f43f8e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M29.8 25.2a6.5 6.5 0 1 1-2.5 10.6L17.6 32" stroke="#f43f8e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M19.5 34.5a6.5 6.5 0 1 1-4.8-10.2l5.8-8.2" stroke="#f43f8e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+     <circle cx="24" cy="14.5" r="2.9" fill="#f43f8e"/>
+     <circle cx="33.2" cy="30.8" r="2.9" fill="#f43f8e"/>
+     <circle cx="14.8" cy="30.8" r="2.9" fill="#f43f8e"/>
     </svg>`;
    }
    if (iconKind === 'code') {
-    return `<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-     <path d="M19.5 12.5c-3 0-4.5 1.5-4.5 4.5v3.5c0 2-1.4 3.5-3.5 3.5 2.1 0 3.5 1.5 3.5 3.5V31c0 3 1.5 4.5 4.5 4.5" stroke="#e59a24" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-     <path d="M28.5 12.5c3 0 4.5 1.5 4.5 4.5v3.5c0 2 1.4 3.5 3.5 3.5-2.1 0-3.5 1.5-3.5 3.5V31c0 3-1.5 4.5-4.5 4.5" stroke="#e59a24" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    return `<svg viewBox="0 0 48 48" width="52" height="52" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <path d="M19.5 11.5c-3.2 0-4.8 1.6-4.8 4.8v3.7c0 2.1-1.5 3.7-3.7 4 2.2.3 3.7 1.9 3.7 4v3.7c0 3.2 1.6 4.8 4.8 4.8" stroke="#e59a24" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M28.5 11.5c3.2 0 4.8 1.6 4.8 4.8v3.7c0 2.1 1.5 3.7 3.7 4-2.2.3-3.7 1.9-3.7 4v3.7c0 3.2-1.6 4.8-4.8 4.8" stroke="#e59a24" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>`;
    }
    if (iconKind === 'http') {
-    return `<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-     <circle cx="24" cy="24" r="13.5" stroke="#7c7ff6" stroke-width="2.4"/>
-     <ellipse cx="24" cy="24" rx="6.2" ry="13.5" stroke="#7c7ff6" stroke-width="2.2"/>
-     <path d="M11 20h26M11 28h26" stroke="#7c7ff6" stroke-width="2.2" stroke-linecap="round"/>
+    return `<svg viewBox="0 0 48 48" width="52" height="52" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <circle cx="24" cy="24" r="14.5" stroke="#7c7ff6" stroke-width="2.6"/>
+     <ellipse cx="24" cy="24" rx="6.6" ry="14.5" stroke="#7c7ff6" stroke-width="2.4"/>
+     <path d="M10 19.5h28M10 28.5h28" stroke="#7c7ff6" stroke-width="2.4" stroke-linecap="round"/>
     </svg>`;
    }
    if (iconKind === 'if') {
-    return `<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-     <path d="M10 24h9.5c2.5 0 3.8-1.4 5-4.5l1.3-3.2c1-2.4 2.4-3.3 5-3.3H36" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
-     <path d="M31.8 9.2L36.5 13l-4.7 3.8" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
-     <path d="M19.5 24c2.5 0 3.8 1.4 5 4.5l1.3 3.2c1 2.4 2.4 3.3 5 3.3H36" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
-     <path d="M31.8 31.2L36.5 35l-4.7 3.8" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+    return `<svg viewBox="0 0 48 48" width="52" height="52" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <path d="M9 24h10c2.6 0 4-1.5 5.2-4.8l1.3-3.4c1-2.5 2.5-3.5 5.2-3.5H37" stroke="#22c55e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M32.4 8.4L37.5 12.3l-5.1 4" stroke="#22c55e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M19 24c2.6 0 4 1.5 5.2 4.8l1.3 3.4c1 2.5 2.5 3.5 5.2 3.5H37" stroke="#22c55e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M32.4 31.7L37.5 35.7l-5.1 4" stroke="#22c55e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>`;
    }
    if (iconKind === 'wait') {
-    return `<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-     <circle cx="24" cy="24" r="13" stroke="#38bdf8" stroke-width="2.5"/>
-     <path d="M24 16v8.5l5.5 3.5" stroke="#38bdf8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    return `<svg viewBox="0 0 48 48" width="50" height="50" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <circle cx="24" cy="24" r="14" stroke="#38bdf8" stroke-width="2.7"/>
+     <path d="M24 15.5v9l6 3.8" stroke="#38bdf8" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>`;
    }
    if (iconKind === 'set') {
-    return `<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-     <path d="M15 33l2.2-7.8L29.8 12.6a2.4 2.4 0 0 1 3.4 0l2.2 2.2a2.4 2.4 0 0 1 0 3.4L22.8 30.8 15 33z" stroke="#818cf8" stroke-width="2.5" stroke-linejoin="round"/>
-     <path d="M27.5 15l5.5 5.5" stroke="#818cf8" stroke-width="2.4" stroke-linecap="round"/>
+    return `<svg viewBox="0 0 48 48" width="50" height="50" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <path d="M14 34l2.4-8.4L30.2 11.8a2.6 2.6 0 0 1 3.7 0l2.3 2.3a2.6 2.6 0 0 1 0 3.7L22.4 31.6 14 34z" stroke="#818cf8" stroke-width="2.7" stroke-linejoin="round"/>
+     <path d="M27.6 14.4l6 6" stroke="#818cf8" stroke-width="2.6" stroke-linecap="round"/>
     </svg>`;
    }
    if (iconKind === 'ai') {
-    return `<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-     <path d="M24 10l3.2 9.8L37 23l-9.8 3.2L24 36l-3.2-9.8L11 23l9.8-3.2L24 10z" stroke="#c084fc" stroke-width="2.4" stroke-linejoin="round"/>
+    return `<svg viewBox="0 0 48 48" width="50" height="50" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <path d="M24 9l3.5 10.5L38 23l-10.5 3.5L24 37l-3.5-10.5L10 23l10.5-3.5L24 9z" stroke="#c084fc" stroke-width="2.6" stroke-linejoin="round"/>
     </svg>`;
    }
-   return `<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <path d="M24 11l11.5 6.5v13L24 37l-11.5-6.5v-13L24 11z" stroke="#94a3b8" stroke-width="2.4" stroke-linejoin="round"/>
-    <path d="M24 24l11.5-6.5M24 24L12.5 17.5M24 24v13" stroke="#94a3b8" stroke-width="2.2" stroke-linejoin="round"/>
+   return `<svg viewBox="0 0 48 48" width="50" height="50" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M24 10l12.5 7v14L24 38l-12.5-7V17L24 10z" stroke="#94a3b8" stroke-width="2.6" stroke-linejoin="round"/>
+    <path d="M24 24l12.5-7M24 24L11.5 17M24 24v14" stroke="#94a3b8" stroke-width="2.4" stroke-linejoin="round"/>
    </svg>`;
   }
   function getAutomationsNodeVisualMeta(nodeType) {
@@ -1212,7 +1212,7 @@
     }
    }
    const node = (automationsCanvasCurrentJson && automationsCanvasCurrentJson.nodes || []).find(n => n.name === nodeName);
-   if (!node || isAutomationsCanvasReadOnly()) return;
+   if (!node) return;
    automationsCanvasDragState = {
     mode: 'node',
     nodeName: nodeName,

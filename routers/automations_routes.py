@@ -6109,18 +6109,22 @@ theme: str = "dark"
     gap: 12px;
     min-width: 0;
   }}
-  .brand-icon {{
-    width: 38px;
-    height: 38px;
-    border-radius: 10px;
-    background: rgba(255, 109, 90, 0.14);
-    border: 1px solid rgba(255, 109, 90, 0.45);
-    display: flex;
+  .n8n-brand-lockup {{
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
-    color: #ff6d5a;
-    font-size: 16px;
+    gap: 7px;
+    padding: 4px 10px 4px 6px;
+    border-radius: 10px;
+    background: transparent;
     flex-shrink: 0;
+  }}
+  .n8n-brand-wordmark {{
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.04em;
+    line-height: 1;
+    color: #ffffff;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }}
   .eyebrow-row {{
     display: flex;
@@ -6265,8 +6269,7 @@ theme: str = "dark"
     user-select: none;
     cursor: grab;
     background-color: #1a1a1a;
-    background-image: radial-gradient(rgba(255, 255, 255, 0.13) 1px, transparent 1px);
-    background-size: 20px 20px;
+    background-image: none;
   }}
   .canvas-wrap:active {{
     cursor: grabbing;
@@ -6317,9 +6320,12 @@ theme: str = "dark"
     display: flex;
     align-items: center;
     justify-content: center;
-    cursor: pointer;
+    cursor: grab;
     transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  }}
+  .n8n-node-wrap.is-dragging .n8n-node-tile {{
+    cursor: grabbing;
   }}
   .n8n-node-tile.is-trigger {{
     border-radius: 36px 14px 14px 36px;
@@ -6596,7 +6602,8 @@ theme: str = "dark"
   html[data-theme="light"] .slot-tab.active {{ background: #ffffff; border-color: #cbd5e1; color: #0f172a; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }}
   html[data-theme="light"] .btn-tool {{ background: #ffffff; border-color: #cbd5e1; color: #334155; }}
   html[data-theme="light"] .btn-tool:hover {{ background: #f1f5f9; color: #0f172a; }}
-  html[data-theme="light"] .canvas-wrap {{ background-color: #f5f5f5; background-image: radial-gradient(rgba(15, 23, 42, 0.16) 1px, transparent 1px); }}
+  html[data-theme="light"] .n8n-brand-wordmark {{ color: #0f172a; }}
+  html[data-theme="light"] .canvas-wrap {{ background-color: #f5f5f5; background-image: none; }}
   html[data-theme="light"] .n8n-edge-path {{ stroke: #94a3b8; }}
   html[data-theme="light"] .n8n-edge-label {{ fill: #475569; stroke: #f5f5f5; }}
   html[data-theme="light"] .n8n-node-tile {{ background: #ffffff; border-color: #cbd5e1; box-shadow: 0 3px 12px rgba(15, 23, 42, 0.08); }}
@@ -6627,7 +6634,12 @@ theme: str = "dark"
 <body>
   <div class="top-bar">
     <div class="brand-row">
-      <div class="brand-icon"><i class="fas fa-project-diagram"></i></div>
+      <div class="n8n-brand-lockup" aria-label="n8n Workflow Preview">
+        <svg viewBox="0 0 72 34" width="42" height="20" fill="#ff7597" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <path d="M5 19.5A2.5 2.5 0 0 1 5 14.5H9.5Q13.5 14.5 13.5 10.5V5.5A2.5 2.5 0 0 1 18.5 5.5V10.5Q18.5 14.5 22.5 14.5H29.5Q33.5 14.5 33.5 10.5V5.5A2.5 2.5 0 0 1 38.5 5.5V10.5Q38.5 14.5 42.5 14.5H49.5Q53.5 14.5 53.5 10.5V5.5A2.5 2.5 0 0 1 58.5 5.5V10.5Q58.5 14.5 62.5 14.5H67A2.5 2.5 0 0 1 67 19.5H62.5Q58.5 19.5 58.5 23.5V28.5A2.5 2.5 0 0 1 53.5 28.5V23.5Q53.5 19.5 49.5 19.5H42.5Q38.5 19.5 38.5 23.5V28.5A2.5 2.5 0 0 1 33.5 28.5V23.5Q33.5 19.5 29.5 19.5H22.5Q18.5 19.5 18.5 23.5V28.5A2.5 2.5 0 0 1 13.5 28.5V23.5Q13.5 19.5 9.5 19.5Z"/>
+        </svg>
+        <span class="n8n-brand-wordmark">n8n</span>
+      </div>
       <div style="min-width:0;">
         <div class="eyebrow-row">
           <span class="sys-pill" id="sysPillLbl">{py_html.escape(sys_badge)}</span>
@@ -6692,7 +6704,7 @@ theme: str = "dark"
         <div id="nodesLayer" style="position:absolute;inset:0;"></div>
       </div>
       <div class="canvas-footer">
-        <span><i class="fas fa-eye" style="color:#fbbf24;margin-right:5px;"></i> <strong>Read-Only Architecture View:</strong> Click any node to inspect its internal logic, or drag canvas to pan &amp; scroll to zoom.</span>
+        <span><i class="fas fa-eye" style="color:#fbbf24;margin-right:5px;"></i> <strong>Read-Only Architecture View:</strong> Click any node to inspect, drag nodes to rearrange (temporary preview — never saved), or drag canvas to pan &amp; scroll to zoom.</span>
         <span id="nodeCountBadge" style="font-family:monospace;color:#cbd5e1;">0 nodes • 0 connections</span>
       </div>
     </div>
@@ -6774,56 +6786,56 @@ theme: str = "dark"
 
     function getN8nNodeSvgIcon(iconKind) {{
       if (iconKind === 'webhook') {{
-        return '<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
-          '<path d="M20.5 14.5a6.5 6.5 0 1 1 9.5 5.8L25.5 29" stroke="#f43f8e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
-          '<path d="M29.8 25.2a6.5 6.5 0 1 1-2.5 10.6L17.6 32" stroke="#f43f8e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
-          '<path d="M19.5 34.5a6.5 6.5 0 1 1-4.8-10.2l5.8-8.2" stroke="#f43f8e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
-          '<circle cx="24" cy="14.5" r="2.7" fill="#f43f8e"/>' +
-          '<circle cx="33.2" cy="30.8" r="2.7" fill="#f43f8e"/>' +
-          '<circle cx="14.8" cy="30.8" r="2.7" fill="#f43f8e"/>' +
+        return '<svg viewBox="0 0 48 48" width="52" height="52" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<path d="M20.5 14.5a6.5 6.5 0 1 1 9.5 5.8L25.5 29" stroke="#f43f8e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M29.8 25.2a6.5 6.5 0 1 1-2.5 10.6L17.6 32" stroke="#f43f8e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M19.5 34.5a6.5 6.5 0 1 1-4.8-10.2l5.8-8.2" stroke="#f43f8e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<circle cx="24" cy="14.5" r="2.9" fill="#f43f8e"/>' +
+          '<circle cx="33.2" cy="30.8" r="2.9" fill="#f43f8e"/>' +
+          '<circle cx="14.8" cy="30.8" r="2.9" fill="#f43f8e"/>' +
         '</svg>';
       }}
       if (iconKind === 'code') {{
-        return '<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
-          '<path d="M19.5 12.5c-3 0-4.5 1.5-4.5 4.5v3.5c0 2-1.4 3.5-3.5 3.5 2.1 0 3.5 1.5 3.5 3.5V31c0 3 1.5 4.5 4.5 4.5" stroke="#e59a24" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>' +
-          '<path d="M28.5 12.5c3 0 4.5 1.5 4.5 4.5v3.5c0 2 1.4 3.5 3.5 3.5-2.1 0-3.5 1.5-3.5 3.5V31c0 3-1.5 4.5-4.5 4.5" stroke="#e59a24" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>' +
+        return '<svg viewBox="0 0 48 48" width="52" height="52" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<path d="M19.5 12.5c-3 0-4.5 1.5-4.5 4.5v3.5c0 2-1.4 3.5-3.5 3.5 2.1 0 3.5 1.5 3.5 3.5V31c0 3 1.5 4.5 4.5 4.5" stroke="#e59a24" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M28.5 12.5c3 0 4.5 1.5 4.5 4.5v3.5c0 2 1.4 3.5 3.5 3.5-2.1 0-3.5 1.5-3.5 3.5V31c0 3-1.5 4.5-4.5 4.5" stroke="#e59a24" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>' +
         '</svg>';
       }}
       if (iconKind === 'http') {{
-        return '<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
-          '<circle cx="24" cy="24" r="13.5" stroke="#7c7ff6" stroke-width="2.4"/>' +
-          '<ellipse cx="24" cy="24" rx="6.2" ry="13.5" stroke="#7c7ff6" stroke-width="2.2"/>' +
-          '<path d="M11 20h26M11 28h26" stroke="#7c7ff6" stroke-width="2.2" stroke-linecap="round"/>' +
+        return '<svg viewBox="0 0 48 48" width="52" height="52" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<circle cx="24" cy="24" r="13.5" stroke="#7c7ff6" stroke-width="2.6"/>' +
+          '<ellipse cx="24" cy="24" rx="6.2" ry="13.5" stroke="#7c7ff6" stroke-width="2.4"/>' +
+          '<path d="M11 20h26M11 28h26" stroke="#7c7ff6" stroke-width="2.4" stroke-linecap="round"/>' +
         '</svg>';
       }}
       if (iconKind === 'if') {{
-        return '<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
-          '<path d="M10 24h9.5c2.5 0 3.8-1.4 5-4.5l1.3-3.2c1-2.4 2.4-3.3 5-3.3H36" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
-          '<path d="M31.8 9.2L36.5 13l-4.7 3.8" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
-          '<path d="M19.5 24c2.5 0 3.8 1.4 5 4.5l1.3 3.2c1 2.4 2.4 3.3 5 3.3H36" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
-          '<path d="M31.8 31.2L36.5 35l-4.7 3.8" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
+        return '<svg viewBox="0 0 48 48" width="52" height="52" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<path d="M10 24h9.5c2.5 0 3.8-1.4 5-4.5l1.3-3.2c1-2.4 2.4-3.3 5-3.3H36" stroke="#22c55e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M31.8 9.2L36.5 13l-4.7 3.8" stroke="#22c55e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M19.5 24c2.5 0 3.8 1.4 5 4.5l1.3 3.2c1 2.4 2.4 3.3 5 3.3H36" stroke="#22c55e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M31.8 31.2L36.5 35l-4.7 3.8" stroke="#22c55e" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>' +
         '</svg>';
       }}
       if (iconKind === 'wait') {{
-        return '<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
-          '<circle cx="24" cy="24" r="13" stroke="#38bdf8" stroke-width="2.5"/>' +
-          '<path d="M24 16v8.5l5.5 3.5" stroke="#38bdf8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+        return '<svg viewBox="0 0 48 48" width="50" height="50" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<circle cx="24" cy="24" r="13" stroke="#38bdf8" stroke-width="2.7"/>' +
+          '<path d="M24 16v8.5l5.5 3.5" stroke="#38bdf8" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>' +
         '</svg>';
       }}
       if (iconKind === 'set') {{
-        return '<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
-          '<path d="M15 33l2.2-7.8L29.8 12.6a2.4 2.4 0 0 1 3.4 0l2.2 2.2a2.4 2.4 0 0 1 0 3.4L22.8 30.8 15 33z" stroke="#818cf8" stroke-width="2.5" stroke-linejoin="round"/>' +
-          '<path d="M27.5 15l5.5 5.5" stroke="#818cf8" stroke-width="2.4" stroke-linecap="round"/>' +
+        return '<svg viewBox="0 0 48 48" width="50" height="50" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<path d="M15 33l2.2-7.8L29.8 12.6a2.4 2.4 0 0 1 3.4 0l2.2 2.2a2.4 2.4 0 0 1 0 3.4L22.8 30.8 15 33z" stroke="#818cf8" stroke-width="2.7" stroke-linejoin="round"/>' +
+          '<path d="M27.5 15l5.5 5.5" stroke="#818cf8" stroke-width="2.6" stroke-linecap="round"/>' +
         '</svg>';
       }}
       if (iconKind === 'ai') {{
-        return '<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
-          '<path d="M24 10l3.2 9.8L37 23l-9.8 3.2L24 36l-3.2-9.8L11 23l9.8-3.2L24 10z" stroke="#c084fc" stroke-width="2.4" stroke-linejoin="round"/>' +
+        return '<svg viewBox="0 0 48 48" width="50" height="50" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<path d="M24 10l3.2 9.8L37 23l-9.8 3.2L24 36l-3.2-9.8L11 23l9.8-3.2L24 10z" stroke="#c084fc" stroke-width="2.6" stroke-linejoin="round"/>' +
         '</svg>';
       }}
-      return '<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
-        '<path d="M24 11l11.5 6.5v13L24 37l-11.5-6.5v-13L24 11z" stroke="#94a3b8" stroke-width="2.4" stroke-linejoin="round"/>' +
-        '<path d="M24 24l11.5-6.5M24 24L12.5 17.5M24 24v13" stroke="#94a3b8" stroke-width="2.2" stroke-linejoin="round"/>' +
+      return '<svg viewBox="0 0 48 48" width="50" height="50" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+        '<path d="M24 11l11.5 6.5v13L24 37l-11.5-6.5v-13L24 11z" stroke="#94a3b8" stroke-width="2.6" stroke-linejoin="round"/>' +
+        '<path d="M24 24l11.5-6.5M24 24L12.5 17.5M24 24v13" stroke="#94a3b8" stroke-width="2.4" stroke-linejoin="round"/>' +
       '</svg>';
     }}
 
@@ -6891,18 +6903,54 @@ theme: str = "dark"
     }}
 
     function onViewportMouseDown(e) {{
-      dragState = {{ startX: e.clientX, startY: e.clientY, origPanX: panX, origPanY: panY }};
+      if (e.button !== 0) return;
+      dragState = {{ mode: 'pan', startX: e.clientX, startY: e.clientY, origPanX: panX, origPanY: panY }};
+    }}
+
+    function onNodeMouseDown(nodeName, ev) {{
+      if (ev) {{
+        ev.stopPropagation();
+        if (ev.button !== 0) return;
+      }}
+      var nodes = (currentWfJson && currentWfJson.nodes) || [];
+      var node = nodes.find(function(n) {{ return n.name === nodeName; }});
+      selectedNodeName = nodeName;
+      if (node) {{
+        if (!Array.isArray(node.position) || node.position.length < 2) node.position = [120, 220];
+        dragState = {{
+          mode: 'node',
+          nodeName: nodeName,
+          startX: ev ? ev.clientX : 0,
+          startY: ev ? ev.clientY : 0,
+          origX: Number(node.position[0]) || 0,
+          origY: Number(node.position[1]) || 0
+        }};
+      }}
+      renderCanvasGraph();
+      renderNodeInspector();
     }}
 
     function onViewportMouseMove(e) {{
       if (!dragState) return;
+      if (dragState.mode === 'node') {{
+        var nodes = (currentWfJson && currentWfJson.nodes) || [];
+        var node = nodes.find(function(n) {{ return n.name === dragState.nodeName; }});
+        if (!node) return;
+        var dx = (e.clientX - dragState.startX) / (zoom || 1);
+        var dy = (e.clientY - dragState.startY) / (zoom || 1);
+        node.position = [Math.round(dragState.origX + dx), Math.round(dragState.origY + dy)];
+        renderCanvasGraph();
+        return;
+      }}
       panX = dragState.origPanX + (e.clientX - dragState.startX);
       panY = dragState.origPanY + (e.clientY - dragState.startY);
       applyStageTransform();
     }}
 
     function onViewportMouseUp() {{
+      var wasDraggingNode = dragState && dragState.mode === 'node';
       dragState = null;
+      if (wasDraggingNode) renderCanvasGraph();
     }}
 
     function fitNodesToViewport() {{
@@ -7012,7 +7060,8 @@ theme: str = "dark"
         if (node.onError === 'continueRegularOutput' || node.onError === 'continueErrorOutput' || node.continueOnFail) {{
           microBadges += '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h9"/><path d="M9 4.5L12.5 8 9 11.5"/></svg>';
         }}
-        nodesHtml += '<div class="n8n-node-wrap' + (isSel ? ' is-selected' : '') + (isDis ? ' is-disabled' : '') + '" style="left:' + x + 'px;top:' + y + 'px;">' +
+        var isDraggingThis = Boolean(dragState && dragState.mode === 'node' && dragState.nodeName === node.name);
+        nodesHtml += '<div class="n8n-node-wrap' + (isSel ? ' is-selected' : '') + (isDis ? ' is-disabled' : '') + (isDraggingThis ? ' is-dragging' : '') + '" data-node-name="' + esc(node.name) + '" style="left:' + x + 'px;top:' + y + 'px;">' +
           '<div class="n8n-hover-bridge" onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">' +
             '<div class="n8n-hover-bar">' +
               '<button type="button" class="n8n-hover-btn" title="Inspect Node Parameters" aria-label="Inspect ' + esc(node.name) + '" onclick="selectNode(decodeURIComponent(\\'' + encName + '\\'), event); switchInspectorTab(\\'node\\');">' +
@@ -7024,7 +7073,7 @@ theme: str = "dark"
             '</div>' +
           '</div>' +
           (meta.isTrigger ? '<div class="n8n-trigger-bolt" title="Trigger Node"><svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M9.6 1.2L3.3 9.1h4.1l-1 5.7 6.3-7.9H8.6l1-5.7z"/></svg></div>' : '') +
-          '<div class="n8n-node-tile' + (meta.isTrigger ? ' is-trigger' : '') + '" title="' + esc(node.name) + ' (' + esc(meta.category) + ')" onmousedown="selectNode(decodeURIComponent(\\'' + encName + '\\'), event)">' +
+          '<div class="n8n-node-tile' + (meta.isTrigger ? ' is-trigger' : '') + '" title="Drag to move (temporary) • Click to inspect: ' + esc(node.name) + '" onmousedown="onNodeMouseDown(decodeURIComponent(\\'' + encName + '\\'), event)">' +
             (!meta.isTrigger ? '<div class="n8n-port-in"></div>' : '') +
             (meta.isIf
               ? '<div class="n8n-port-out" style="top:30px;transform:translateY(-50%);"></div><div class="n8n-port-out" style="top:62px;transform:translateY(-50%);"></div>'
@@ -7187,6 +7236,7 @@ theme: str = "dark"
       renderNodeInspector();
       setTimeout(fitNodesToViewport, 50);
       window.addEventListener('resize', fitNodesToViewport);
+      window.addEventListener('mouseup', onViewportMouseUp);
     }})();
   </script>
 </body>
