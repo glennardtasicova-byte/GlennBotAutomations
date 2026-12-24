@@ -6085,16 +6085,16 @@ theme: str = "dark"
     height: 100vh;
     width: 100vw;
     overflow: hidden;
-    background: #060b16;
-    color: #f8fafc;
+    background: #1a1a1a;
+    color: #f4f4f5;
     font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     display: flex;
     flex-direction: column;
   }}
-  /* Top Header Bar */
+  /* Top Header Bar (Authentic n8n Dark Charcoal Toolbar) */
   .top-bar {{
-    background: rgba(9, 13, 24, 0.96);
-    border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+    background: #222226;
+    border-bottom: 1px solid #323238;
     padding: 10px 16px;
     display: flex;
     flex-wrap: wrap;
@@ -6112,16 +6112,15 @@ theme: str = "dark"
   .brand-icon {{
     width: 38px;
     height: 38px;
-    border-radius: 11px;
-    background: linear-gradient(135deg, rgba(168, 85, 247, 0.25), rgba(0, 240, 255, 0.18));
-    border: 1px solid rgba(168, 85, 247, 0.55);
+    border-radius: 10px;
+    background: rgba(255, 109, 90, 0.14);
+    border: 1px solid rgba(255, 109, 90, 0.45);
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #c084fc;
+    color: #ff6d5a;
     font-size: 16px;
     flex-shrink: 0;
-    box-shadow: 0 0 18px rgba(168, 85, 247, 0.25);
   }}
   .eyebrow-row {{
     display: flex;
@@ -6132,23 +6131,23 @@ theme: str = "dark"
   .sys-pill {{
     font-size: 10px;
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
     text-transform: uppercase;
     padding: 2px 8px;
-    border-radius: 999px;
-    background: rgba(0, 240, 255, 0.12);
-    border: 1px solid rgba(0, 240, 255, 0.38);
-    color: #00f0ff;
+    border-radius: 6px;
+    background: rgba(124, 127, 246, 0.14);
+    border: 1px solid rgba(124, 127, 246, 0.38);
+    color: #a5b4fc;
   }}
   .readonly-pill {{
     font-size: 10px;
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
     text-transform: uppercase;
-    padding: 2px 9px;
-    border-radius: 999px;
-    background: rgba(245, 158, 11, 0.15);
-    border: 1px solid rgba(245, 158, 11, 0.45);
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.38);
     color: #fbbf24;
     display: inline-flex;
     align-items: center;
@@ -6157,19 +6156,19 @@ theme: str = "dark"
   .active-pill {{
     font-size: 10px;
     font-weight: 800;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
     padding: 2px 8px;
-    border-radius: 999px;
-    background: rgba(16, 185, 129, 0.16);
-    border: 1px solid rgba(16, 185, 129, 0.45);
-    color: #34d399;
+    border-radius: 6px;
+    background: rgba(34, 197, 94, 0.14);
+    border: 1px solid rgba(34, 197, 94, 0.38);
+    color: #4ade80;
   }}
   .wf-title {{
     margin: 3px 0 0;
-    font-size: 15px;
-    font-weight: 800;
-    color: #ffffff;
+    font-size: 14.5px;
+    font-weight: 700;
+    color: #f4f4f5;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -6177,83 +6176,82 @@ theme: str = "dark"
   .actions-row {{
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     flex-wrap: wrap;
   }}
   .slot-tabs {{
     display: flex;
     align-items: center;
-    gap: 5px;
-    background: #0b1120;
-    padding: 4px;
-    border-radius: 11px;
-    border: 1px solid #1e293b;
+    gap: 4px;
+    background: #18181b;
+    padding: 3px;
+    border-radius: 9px;
+    border: 1px solid #323238;
   }}
   .slot-tab {{
     background: transparent;
     border: 1px solid transparent;
-    color: #94a3b8;
-    font-size: 11.5px;
-    font-weight: 700;
-    padding: 5px 10px;
-    border-radius: 8px;
+    color: #a1a1aa;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 9px;
+    border-radius: 7px;
     cursor: pointer;
-    transition: all 0.15s;
+    transition: all 0.14s;
     display: inline-flex;
     align-items: center;
     gap: 5px;
   }}
   .slot-tab:hover {{
-    color: #f8fafc;
-    background: rgba(30, 41, 59, 0.7);
+    color: #f4f4f5;
+    background: #27272a;
   }}
   .slot-tab.active {{
-    background: rgba(168, 85, 247, 0.22);
-    border-color: rgba(168, 85, 247, 0.55);
-    color: #e9d5ff;
+    background: #323238;
+    border-color: #52525b;
+    color: #ffffff;
   }}
   .btn-copy-n8n {{
-    background: linear-gradient(135deg, #00f0ff, #10b981);
-    color: #020617;
-    border: none;
-    padding: 8px 14px;
-    border-radius: 10px;
+    background: #ff6d5a;
+    color: #ffffff;
+    border: 1px solid #ff8575;
+    padding: 7px 13px;
+    border-radius: 8px;
     font-size: 12px;
-    font-weight: 800;
+    font-weight: 700;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    box-shadow: 0 0 18px rgba(0, 240, 255, 0.3);
-    transition: transform 0.12s, opacity 0.15s;
+    transition: background-color 0.14s, transform 0.1s;
   }}
   .btn-copy-n8n:hover {{
-    opacity: 0.94;
+    background: #ff5742;
     transform: translateY(-1px);
   }}
   .btn-tool {{
-    background: #0f172a;
-    border: 1px solid #334155;
-    color: #cbd5e1;
+    background: #2a2a2f;
+    border: 1px solid #3f3f46;
+    color: #d4d4d8;
     padding: 6px 10px;
     border-radius: 8px;
     font-size: 11.5px;
-    font-weight: 700;
+    font-weight: 600;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     gap: 5px;
   }}
   .btn-tool:hover {{
-    background: #1e293b;
-    color: #fff;
+    background: #36363d;
+    color: #ffffff;
   }}
   /* Main Split Workspace */
   .workspace {{
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 1fr 390px;
+    grid-template-columns: 1fr 375px;
   }}
   @media (max-width: 960px) {{
     .workspace {{
@@ -6266,9 +6264,9 @@ theme: str = "dark"
     overflow: hidden;
     user-select: none;
     cursor: grab;
-    background-color: #060b16;
-    background-image: radial-gradient(rgba(148, 163, 184, 0.17) 1.25px, transparent 1.25px);
-    background-size: 24px 24px;
+    background-color: #1a1a1a;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.13) 1px, transparent 1px);
+    background-size: 20px 20px;
   }}
   .canvas-wrap:active {{
     cursor: grabbing;
@@ -6281,29 +6279,207 @@ theme: str = "dark"
     height: 2200px;
     transform-origin: 0 0;
   }}
-  .node-card {{
+  /* Authentic n8n SVG Edge & Node Geometry */
+  .n8n-edge-path {{
+    fill: none;
+    stroke: #858891;
+    stroke-width: 2;
+    stroke-opacity: 0.92;
+  }}
+  .n8n-edge-label {{
+    fill: #a1a1aa;
+    font-size: 10.5px;
+    font-weight: 500;
+    font-family: system-ui, -apple-system, sans-serif;
+    paint-order: stroke;
+    stroke: #1a1a1a;
+    stroke-width: 5px;
+    stroke-linejoin: round;
+  }}
+  .n8n-node-wrap {{
     position: absolute;
-    width: 244px;
-    min-height: 108px;
-    background: rgba(15, 23, 42, 0.95);
-    border: 1.5px solid rgba(148, 163, 184, 0.45);
-    border-radius: 16px;
-    padding: 12px;
-    cursor: pointer;
+    width: 92px;
+    height: 92px;
+    user-select: none;
+    z-index: 10;
+  }}
+  .n8n-node-wrap:hover,
+  .n8n-node-wrap.is-selected {{
+    z-index: 35;
+  }}
+  .n8n-node-tile {{
+    position: relative;
+    width: 92px;
+    height: 92px;
+    background: #2b2b30;
+    border: 1.5px solid #52525b;
+    border-radius: 14px;
     display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    transition: box-shadow 0.15s, border-color 0.15s;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
   }}
-  .node-card:hover {{
-    transform: translateY(-1px);
+  .n8n-node-tile.is-trigger {{
+    border-radius: 36px 14px 14px 36px;
   }}
-  .port-dot {{
+  .n8n-node-wrap:hover .n8n-node-tile {{
+    border-color: #71717a;
+    background: #303036;
+  }}
+  .n8n-node-wrap.is-selected .n8n-node-tile {{
+    border-color: #a1a1aa;
+    box-shadow: 0 0 0 6px rgba(161, 161, 170, 0.18), 0 8px 22px rgba(0, 0, 0, 0.48);
+  }}
+  .n8n-node-wrap.is-disabled .n8n-node-tile {{
+    opacity: 0.46;
+    border-style: dashed;
+  }}
+  .n8n-trigger-bolt {{
     position: absolute;
-    width: 13px;
-    height: 13px;
-    border-radius: 999px;
-    border: 2px solid #020617;
+    left: -26px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #f4f4f5;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }}
+  .n8n-port-in {{
+    position: absolute;
+    left: -3px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 5px;
+    height: 14px;
+    border-radius: 2px;
+    background: #9ca3af;
+    pointer-events: none;
+  }}
+  .n8n-port-out {{
+    position: absolute;
+    right: -5px;
+    width: 10px;
+    height: 10px;
+    border-radius: 9999px;
+    background: #2b2b30;
+    border: 2px solid #9ca3af;
+    pointer-events: none;
+  }}
+  .n8n-node-micro-badges {{
+    position: absolute;
+    top: 7px;
+    right: 7px;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    color: #a1a1aa;
+    pointer-events: none;
+  }}
+  .n8n-node-caption {{
+    position: absolute;
+    top: 100px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 172px;
+    text-align: center;
+    pointer-events: none;
+  }}
+  .n8n-node-title {{
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: #f4f4f5;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }}
+  .n8n-node-sub {{
+    margin-top: 2px;
+    font-size: 10px;
+    line-height: 1.25;
+    color: #9ca3af;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .n8n-leaf-stub {{
+    position: absolute;
+    left: calc(100% + 5px);
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    pointer-events: none;
+  }}
+  .n8n-leaf-line {{
+    width: 28px;
+    height: 2px;
+    background: #6b7280;
+  }}
+  .n8n-leaf-plus {{
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    background: #2b2b30;
+    border: 1.5px solid #52525b;
+    color: #a1a1aa;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }}
+  /* Sleek Read-Only n8n Hover Bubble Above Node */
+  .n8n-hover-bridge {{
+    position: absolute;
+    bottom: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    padding-bottom: 10px;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.14s ease, visibility 0.14s ease;
+    z-index: 45;
+  }}
+  .n8n-node-wrap:hover .n8n-hover-bridge {{
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }}
+  .n8n-hover-bar {{
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px 5px;
+    border-radius: 8px;
+    background: rgba(26, 26, 28, 0.94);
+    border: 1px solid rgba(82, 82, 91, 0.58);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+    white-space: nowrap;
+  }}
+  .n8n-hover-btn {{
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: #e4e4e7;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }}
+  .n8n-hover-btn:hover {{
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
   }}
   .canvas-footer {{
     position: absolute;
@@ -6311,30 +6487,30 @@ theme: str = "dark"
     left: 14px;
     right: 14px;
     padding: 8px 14px;
-    border-radius: 12px;
-    background: rgba(9, 13, 24, 0.9);
+    border-radius: 10px;
+    background: rgba(34, 34, 38, 0.92);
     backdrop-filter: blur(10px);
-    border: 1px solid rgba(148, 163, 184, 0.22);
+    border: 1px solid #323238;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
     font-size: 11.5px;
-    color: #94a3b8;
+    color: #a1a1aa;
     pointer-events: none;
   }}
   /* Right Read-Only Inspector */
   .inspector {{
-    background: #090e1a;
-    border-left: 1px solid rgba(148, 163, 184, 0.18);
+    background: #1e1e22;
+    border-left: 1px solid #323238;
     display: flex;
     flex-direction: column;
     min-height: 0;
   }}
   .insp-header {{
     padding: 11px 14px;
-    background: rgba(15, 23, 42, 0.95);
-    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    background: #222226;
+    border-bottom: 1px solid #323238;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -6350,14 +6526,14 @@ theme: str = "dark"
     font-size: 11px;
     font-weight: 700;
     cursor: pointer;
-    border: 1px solid #334155;
-    background: #1e293b;
-    color: #94a3b8;
+    border: 1px solid #3f3f46;
+    background: #2a2a2f;
+    color: #a1a1aa;
   }}
   .insp-tab.active {{
-    background: rgba(168, 85, 247, 0.24);
-    border-color: rgba(168, 85, 247, 0.55);
-    color: #e9d5ff;
+    background: rgba(255, 109, 90, 0.18);
+    border-color: rgba(255, 109, 90, 0.5);
+    color: #ffd0c9;
   }}
   .insp-body {{
     padding: 14px;
@@ -6374,15 +6550,15 @@ theme: str = "dark"
     font-weight: 800;
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    color: #94a3b8;
+    color: #a1a1aa;
     margin-bottom: 5px;
   }}
   .ro-input, .ro-textarea {{
     width: 100%;
-    background: #040812;
-    border: 1px solid #1e293b;
-    color: #e2e8f0;
-    border-radius: 9px;
+    background: #141417;
+    border: 1px solid #323238;
+    color: #e4e4e7;
+    border-radius: 8px;
     padding: 8px 10px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-size: 11.5px;
@@ -6396,41 +6572,56 @@ theme: str = "dark"
     position: fixed;
     bottom: 22px;
     right: 22px;
-    background: #064e3b;
-    border: 1px solid #10b981;
+    background: #14532d;
+    border: 1px solid #22c55e;
     color: #ecfdf5;
     padding: 11px 16px;
-    border-radius: 12px;
+    border-radius: 10px;
     font-size: 12.5px;
     font-weight: 700;
     box-shadow: 0 15px 40px rgba(0,0,0,0.65);
     z-index: 9999;
     display: none;
   }}
-  /* Light Theme Auto-Adaptation (Matches Portfolio Dark/Light Mode) */
-  html[data-theme="light"] body {{ background: #f4f6fa; color: #0f172a; }}
-  html[data-theme="light"] .top-bar {{ background: rgba(255, 255, 255, 0.96); border-bottom-color: rgba(15, 23, 42, 0.12); }}
+  /* Light Theme Auto-Adaptation (Authentic n8n Light Canvas) */
+  html[data-theme="light"] body {{ background: #f5f5f5; color: #1e293b; }}
+  html[data-theme="light"] .top-bar {{ background: #ffffff; border-bottom-color: #e2e8f0; }}
   html[data-theme="light"] .wf-title {{ color: #0f172a; }}
-  html[data-theme="light"] .sys-pill {{ background: rgba(2, 132, 199, 0.1); border-color: rgba(2, 132, 199, 0.35); color: #0369a1; }}
-  html[data-theme="light"] .readonly-pill {{ background: rgba(217, 119, 6, 0.1); border-color: rgba(217, 119, 6, 0.35); color: #b45309; }}
-  html[data-theme="light"] .active-pill {{ background: rgba(5, 150, 105, 0.1); border-color: rgba(5, 150, 105, 0.35); color: #047857; }}
-  html[data-theme="light"] .slot-tabs {{ background: #eef2f7; border-color: rgba(15, 23, 42, 0.12); }}
+  html[data-theme="light"] .sys-pill {{ background: rgba(79, 70, 229, 0.09); border-color: rgba(79, 70, 229, 0.28); color: #4338ca; }}
+  html[data-theme="light"] .readonly-pill {{ background: rgba(217, 119, 6, 0.1); border-color: rgba(217, 119, 6, 0.32); color: #b45309; }}
+  html[data-theme="light"] .active-pill {{ background: rgba(22, 163, 74, 0.1); border-color: rgba(22, 163, 74, 0.32); color: #15803d; }}
+  html[data-theme="light"] .slot-tabs {{ background: #f1f5f9; border-color: #e2e8f0; }}
   html[data-theme="light"] .slot-tab {{ color: #475569; }}
   html[data-theme="light"] .slot-tab:hover {{ color: #0f172a; background: rgba(15, 23, 42, 0.06); }}
-  html[data-theme="light"] .slot-tab.active {{ background: #ffffff; border-color: rgba(124, 58, 237, 0.4); color: #6d28d9; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08); }}
-  html[data-theme="light"] .btn-tool {{ background: #ffffff; border-color: rgba(15, 23, 42, 0.16); color: #334155; }}
+  html[data-theme="light"] .slot-tab.active {{ background: #ffffff; border-color: #cbd5e1; color: #0f172a; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }}
+  html[data-theme="light"] .btn-tool {{ background: #ffffff; border-color: #cbd5e1; color: #334155; }}
   html[data-theme="light"] .btn-tool:hover {{ background: #f1f5f9; color: #0f172a; }}
-  html[data-theme="light"] .canvas-wrap {{ background-color: #f8fafc; background-image: radial-gradient(rgba(15, 23, 42, 0.14) 1.25px, transparent 1.25px); }}
-  html[data-theme="light"] .canvas-footer {{ background: rgba(255, 255, 255, 0.94); border-top-color: rgba(15, 23, 42, 0.1); color: #475569; }}
+  html[data-theme="light"] .canvas-wrap {{ background-color: #f5f5f5; background-image: radial-gradient(rgba(15, 23, 42, 0.16) 1px, transparent 1px); }}
+  html[data-theme="light"] .n8n-edge-path {{ stroke: #94a3b8; }}
+  html[data-theme="light"] .n8n-edge-label {{ fill: #475569; stroke: #f5f5f5; }}
+  html[data-theme="light"] .n8n-node-tile {{ background: #ffffff; border-color: #cbd5e1; box-shadow: 0 3px 12px rgba(15, 23, 42, 0.08); }}
+  html[data-theme="light"] .n8n-node-wrap:hover .n8n-node-tile {{ border-color: #94a3b8; background: #ffffff; }}
+  html[data-theme="light"] .n8n-node-wrap.is-selected .n8n-node-tile {{ border-color: #64748b; box-shadow: 0 0 0 6px rgba(100, 116, 139, 0.16), 0 6px 18px rgba(15, 23, 42, 0.12); }}
+  html[data-theme="light"] .n8n-trigger-bolt {{ color: #ff6d5a; }}
+  html[data-theme="light"] .n8n-port-in {{ background: #94a3b8; }}
+  html[data-theme="light"] .n8n-port-out {{ background: #ffffff; border-color: #94a3b8; }}
+  html[data-theme="light"] .n8n-node-title {{ color: #0f172a; }}
+  html[data-theme="light"] .n8n-node-sub {{ color: #64748b; }}
+  html[data-theme="light"] .n8n-node-micro-badges {{ color: #64748b; }}
+  html[data-theme="light"] .n8n-leaf-line {{ background: #cbd5e1; }}
+  html[data-theme="light"] .n8n-leaf-plus {{ background: #ffffff; border-color: #cbd5e1; color: #64748b; }}
+  html[data-theme="light"] .n8n-hover-bar {{ background: rgba(255, 255, 255, 0.96); border-color: #cbd5e1; box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12); }}
+  html[data-theme="light"] .n8n-hover-btn {{ color: #334155; }}
+  html[data-theme="light"] .n8n-hover-btn:hover {{ background: #f1f5f9; color: #0f172a; }}
+  html[data-theme="light"] .canvas-footer {{ background: rgba(255, 255, 255, 0.94); border-color: #e2e8f0; color: #475569; }}
   html[data-theme="light"] .canvas-footer strong {{ color: #0f172a; }}
-  html[data-theme="light"] .inspector {{ background: #ffffff; border-left-color: rgba(15, 23, 42, 0.12); }}
-  html[data-theme="light"] .insp-header {{ background: #f8fafc; border-bottom-color: rgba(15, 23, 42, 0.1); color: #0f172a; }}
+  html[data-theme="light"] .inspector {{ background: #ffffff; border-left-color: #e2e8f0; }}
+  html[data-theme="light"] .insp-header {{ background: #f8fafc; border-bottom-color: #e2e8f0; color: #0f172a; }}
   html[data-theme="light"] .insp-header span {{ color: #0f172a; }}
-  html[data-theme="light"] .ro-input, html[data-theme="light"] .ro-textarea {{ background: #f8fafc; border-color: rgba(15, 23, 42, 0.16); color: #0f172a; }}
+  html[data-theme="light"] .insp-tab {{ background: #ffffff; border-color: #cbd5e1; color: #475569; }}
+  html[data-theme="light"] .insp-tab.active {{ background: rgba(255, 109, 90, 0.12); border-color: rgba(255, 109, 90, 0.45); color: #c2410c; }}
+  html[data-theme="light"] .ro-input, html[data-theme="light"] .ro-textarea {{ background: #f8fafc; border-color: #cbd5e1; color: #0f172a; }}
   html[data-theme="light"] .ro-label {{ color: #475569; }}
-  html[data-theme="light"] .wf-node {{ background: #ffffff; border-color: rgba(15, 23, 42, 0.16); color: #0f172a; box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08); }}
-  html[data-theme="light"] .wf-node-name {{ color: #0f172a; }}
-  html[data-theme="light"] .wf-node-sub {{ color: #475569; }}
 </style>
 </head>
 <body>
@@ -6581,57 +6772,106 @@ theme: str = "dark"
       window._roToastTimer = setTimeout(function() {{ t.style.display = 'none'; }}, 3600);
     }}
 
+    function getN8nNodeSvgIcon(iconKind) {{
+      if (iconKind === 'webhook') {{
+        return '<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<path d="M20.5 14.5a6.5 6.5 0 1 1 9.5 5.8L25.5 29" stroke="#f43f8e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M29.8 25.2a6.5 6.5 0 1 1-2.5 10.6L17.6 32" stroke="#f43f8e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M19.5 34.5a6.5 6.5 0 1 1-4.8-10.2l5.8-8.2" stroke="#f43f8e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<circle cx="24" cy="14.5" r="2.7" fill="#f43f8e"/>' +
+          '<circle cx="33.2" cy="30.8" r="2.7" fill="#f43f8e"/>' +
+          '<circle cx="14.8" cy="30.8" r="2.7" fill="#f43f8e"/>' +
+        '</svg>';
+      }}
+      if (iconKind === 'code') {{
+        return '<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<path d="M19.5 12.5c-3 0-4.5 1.5-4.5 4.5v3.5c0 2-1.4 3.5-3.5 3.5 2.1 0 3.5 1.5 3.5 3.5V31c0 3 1.5 4.5 4.5 4.5" stroke="#e59a24" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M28.5 12.5c3 0 4.5 1.5 4.5 4.5v3.5c0 2 1.4 3.5 3.5 3.5-2.1 0-3.5 1.5-3.5 3.5V31c0 3-1.5 4.5-4.5 4.5" stroke="#e59a24" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>' +
+        '</svg>';
+      }}
+      if (iconKind === 'http') {{
+        return '<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<circle cx="24" cy="24" r="13.5" stroke="#7c7ff6" stroke-width="2.4"/>' +
+          '<ellipse cx="24" cy="24" rx="6.2" ry="13.5" stroke="#7c7ff6" stroke-width="2.2"/>' +
+          '<path d="M11 20h26M11 28h26" stroke="#7c7ff6" stroke-width="2.2" stroke-linecap="round"/>' +
+        '</svg>';
+      }}
+      if (iconKind === 'if') {{
+        return '<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<path d="M10 24h9.5c2.5 0 3.8-1.4 5-4.5l1.3-3.2c1-2.4 2.4-3.3 5-3.3H36" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M31.8 9.2L36.5 13l-4.7 3.8" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M19.5 24c2.5 0 3.8 1.4 5 4.5l1.3 3.2c1 2.4 2.4 3.3 5 3.3H36" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="M31.8 31.2L36.5 35l-4.7 3.8" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>' +
+        '</svg>';
+      }}
+      if (iconKind === 'wait') {{
+        return '<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<circle cx="24" cy="24" r="13" stroke="#38bdf8" stroke-width="2.5"/>' +
+          '<path d="M24 16v8.5l5.5 3.5" stroke="#38bdf8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+        '</svg>';
+      }}
+      if (iconKind === 'set') {{
+        return '<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<path d="M15 33l2.2-7.8L29.8 12.6a2.4 2.4 0 0 1 3.4 0l2.2 2.2a2.4 2.4 0 0 1 0 3.4L22.8 30.8 15 33z" stroke="#818cf8" stroke-width="2.5" stroke-linejoin="round"/>' +
+          '<path d="M27.5 15l5.5 5.5" stroke="#818cf8" stroke-width="2.4" stroke-linecap="round"/>' +
+        '</svg>';
+      }}
+      if (iconKind === 'ai') {{
+        return '<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<path d="M24 10l3.2 9.8L37 23l-9.8 3.2L24 36l-3.2-9.8L11 23l9.8-3.2L24 10z" stroke="#c084fc" stroke-width="2.4" stroke-linejoin="round"/>' +
+        '</svg>';
+      }}
+      return '<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+        '<path d="M24 11l11.5 6.5v13L24 37l-11.5-6.5v-13L24 11z" stroke="#94a3b8" stroke-width="2.4" stroke-linejoin="round"/>' +
+        '<path d="M24 24l11.5-6.5M24 24L12.5 17.5M24 24v13" stroke="#94a3b8" stroke-width="2.2" stroke-linejoin="round"/>' +
+      '</svg>';
+    }}
+
     function getNodeVisualMeta(nodeType) {{
       var t = String(nodeType || '').toLowerCase();
       if (t.indexOf('respondtowebhook') !== -1) {{
-        return {{ category: 'RESPOND TO WEBHOOK', icon: 'fa-reply', badgeBg: 'rgba(16,185,129,0.22)', borderColor: 'rgba(52,211,153,0.75)', accentColor: '#34d399', isIf: false, isTrigger: false }};
+        return {{ category: 'RESPOND TO WEBHOOK', icon: 'fa-reply', iconKind: 'webhook', badgeBg: 'rgba(244,63,142,0.16)', borderColor: '#52525b', accentColor: '#f43f8e', isIf: false, isTrigger: false }};
       }}
       if (t.indexOf('webhook') !== -1 || t.indexOf('trigger') !== -1 || t.indexOf('manual') !== -1) {{
-        return {{ category: 'DASHBOARD TRIGGER (WEBHOOK)', icon: 'fa-bolt', badgeBg: 'rgba(0,240,255,0.16)', borderColor: 'rgba(0,240,255,0.65)', accentColor: '#00f0ff', isIf: false, isTrigger: true }};
+        return {{ category: 'WEBHOOK TRIGGER', icon: 'fa-bolt', iconKind: 'webhook', badgeBg: 'rgba(244,63,142,0.16)', borderColor: '#52525b', accentColor: '#f43f8e', isIf: false, isTrigger: true }};
       }}
-      if (t.slice(-3) === '.if' || t.slice(-7) === '.filter' || t === 'if') {{
-        return {{ category: 'IF / CONDITION', icon: 'fa-code-branch', badgeBg: 'rgba(245,158,11,0.18)', borderColor: 'rgba(245,158,11,0.65)', accentColor: '#fbbf24', isIf: true, isTrigger: false }};
+      if (t.slice(-3) === '.if' || t.slice(-7) === '.filter' || t.slice(-7) === '.switch' || t === 'if') {{
+        return {{ category: 'IF / CONDITION', icon: 'fa-code-branch', iconKind: 'if', badgeBg: 'rgba(34,197,94,0.16)', borderColor: '#52525b', accentColor: '#22c55e', isIf: true, isTrigger: false }};
       }}
       if (t.slice(-5) === '.wait' || t === 'wait') {{
-        return {{ category: 'WAIT TIMER', icon: 'fa-hourglass-half', badgeBg: 'rgba(56,189,248,0.18)', borderColor: 'rgba(56,189,248,0.65)', accentColor: '#38bdf8', isIf: false, isTrigger: false }};
+        return {{ category: 'WAIT TIMER', icon: 'fa-hourglass-half', iconKind: 'wait', badgeBg: 'rgba(56,189,248,0.16)', borderColor: '#52525b', accentColor: '#38bdf8', isIf: false, isTrigger: false }};
       }}
       if (t.slice(-5) === '.code' || t.slice(-9) === '.function' || t === 'code') {{
-        return {{ category: 'CODE (JS / PYTHON)', icon: 'fa-code', badgeBg: 'rgba(168,85,247,0.18)', borderColor: 'rgba(168,85,247,0.65)', accentColor: '#c084fc', isIf: false, isTrigger: false }};
+        return {{ category: 'CODE (JS / PYTHON)', icon: 'fa-code', iconKind: 'code', badgeBg: 'rgba(245,158,11,0.16)', borderColor: '#52525b', accentColor: '#e59a24', isIf: false, isTrigger: false }};
       }}
       if (t.indexOf('httprequest') !== -1 || t === 'http') {{
-        return {{ category: 'HTTP / GLENNBOT API', icon: 'fa-globe', badgeBg: 'rgba(16,185,129,0.18)', borderColor: 'rgba(16,185,129,0.65)', accentColor: '#34d399', isIf: false, isTrigger: false }};
+        return {{ category: 'HTTP REQUEST', icon: 'fa-globe', iconKind: 'http', badgeBg: 'rgba(124,127,246,0.16)', borderColor: '#52525b', accentColor: '#7c7ff6', isIf: false, isTrigger: false }};
       }}
       if (t.slice(-4) === '.set' || t === 'set') {{
-        return {{ category: 'SET / EDIT FIELDS', icon: 'fa-pen-fancy', badgeBg: 'rgba(236,72,153,0.18)', borderColor: 'rgba(236,72,153,0.65)', accentColor: '#f472b6', isIf: false, isTrigger: false }};
+        return {{ category: 'EDIT FIELDS (SET)', icon: 'fa-pen-fancy', iconKind: 'set', badgeBg: 'rgba(129,140,248,0.16)', borderColor: '#52525b', accentColor: '#818cf8', isIf: false, isTrigger: false }};
       }}
-      return {{ category: 'N8N NODE', icon: 'fa-cube', badgeBg: 'rgba(148,163,184,0.16)', borderColor: 'rgba(148,163,184,0.5)', accentColor: '#cbd5e1', isIf: false, isTrigger: false }};
+      if (t.indexOf('gemini') !== -1 || t.indexOf('openai') !== -1 || t.indexOf('agent') !== -1) {{
+        return {{ category: 'AI NODE', icon: 'fa-sparkles', iconKind: 'ai', badgeBg: 'rgba(192,132,252,0.16)', borderColor: '#52525b', accentColor: '#c084fc', isIf: false, isTrigger: false }};
+      }}
+      return {{ category: 'N8N NODE', icon: 'fa-cube', iconKind: 'default', badgeBg: 'rgba(148,163,184,0.16)', borderColor: '#52525b', accentColor: '#94a3b8', isIf: false, isTrigger: false }};
     }}
 
     function summarizeNodeSubtitle(node) {{
+      if (node && node.disabled) return '(Deactivated)';
       var t = String(node.type || '').toLowerCase();
       var p = node.parameters || {{}};
-      if (t.indexOf('webhook') !== -1 || t.indexOf('trigger') !== -1) {{
-        var path = p.path || node.webhookId || 'dashboard-event';
-        return 'In-Dashboard Event Bridge (/webhook/' + path + ')';
-      }}
-      if (t.slice(-3) === '.if' || t.slice(-7) === '.filter') {{
-        var c = p.conditions || {{}};
-        var sCount = (c.string || []).length + (c.boolean || []).length + (c.number || []).length + (c.conditions || []).length;
-        var comb = p.combineOperation || c.combinator || 'all';
-        return sCount + ' condition(s) • Combine: ' + String(comb).toUpperCase();
-      }}
-      if (t.slice(-5) === '.code' || t.slice(-9) === '.function') {{
-        var code = String(p.jsCode || p.functionCode || '').trim();
-        var lines = code ? code.split('\\n').length : 0;
-        return 'JavaScript transformation (' + lines + ' lines)';
-      }}
       if (t.indexOf('httprequest') !== -1) {{
         var m = String(p.method || 'GET').toUpperCase();
-        var u = String(p.url || '').replace(/^=/, '');
-        var match = u.match(/\\/api\\/v1\\/[^\\s"'?]+/);
-        return m + ' ' + (match ? match[0] : u.slice(0, 34));
+        var u = String(p.url || '').replace(/^=/, '').trim();
+        return u ? (m + ': ' + u) : (m + ': request');
       }}
-      return String(node.type || 'n8n-node');
+      if (t.slice(-5) === '.wait') {{
+        return 'Wait ' + (p.amount || 1) + ' ' + (p.unit || 'minutes');
+      }}
+      if (t.slice(-4) === '.set') {{
+        return 'Edit Fields';
+      }}
+      return '';
     }}
 
     function applyStageTransform() {{
@@ -6641,7 +6881,7 @@ theme: str = "dark"
     }}
 
     function zoomCanvas(delta) {{
-      zoom = Math.min(1.75, Math.max(0.32, zoom + delta));
+      zoom = Math.min(1.75, Math.max(0.25, zoom + delta));
       applyStageTransform();
     }}
 
@@ -6669,23 +6909,23 @@ theme: str = "dark"
       var vp = document.getElementById('canvasViewport');
       var nodes = (currentWfJson && currentWfJson.nodes) || [];
       if (!vp || !nodes.length) return;
-      var CARD_W = 244, CARD_H = 108;
+      var NODE_W = 92, NODE_H = 152;
       var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       nodes.forEach(function(n) {{
         var x = Number(n.position && n.position[0]) || 0;
         var y = Number(n.position && n.position[1]) || 0;
-        if (x < minX) minX = x;
-        if (y < minY) minY = y;
-        if (x + CARD_W > maxX) maxX = x + CARD_W;
-        if (y + CARD_H > maxY) maxY = y + CARD_H;
+        if (x - 40 < minX) minX = x - 40;
+        if (y - 36 < minY) minY = y - 36;
+        if (x + NODE_W + 64 > maxX) maxX = x + NODE_W + 64;
+        if (y + NODE_H > maxY) maxY = y + NODE_H;
       }});
       var graphW = Math.max(300, maxX - minX);
-      var graphH = Math.max(160, maxY - minY);
+      var graphH = Math.max(180, maxY - minY);
       var rect = vp.getBoundingClientRect();
-      var availW = Math.max(260, rect.width - 80);
+      var availW = Math.max(260, rect.width - 56);
       var availH = Math.max(180, rect.height - 96);
-      zoom = Math.min(1.08, Math.max(0.38, Math.min(availW / graphW, availH / graphH)));
-      panX = Math.round(40 + (availW - graphW * zoom) / 2 - minX * zoom);
+      zoom = Math.min(1.12, Math.max(0.25, Math.min(availW / graphW, availH / graphH)));
+      panX = Math.round(28 + (availW - graphW * zoom) / 2 - minX * zoom);
       panY = Math.round(36 + (availH - graphH * zoom) / 2 - minY * zoom);
       applyStageTransform();
     }}
@@ -6697,20 +6937,31 @@ theme: str = "dark"
       renderNodeInspector();
     }}
 
+    async function copySingleNodeJson(nodeName, ev) {{
+      if (ev) ev.stopPropagation();
+      var nodes = (currentWfJson && currentWfJson.nodes) || [];
+      var found = nodes.find(function(n) {{ return n.name === nodeName; }});
+      if (!found) return;
+      try {{
+        await navigator.clipboard.writeText(JSON.stringify(found, null, 2));
+      }} catch (_e) {{}}
+      showToast('📋 Copied node <strong>' + esc(found.name) + '</strong> JSON!');
+    }}
+
     function renderCanvasGraph() {{
       var nodes = (currentWfJson && currentWfJson.nodes) || [];
       var connections = (currentWfJson && currentWfJson.connections) || {{}};
       var nodeMap = {{}};
+      var outgoingCountMap = {{}};
       nodes.forEach(function(n, idx) {{
-        if (!Array.isArray(n.position) || n.position.length < 2) n.position = [120 + idx * 290, 220];
+        if (!Array.isArray(n.position) || n.position.length < 2) n.position = [120 + idx * 250, 220];
         nodeMap[n.name] = n;
+        outgoingCountMap[n.name] = 0;
       }});
-      var CARD_W = 244, CARD_H = 108;
+      var NODE_W = 92, NODE_H = 92;
       var edgeCount = 0;
       var svgHtml = '<defs>' +
-        '<marker id="ro-arrow-cyan" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#00f0ff"/></marker>' +
-        '<marker id="ro-arrow-emerald" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#34d399"/></marker>' +
-        '<marker id="ro-arrow-rose" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#fb7185"/></marker>' +
+        '<marker id="ro-n8n-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="#858891"/></marker>' +
       '</defs>';
       Object.keys(connections).forEach(function(srcName) {{
         var srcNode = nodeMap[srcName];
@@ -6723,22 +6974,21 @@ theme: str = "dark"
             if (!edge || !edge.node || !nodeMap[edge.node]) return;
             var dstNode = nodeMap[edge.node];
             edgeCount++;
-            var x1 = (Number(srcNode.position[0]) || 0) + CARD_W;
-            var y1 = (Number(srcNode.position[1]) || 0) + (srcMeta.isIf ? (branchIdx === 0 ? 38 : 78) : CARD_H / 2);
-            var x2 = (Number(dstNode.position[0]) || 0);
-            var y2 = (Number(dstNode.position[1]) || 0) + CARD_H / 2;
-            var dx = Math.max(60, Math.abs(x2 - x1) * 0.48);
+            outgoingCountMap[srcName] = (outgoingCountMap[srcName] || 0) + 1;
+            var x1 = (Number(srcNode.position[0]) || 0) + NODE_W + 4;
+            var y1 = (Number(srcNode.position[1]) || 0) + (srcMeta.isIf ? (branchIdx === 0 ? 30 : 62) : NODE_H / 2);
+            var x2 = (Number(dstNode.position[0]) || 0) - 4;
+            var y2 = (Number(dstNode.position[1]) || 0) + NODE_H / 2;
+            var dist = Math.abs(x2 - x1);
+            var dx = Math.max(48, Math.min(160, dist * 0.45));
             var pathD = 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2;
-            var strokeColor = '#00f0ff', markerId = 'ro-arrow-cyan', branchLabel = '';
+            svgHtml += '<path class="n8n-edge-path" d="' + pathD + '" marker-end="url(#ro-n8n-arrow)"/>';
             if (srcMeta.isIf) {{
-              if (branchIdx === 0) {{ strokeColor = '#34d399'; markerId = 'ro-arrow-emerald'; branchLabel = 'TRUE'; }}
-              else {{ strokeColor = '#fb7185'; markerId = 'ro-arrow-rose'; branchLabel = 'FALSE'; }}
-            }}
-            var midX = (x1 + x2) / 2, midY = (y1 + y2) / 2;
-            svgHtml += '<path d="' + pathD + '" fill="none" stroke="' + strokeColor + '" stroke-width="2.5" stroke-opacity="0.84" marker-end="url(#' + markerId + ')"/>';
-            if (branchLabel) {{
-              svgHtml += '<rect x="' + (midX - 22) + '" y="' + (midY - 10) + '" width="44" height="16" rx="6" fill="#0f172a" stroke="' + strokeColor + '" stroke-width="1"/>' +
-                '<text x="' + midX + '" y="' + (midY + 1) + '" text-anchor="middle" fill="' + strokeColor + '" font-size="9" font-weight="800" font-family="monospace">' + branchLabel + '</text>';
+              var lbl = branchIdx === 0 ? 'true' : 'false';
+              svgHtml += '<text class="n8n-edge-label" x="' + (x1 + 11) + '" y="' + (y1 + 3.5) + '">' + lbl + '</text>';
+            }} else if (srcMeta.isTrigger && branchIdx === 0 && outgoingCountMap[srcName] === 1) {{
+              var methodLbl = String((srcNode.parameters && srcNode.parameters.httpMethod) || 'POST').toUpperCase();
+              svgHtml += '<text class="n8n-edge-label" style="font-size:9.5px;font-weight:600;" x="' + (x1 + 12) + '" y="' + (y1 + 3.5) + '">' + esc(methodLbl) + '</text>';
             }}
           }});
         }});
@@ -6746,32 +6996,46 @@ theme: str = "dark"
       document.getElementById('edgesSvg').innerHTML = svgHtml;
 
       var nodesHtml = '';
-      nodes.forEach(function(node, idx) {{
+      nodes.forEach(function(node) {{
         var meta = getNodeVisualMeta(node.type);
         var x = Number(node.position[0]) || 0;
         var y = Number(node.position[1]) || 0;
         var isSel = selectedNodeName === node.name;
-        var ringStyle = isSel
-          ? 'border-color:' + meta.accentColor + ';box-shadow:0 0 0 2px #fff, 0 0 28px ' + meta.accentColor + '66;'
-          : 'border-color:' + meta.borderColor + ';box-shadow:0 10px 25px rgba(0,0,0,0.55);';
+        var isDis = Boolean(node.disabled);
+        var isLeaf = !meta.isIf && (outgoingCountMap[node.name] || 0) === 0;
         var subtitle = summarizeNodeSubtitle(node);
         var encName = encodeURIComponent(node.name);
-        nodesHtml += '<div class="node-card" style="left:' + x + 'px;top:' + y + 'px;' + ringStyle + '" onmousedown="selectNode(decodeURIComponent(\\'' + encName + '\\'), event)">' +
-          (!meta.isTrigger ? '<div class="port-dot" style="left:-7px;top:50%;transform:translateY(-50%);background:#020617;border-color:#00f0ff;"></div>' : '') +
-          (meta.isIf
-            ? '<div class="port-dot" style="right:-7px;top:38px;transform:translateY(-50%);background:#34d399;"></div><div class="port-dot" style="right:-7px;top:78px;transform:translateY(-50%);background:#fb7185;"></div>'
-            : '<div class="port-dot" style="right:-7px;top:50%;transform:translateY(-50%);background:#00f0ff;"></div>') +
-          '<div>' +
-            '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">' +
-              '<span style="background:' + meta.badgeBg + ';color:' + meta.accentColor + ';padding:2px 7px;border-radius:6px;font-size:9px;font-weight:800;letter-spacing:0.05em;display:inline-flex;align-items:center;gap:4px;">' +
-                '<i class="fas ' + meta.icon + '"></i><span>' + esc(meta.category) + '</span>' +
-              '</span>' +
-              '<span style="font-size:9.5px;font-family:monospace;color:#64748b;">#' + (idx + 1) + '</span>' +
+        var microBadges = '';
+        if (node.retryOnFail) {{
+          microBadges += '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.3-3.4"/><path d="M13 3.2v2.6h-2.6"/></svg>';
+        }}
+        if (node.onError === 'continueRegularOutput' || node.onError === 'continueErrorOutput' || node.continueOnFail) {{
+          microBadges += '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h9"/><path d="M9 4.5L12.5 8 9 11.5"/></svg>';
+        }}
+        nodesHtml += '<div class="n8n-node-wrap' + (isSel ? ' is-selected' : '') + (isDis ? ' is-disabled' : '') + '" style="left:' + x + 'px;top:' + y + 'px;">' +
+          '<div class="n8n-hover-bridge" onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">' +
+            '<div class="n8n-hover-bar">' +
+              '<button type="button" class="n8n-hover-btn" title="Inspect Node Parameters" aria-label="Inspect ' + esc(node.name) + '" onclick="selectNode(decodeURIComponent(\\'' + encName + '\\'), event); switchInspectorTab(\\'node\\');">' +
+                '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="6" cy="4.5" r="1.5" fill="currentColor"/><circle cx="10.5" cy="8" r="1.5" fill="currentColor"/><circle cx="5" cy="11.5" r="1.5" fill="currentColor"/></svg>' +
+              '</button>' +
+              '<button type="button" class="n8n-hover-btn" title="Copy Node JSON" aria-label="Copy JSON for ' + esc(node.name) + '" onclick="copySingleNodeJson(decodeURIComponent(\\'' + encName + '\\'), event)">' +
+                '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5h-.5a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>' +
+              '</button>' +
             '</div>' +
-            '<div style="font-size:12px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + esc(node.name) + '">' + esc(node.name) + '</div>' +
           '</div>' +
-          '<div style="margin-top:8px;padding-top:6px;border-top:1px solid rgba(30,41,59,0.9);font-size:10px;color:#94a3b8;font-family:monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + esc(subtitle) + '">' +
-            esc(subtitle) +
+          (meta.isTrigger ? '<div class="n8n-trigger-bolt" title="Trigger Node"><svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M9.6 1.2L3.3 9.1h4.1l-1 5.7 6.3-7.9H8.6l1-5.7z"/></svg></div>' : '') +
+          '<div class="n8n-node-tile' + (meta.isTrigger ? ' is-trigger' : '') + '" title="' + esc(node.name) + ' (' + esc(meta.category) + ')" onmousedown="selectNode(decodeURIComponent(\\'' + encName + '\\'), event)">' +
+            (!meta.isTrigger ? '<div class="n8n-port-in"></div>' : '') +
+            (meta.isIf
+              ? '<div class="n8n-port-out" style="top:30px;transform:translateY(-50%);"></div><div class="n8n-port-out" style="top:62px;transform:translateY(-50%);"></div>'
+              : '<div class="n8n-port-out" style="top:50%;transform:translateY(-50%);"></div>') +
+            (microBadges ? '<div class="n8n-node-micro-badges">' + microBadges + '</div>' : '') +
+            getN8nNodeSvgIcon(meta.iconKind) +
+          '</div>' +
+          (isLeaf ? '<div class="n8n-leaf-stub"><div class="n8n-leaf-line"></div><div class="n8n-leaf-plus">+</div></div>' : '') +
+          '<div class="n8n-node-caption">' +
+            '<div class="n8n-node-title">' + esc(node.name) + '</div>' +
+            (subtitle ? '<div class="n8n-node-sub">' + esc(subtitle) + '</div>' : '') +
           '</div>' +
         '</div>';
       }});

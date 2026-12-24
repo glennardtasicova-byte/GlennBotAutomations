@@ -459,26 +459,103 @@
    }
    showToast('🔓 Loaded & Activated Savvy Finds Single-Row Thread Grouping .JSON in Production Mode!');
   }
+  let automationsCanvasOpenMenuNode = '';
+  let automationsCanvasOpenLeafAddNode = '';
+  document.addEventListener('click', function() {
+   if (automationsCanvasOpenMenuNode || automationsCanvasOpenLeafAddNode) {
+    automationsCanvasOpenMenuNode = '';
+    automationsCanvasOpenLeafAddNode = '';
+    renderAutomationsCanvasNodesAndEdges();
+   }
+  });
+  function getAutomationsN8nNodeSvgIcon(iconKind) {
+   if (iconKind === 'webhook') {
+    return `<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <path d="M20.5 14.5a6.5 6.5 0 1 1 9.5 5.8L25.5 29" stroke="#f43f8e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M29.8 25.2a6.5 6.5 0 1 1-2.5 10.6L17.6 32" stroke="#f43f8e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M19.5 34.5a6.5 6.5 0 1 1-4.8-10.2l5.8-8.2" stroke="#f43f8e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+     <circle cx="24" cy="14.5" r="2.7" fill="#f43f8e"/>
+     <circle cx="33.2" cy="30.8" r="2.7" fill="#f43f8e"/>
+     <circle cx="14.8" cy="30.8" r="2.7" fill="#f43f8e"/>
+    </svg>`;
+   }
+   if (iconKind === 'code') {
+    return `<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <path d="M19.5 12.5c-3 0-4.5 1.5-4.5 4.5v3.5c0 2-1.4 3.5-3.5 3.5 2.1 0 3.5 1.5 3.5 3.5V31c0 3 1.5 4.5 4.5 4.5" stroke="#e59a24" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M28.5 12.5c3 0 4.5 1.5 4.5 4.5v3.5c0 2 1.4 3.5 3.5 3.5-2.1 0-3.5 1.5-3.5 3.5V31c0 3-1.5 4.5-4.5 4.5" stroke="#e59a24" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`;
+   }
+   if (iconKind === 'http') {
+    return `<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <circle cx="24" cy="24" r="13.5" stroke="#7c7ff6" stroke-width="2.4"/>
+     <ellipse cx="24" cy="24" rx="6.2" ry="13.5" stroke="#7c7ff6" stroke-width="2.2"/>
+     <path d="M11 20h26M11 28h26" stroke="#7c7ff6" stroke-width="2.2" stroke-linecap="round"/>
+    </svg>`;
+   }
+   if (iconKind === 'if') {
+    return `<svg viewBox="0 0 48 48" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <path d="M10 24h9.5c2.5 0 3.8-1.4 5-4.5l1.3-3.2c1-2.4 2.4-3.3 5-3.3H36" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M31.8 9.2L36.5 13l-4.7 3.8" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M19.5 24c2.5 0 3.8 1.4 5 4.5l1.3 3.2c1 2.4 2.4 3.3 5 3.3H36" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M31.8 31.2L36.5 35l-4.7 3.8" stroke="#22c55e" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`;
+   }
+   if (iconKind === 'wait') {
+    return `<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <circle cx="24" cy="24" r="13" stroke="#38bdf8" stroke-width="2.5"/>
+     <path d="M24 16v8.5l5.5 3.5" stroke="#38bdf8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>`;
+   }
+   if (iconKind === 'set') {
+    return `<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <path d="M15 33l2.2-7.8L29.8 12.6a2.4 2.4 0 0 1 3.4 0l2.2 2.2a2.4 2.4 0 0 1 0 3.4L22.8 30.8 15 33z" stroke="#818cf8" stroke-width="2.5" stroke-linejoin="round"/>
+     <path d="M27.5 15l5.5 5.5" stroke="#818cf8" stroke-width="2.4" stroke-linecap="round"/>
+    </svg>`;
+   }
+   if (iconKind === 'ai') {
+    return `<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+     <path d="M24 10l3.2 9.8L37 23l-9.8 3.2L24 36l-3.2-9.8L11 23l9.8-3.2L24 10z" stroke="#c084fc" stroke-width="2.4" stroke-linejoin="round"/>
+    </svg>`;
+   }
+   return `<svg viewBox="0 0 48 48" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M24 11l11.5 6.5v13L24 37l-11.5-6.5v-13L24 11z" stroke="#94a3b8" stroke-width="2.4" stroke-linejoin="round"/>
+    <path d="M24 24l11.5-6.5M24 24L12.5 17.5M24 24v13" stroke="#94a3b8" stroke-width="2.2" stroke-linejoin="round"/>
+   </svg>`;
+  }
   function getAutomationsNodeVisualMeta(nodeType) {
    const t = String(nodeType || '').toLowerCase();
+   if (t.includes('respondtowebhook')) {
+    return {
+     category: 'RESPOND TO WEBHOOK',
+     icon: 'fa-reply',
+     iconKind: 'webhook',
+     badgeBg: 'rgba(244, 63, 142, 0.16)',
+     borderColor: '#52525b',
+     accentColor: '#f43f8e',
+     isIf: false,
+     isTrigger: false
+    };
+   }
    if (t.includes('webhook') || t.includes('trigger') || t.includes('manual')) {
     return {
-     category: 'DASHBOARD TRIGGER (WEBHOOK)',
+     category: 'WEBHOOK TRIGGER',
      icon: 'fa-bolt',
-     badgeBg: 'rgba(0, 240, 255, 0.16)',
-     borderColor: 'rgba(0, 240, 255, 0.65)',
-     accentColor: '#00f0ff',
+     iconKind: 'webhook',
+     badgeBg: 'rgba(244, 63, 142, 0.16)',
+     borderColor: '#52525b',
+     accentColor: '#f43f8e',
      isIf: false,
      isTrigger: true
     };
    }
-   if (t.endsWith('.if') || t.endsWith('.filter') || t === 'if') {
+   if (t.endsWith('.if') || t.endsWith('.filter') || t.endsWith('.switch') || t === 'if') {
     return {
      category: 'IF / CONDITION',
      icon: 'fa-code-branch',
-     badgeBg: 'rgba(245, 158, 11, 0.18)',
-     borderColor: 'rgba(245, 158, 11, 0.65)',
-     accentColor: '#fbbf24',
+     iconKind: 'if',
+     badgeBg: 'rgba(34, 197, 94, 0.16)',
+     borderColor: '#52525b',
+     accentColor: '#22c55e',
      isIf: true,
      isTrigger: false
     };
@@ -487,8 +564,9 @@
     return {
      category: 'WAIT TIMER',
      icon: 'fa-hourglass-half',
-     badgeBg: 'rgba(56, 189, 248, 0.18)',
-     borderColor: 'rgba(56, 189, 248, 0.65)',
+     iconKind: 'wait',
+     badgeBg: 'rgba(56, 189, 248, 0.16)',
+     borderColor: '#52525b',
      accentColor: '#38bdf8',
      isIf: false,
      isTrigger: false
@@ -498,73 +576,80 @@
     return {
      category: 'CODE (JS / PYTHON)',
      icon: 'fa-code',
-     badgeBg: 'rgba(168, 85, 247, 0.18)',
-     borderColor: 'rgba(168, 85, 247, 0.65)',
-     accentColor: '#c084fc',
+     iconKind: 'code',
+     badgeBg: 'rgba(245, 158, 11, 0.16)',
+     borderColor: '#52525b',
+     accentColor: '#e59a24',
      isIf: false,
      isTrigger: false
     };
    }
    if (t.includes('httprequest') || t === 'http') {
     return {
-     category: 'HTTP / GLENNBOT API',
+     category: 'HTTP REQUEST',
      icon: 'fa-globe',
-     badgeBg: 'rgba(16, 185, 129, 0.18)',
-     borderColor: 'rgba(16, 185, 129, 0.65)',
-     accentColor: '#34d399',
+     iconKind: 'http',
+     badgeBg: 'rgba(124, 127, 246, 0.16)',
+     borderColor: '#52525b',
+     accentColor: '#7c7ff6',
      isIf: false,
      isTrigger: false
     };
    }
    if (t.endsWith('.set') || t === 'set') {
     return {
-     category: 'SET / EDIT FIELDS',
+     category: 'EDIT FIELDS (SET)',
      icon: 'fa-pen-fancy',
-     badgeBg: 'rgba(236, 72, 153, 0.18)',
-     borderColor: 'rgba(236, 72, 153, 0.65)',
-     accentColor: '#f472b6',
+     iconKind: 'set',
+     badgeBg: 'rgba(129, 140, 248, 0.16)',
+     borderColor: '#52525b',
+     accentColor: '#818cf8',
+     isIf: false,
+     isTrigger: false
+    };
+   }
+   if (t.includes('gemini') || t.includes('openai') || t.includes('agent') || t.includes('langchain')) {
+    return {
+     category: 'AI NODE',
+     icon: 'fa-sparkles',
+     iconKind: 'ai',
+     badgeBg: 'rgba(192, 132, 252, 0.16)',
+     borderColor: '#52525b',
+     accentColor: '#c084fc',
      isIf: false,
      isTrigger: false
     };
    }
    return {
-    category: 'GENERIC N8N NODE',
+    category: 'N8N NODE',
     icon: 'fa-cube',
+    iconKind: 'default',
     badgeBg: 'rgba(148, 163, 184, 0.16)',
-    borderColor: 'rgba(148, 163, 184, 0.5)',
-    accentColor: '#cbd5e1',
+    borderColor: '#52525b',
+    accentColor: '#94a3b8',
     isIf: false,
     isTrigger: false
    };
   }
   function summarizeAutomationsNodeSubtitle(node) {
+   if (node && node.disabled) {
+    return '(Deactivated)';
+   }
    const t = String(node.type || '').toLowerCase();
    const p = node.parameters || {};
-   if (t.includes('webhook') || t.includes('trigger')) {
-    const path = p.path || node.webhookId || 'dashboard-event';
-    return `In-Dashboard Event Bridge (/webhook/${path})`;
-   }
-   if (t.endsWith('.if') || t.endsWith('.filter')) {
-    const c = p.conditions || {};
-    const sCount = (c.string || []).length + (c.boolean || []).length + (c.number || []).length + (c.conditions || []).length;
-    const comb = p.combineOperation || c.combinator || 'all';
-    return `${sCount} condition(s) • Combine: ${String(comb).toUpperCase()}`;
-   }
-   if (t.endsWith('.wait')) {
-    return `Wait ${p.amount || 1} ${p.unit || 'minutes'} before next node`;
-   }
-   if (t.endsWith('.code') || t.endsWith('.function')) {
-    const code = String(p.jsCode || p.functionCode || '').trim();
-    const lines = code ? code.split('\n').length : 0;
-    return `JavaScript transformation (${lines} lines)`;
-   }
    if (t.includes('httprequest')) {
     const m = String(p.method || 'GET').toUpperCase();
-    const u = String(p.url || '').replace(/^=/, '');
-    const shortPath = (u.match(/\/api\/v1\/[^\s"'?]+/) || [u.slice(0, 34)])[0];
-    return `${m} ${shortPath}`;
+    const u = String(p.url || '').replace(/^=/, '').trim();
+    if (!u) return `${m}: request`;
+    return `${m}: ${u}`;
    }
-   return String(node.type || 'n8n-node');
+   if (t.endsWith('.wait')) {
+    return `Wait ${p.amount || 1} ${p.unit || 'minutes'}`;
+   }
+   if (t.endsWith('.set')) {
+    return 'Edit Fields';
+   }
+   return '';
   }
   function renderAutomationsCanvasAll() {
    applyAutomationsCanvasReadOnlyUI();
@@ -694,7 +779,7 @@
    if (fsZoomLbl) fsZoomLbl.textContent = pctText;
   }
   function zoomAutomationsCanvas(delta) {
-   automationsCanvasZoom = Math.min(1.8, Math.max(0.35, automationsCanvasZoom + delta));
+   automationsCanvasZoom = Math.min(1.8, Math.max(0.25, automationsCanvasZoom + delta));
    applyAutomationsCanvasTransform();
   }
   function onAutomationsCanvasWheel(e) {
@@ -716,31 +801,31 @@
     applyAutomationsCanvasTransform();
     return;
    }
-   const CARD_W = 244;
-   const CARD_H = 108;
+   const NODE_W = 92;
+   const NODE_H = 152;
    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
    nodes.forEach(n => {
     const x = Number(n.position && n.position[0]) || 0;
     const y = Number(n.position && n.position[1]) || 0;
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (x + CARD_W > maxX) maxX = x + CARD_W;
-    if (y + CARD_H > maxY) maxY = y + CARD_H;
+    if (x - 40 < minX) minX = x - 40;
+    if (y - 36 < minY) minY = y - 36;
+    if (x + NODE_W + 64 > maxX) maxX = x + NODE_W + 64;
+    if (y + NODE_H > maxY) maxY = y + NODE_H;
    });
    const graphW = Math.max(300, maxX - minX);
-   const graphH = Math.max(160, maxY - minY);
+   const graphH = Math.max(180, maxY - minY);
    const rect = viewport.getBoundingClientRect();
    const vw = Math.max(400, rect.width || window.innerWidth);
    const vh = Math.max(300, rect.height || window.innerHeight);
-   const topPad = automationsCanvasIsFullscreen ? 96 : 48;
-   const bottomPad = automationsCanvasIsFullscreen ? 72 : 48;
-   const rightPad = (automationsCanvasIsFullscreen && automationsCanvasFloatingDrawerOpen) ? 450 : 60;
-   const leftPad = 60;
+   const topPad = automationsCanvasIsFullscreen ? 96 : 36;
+   const bottomPad = automationsCanvasIsFullscreen ? 72 : 36;
+   const rightPad = (automationsCanvasIsFullscreen && automationsCanvasFloatingDrawerOpen) ? 450 : 32;
+   const leftPad = 32;
    const availW = Math.max(260, vw - leftPad - rightPad);
    const availH = Math.max(180, vh - topPad - bottomPad);
    const scaleX = availW / graphW;
    const scaleY = availH / graphH;
-   automationsCanvasZoom = Math.min(1.15, Math.max(0.42, Math.min(scaleX, scaleY)));
+   automationsCanvasZoom = Math.min(1.15, Math.max(0.25, Math.min(scaleX, scaleY)));
    automationsCanvasPanX = Math.round(leftPad + (availW - graphW * automationsCanvasZoom) / 2 - minX * automationsCanvasZoom);
    automationsCanvasPanY = Math.round(topPad + (availH - graphH * automationsCanvasZoom) / 2 - minY * automationsCanvasZoom);
    applyAutomationsCanvasTransform();
@@ -749,7 +834,7 @@
    if (guardAutomationsReadOnlyAction()) return;
    if (!automationsCanvasCurrentJson || !Array.isArray(automationsCanvasCurrentJson.nodes)) return;
    automationsCanvasCurrentJson.nodes.forEach((n, idx) => {
-    n.position = [100 + idx * 300, 220 + (idx % 2 === 1 ? 28 : 0)];
+    n.position = [100 + idx * 250, 240];
    });
    renderAutomationsCanvasNodesAndEdges();
    fitAutomationsCanvasNodesToViewport();
@@ -765,8 +850,8 @@
    const closeDrawerBtn = document.getElementById('auto-insp-close-floating-btn');
    if (!mainCard) return;
    if (automationsCanvasIsFullscreen) {
-    // Fullscreen Canvas Mode: 100vw x 100vh edge-to-edge canvas + floating glass controls
-    mainCard.className = 'fixed inset-0 z-[9990] w-screen h-screen bg-[#060b16] overflow-hidden flex flex-col';
+    // Fullscreen Canvas Mode: 100vw x 100vh edge-to-edge n8n canvas + floating glass controls
+    mainCard.className = 'fixed inset-0 z-[9990] w-screen h-screen bg-[#1a1a1a] overflow-hidden flex flex-col';
     mainCard.style.height = '100vh';
     if (normalSubbar) normalSubbar.classList.add('hidden');
     if (floatingHud) floatingHud.classList.remove('hidden');
@@ -838,24 +923,23 @@
    const edgesSvg = document.getElementById('auto-canvas-edges-svg');
    const countBadge = document.getElementById('auto-canvas-node-count-badge');
    if (!nodesLayer || !edgesSvg || !automationsCanvasCurrentJson) return;
+   const isReadOnly = isAutomationsCanvasReadOnly();
    const nodes = automationsCanvasCurrentJson.nodes || [];
    const connections = automationsCanvasCurrentJson.connections || {};
    const nodeMap = {};
-   nodes.forEach(n => { nodeMap[n.name] = n; });
-   const CARD_W = 244;
-   const CARD_H = 108;
-   // 1. Render SVG Bezier Edges
+   const outgoingCountMap = {};
+   nodes.forEach(n => {
+    nodeMap[n.name] = n;
+    outgoingCountMap[n.name] = 0;
+   });
+   const NODE_W = 92;
+   const NODE_H = 92;
+   // 1. Render Authentic n8n Neutral-Gray Bezier Edges & Crisp Arrowheads
    let edgeCount = 0;
    let svgHtml = `
     <defs>
-     <marker id="auto-arrow-cyan" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
-      <path d="M0,0 L8,4 L0,8 Z" fill="#00f0ff" />
-     </marker>
-     <marker id="auto-arrow-emerald" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
-      <path d="M0,0 L8,4 L0,8 Z" fill="#34d399" />
-     </marker>
-     <marker id="auto-arrow-rose" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
-      <path d="M0,0 L8,4 L0,8 Z" fill="#fb7185" />
+     <marker id="n8n-arrow-gray" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="#858891" />
      </marker>
     </defs>
    `;
@@ -870,97 +954,154 @@
       if (!edge || !edge.node || !nodeMap[edge.node]) return;
       const dstNode = nodeMap[edge.node];
       edgeCount++;
-      const x1 = (Number(srcNode.position[0]) || 0) + CARD_W;
-      const y1 = (Number(srcNode.position[1]) || 0) + (srcMeta.isIf ? (branchIdx === 0 ? 38 : 78) : CARD_H / 2);
-      const x2 = (Number(dstNode.position[0]) || 0);
-      const y2 = (Number(dstNode.position[1]) || 0) + CARD_H / 2;
-      const dx = Math.max(60, Math.abs(x2 - x1) * 0.48);
+      outgoingCountMap[srcName] = (outgoingCountMap[srcName] || 0) + 1;
+      const x1 = (Number(srcNode.position[0]) || 0) + NODE_W + 4;
+      const y1 = (Number(srcNode.position[1]) || 0) + (srcMeta.isIf ? (branchIdx === 0 ? 30 : 62) : NODE_H / 2);
+      const x2 = (Number(dstNode.position[0]) || 0) - 4;
+      const y2 = (Number(dstNode.position[1]) || 0) + NODE_H / 2;
+      const dist = Math.abs(x2 - x1);
+      const dx = Math.max(48, Math.min(160, dist * 0.45));
       const pathD = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-      let strokeColor = '#00f0ff';
-      let markerId = 'auto-arrow-cyan';
-      let branchLabel = '';
+      const strokeOpacity = (srcNode.disabled || dstNode.disabled) ? '0.38' : '0.92';
+      svgHtml += `<path d="${pathD}" fill="none" stroke="#858891" stroke-width="2" stroke-opacity="${strokeOpacity}" marker-end="url(#n8n-arrow-gray)" />`;
       if (srcMeta.isIf) {
-       if (branchIdx === 0) {
-        strokeColor = '#34d399';
-        markerId = 'auto-arrow-emerald';
-        branchLabel = 'TRUE';
-       } else {
-        strokeColor = '#fb7185';
-        markerId = 'auto-arrow-rose';
-        branchLabel = 'FALSE';
-       }
-      }
-      const midX = (x1 + x2) / 2;
-      const midY = (y1 + y2) / 2;
-      svgHtml += `
-       <path d="${pathD}" fill="none" stroke="${strokeColor}" stroke-width="2.5" stroke-opacity="0.82" marker-end="url(#${markerId})" />
-      `;
-      if (branchLabel) {
-       svgHtml += `
-        <rect x="${midX - 22}" y="${midY - 10}" width="44" height="16" rx="6" fill="#0f172a" stroke="${strokeColor}" stroke-width="1" />
-        <text x="${midX}" y="${midY + 1}" text-anchor="middle" fill="${strokeColor}" font-size="9" font-weight="800" font-family="monospace">${branchLabel}</text>
-       `;
+       const lbl = branchIdx === 0 ? 'true' : 'false';
+       svgHtml += `<text x="${x1 + 11}" y="${y1 + 3.5}" fill="#a1a1aa" font-size="10.5" font-weight="500" font-family="system-ui, -apple-system, sans-serif" style="paint-order:stroke;stroke:#1a1a1a;stroke-width:5px;stroke-linejoin:round;">${lbl}</text>`;
+      } else if (srcMeta.isTrigger && branchIdx === 0 && outgoingCountMap[srcName] === 1) {
+       const methodLbl = String((srcNode.parameters && srcNode.parameters.httpMethod) || 'POST').toUpperCase();
+       svgHtml += `<text x="${x1 + 12}" y="${y1 + 3.5}" fill="#a1a1aa" font-size="9.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif" style="paint-order:stroke;stroke:#1a1a1a;stroke-width:5px;stroke-linejoin:round;">${escapeHtml(methodLbl)}</text>`;
       }
      });
     });
    });
    edgesSvg.innerHTML = svgHtml;
-   // 2. Render Draggable Node Cards
+   // 2. Render Authentic n8n Square/Trigger Node Tiles + Floating 5-Icon Hover Bubble Menus
    let nodesHtml = '';
-   nodes.forEach((node, idx) => {
+   nodes.forEach((node) => {
     const meta = getAutomationsNodeVisualMeta(node.type);
     const x = Number(node.position[0]) || 0;
     const y = Number(node.position[1]) || 0;
     const isSelected = automationsCanvasSelectedNodeName === node.name;
+    const isDisabled = Boolean(node.disabled);
+    const isMenuOpen = automationsCanvasOpenMenuNode === node.name || automationsCanvasOpenLeafAddNode === node.name;
     const traceInfo = automationsCanvasLastTraceByNode[node.name];
     const subtitle = summarizeAutomationsNodeSubtitle(node);
+    const encodedName = encodeURIComponent(node.name);
+    const isLeafNode = !meta.isIf && (outgoingCountMap[node.name] || 0) === 0;
+    let traceClass = '';
     let traceBadgeHtml = '';
-    let ringStyle = isSelected
-     ? `box-shadow: 0 0 0 2px #fff, 0 0 28px ${meta.accentColor}66; border-color: ${meta.accentColor};`
-     : `border-color: ${meta.borderColor}; box-shadow: 0 10px 25px rgba(0,0,0,0.55);`;
     if (traceInfo) {
      if (traceInfo.status === 'success') {
-      traceBadgeHtml = `<span class="px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/60 text-emerald-300 text-[9px] font-extrabold">✓ ${traceInfo.duration_ms}ms</span>`;
-      if (!isSelected) ringStyle = `border-color: #34d399; box-shadow: 0 0 22px rgba(16,185,129,0.35);`;
+      traceClass = ' is-trace-ok';
+      traceBadgeHtml = `<span class="n8n-trace-pill bg-emerald-500/25 border border-emerald-400/60 text-emerald-300">✓ ${traceInfo.duration_ms}ms</span>`;
      } else if (traceInfo.status === 'error') {
-      traceBadgeHtml = `<span class="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/60 text-rose-300 text-[9px] font-extrabold">✕ ERR</span>`;
-      if (!isSelected) ringStyle = `border-color: #fb7185; box-shadow: 0 0 22px rgba(244,63,94,0.35);`;
+      traceClass = ' is-trace-err';
+      traceBadgeHtml = `<span class="n8n-trace-pill bg-rose-500/25 border border-rose-400/60 text-rose-300">✕ ERR</span>`;
      }
     }
-    const encodedName = encodeURIComponent(node.name);
-    nodesHtml += `
-     <div data-node-name="${encodedName}"
-      onmousedown="onAutomationsNodeMouseDown(event, decodeURIComponent('${encodedName}'))"
-      style="position: absolute; left: ${x}px; top: ${y}px; width: ${CARD_W}px; min-height: ${CARD_H}px; ${ringStyle}"
-      class="rounded-2xl bg-slate-900/95 border p-3 cursor-move transition-shadow select-none flex flex-col justify-between group">
-      <!-- Input Port Dot -->
-      ${!meta.isTrigger ? `
-       <div title="Input Port" style="position:absolute; left:-7px; top:50%; transform:translateY(-50%);" class="w-3.5 h-3.5 rounded-full bg-slate-950 border-2 border-gb-cyan"></div>
-      ` : ''}
-      <!-- Output Port Dot(s) -->
-      ${meta.isIf ? `
-       <div title="TRUE Branch (Index 0)" style="position:absolute; right:-7px; top:38px; transform:translateY(-50%);" class="w-3.5 h-3.5 rounded-full bg-emerald-400 border-2 border-slate-950"></div>
-       <div title="FALSE Branch (Index 1)" style="position:absolute; right:-7px; top:78px; transform:translateY(-50%);" class="w-3.5 h-3.5 rounded-full bg-rose-400 border-2 border-slate-950"></div>
-      ` : `
-       <div title="Output Port" style="position:absolute; right:-7px; top:50%; transform:translateY(-50%);" class="w-3.5 h-3.5 rounded-full bg-gb-cyan border-2 border-slate-950"></div>
-      `}
-      <div>
-       <div class="flex items-center justify-between gap-1.5 mb-1.5">
-        <span style="background:${meta.badgeBg}; color:${meta.accentColor};" class="px-2 py-0.5 rounded-md text-[9px] font-extrabold uppercase tracking-wider flex items-center gap-1">
-         <i class="fas ${meta.icon}"></i>
-         <span>${escapeHtml(meta.category)}</span>
-        </span>
-        <div class="flex items-center gap-1">
-         ${traceBadgeHtml}
-         <span class="text-[9px] font-mono text-slate-500">#${idx + 1}</span>
+    // Micro setting badges (retry / continueOnFail) matching n8n top-right corner icons
+    let microBadges = '';
+    if (node.retryOnFail) {
+     microBadges += `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" title="Retry On Fail"><path d="M13 8a5 5 0 1 1-1.3-3.4"/><path d="M13 3.2v2.6h-2.6"/></svg>`;
+    }
+    if (node.onError === 'continueRegularOutput' || node.onError === 'continueErrorOutput' || node.continueOnFail) {
+     microBadges += `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" title="Continue On Error"><path d="M3 8h9"/><path d="M9 4.5L12.5 8 9 11.5"/></svg>`;
+    }
+    // Floating Hover Bubble Menu above node (Image 3: Play, Power, Trash, Sparkle, More)
+    const hoverBarHtml = isReadOnly ? `
+     <div class="n8n-hover-bridge" onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">
+      <div class="n8n-hover-bar">
+       <button type="button" class="n8n-hover-btn" title="Inspect Node Parameters" aria-label="Inspect ${escapeHtml(node.name)}"
+        onclick="selectAutomationNodeFromBubble(event, decodeURIComponent('${encodedName}'))">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="6" cy="4.5" r="1.5" fill="currentColor"/><circle cx="10.5" cy="8" r="1.5" fill="currentColor"/><circle cx="5" cy="11.5" r="1.5" fill="currentColor"/></svg>
+       </button>
+       <button type="button" class="n8n-hover-btn" title="Copy Node JSON" aria-label="Copy JSON for ${escapeHtml(node.name)}"
+        onclick="copyAutomationNodeJsonByName(event, decodeURIComponent('${encodedName}'))">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5h-.5a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>
+       </button>
+      </div>
+     </div>
+    ` : `
+     <div class="n8n-hover-bridge" onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">
+      <div class="n8n-hover-bar">
+       <button type="button" class="n8n-hover-btn" title="Execute / Test Workflow" aria-label="Run workflow from ${escapeHtml(node.name)}"
+        onclick="executeAutomationsCanvasWorkflowTest()">
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M4.2 2.8a.7.7 0 0 1 1.05-.6l8.1 5.2a.7.7 0 0 1 0 1.2l-8.1 5.2a.7.7 0 0 1-1.05-.6V2.8z"/></svg>
+       </button>
+       <button type="button" class="n8n-hover-btn ${isDisabled ? 'is-active-warn' : ''}" title="${isDisabled ? 'Activate Node' : 'Deactivate Node'}" aria-label="Toggle ${escapeHtml(node.name)}"
+        onclick="toggleAutomationNodeDisabled(event, decodeURIComponent('${encodedName}'))">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 2.2v5.2"/><path d="M4.6 4.4a5.2 5.2 0 1 0 6.8 0"/></svg>
+       </button>
+       <button type="button" class="n8n-hover-btn is-danger" title="Delete Node" aria-label="Delete ${escapeHtml(node.name)}"
+        onclick="deleteAutomationNodeByName(event, decodeURIComponent('${encodedName}'))">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.2h11"/><path d="M6 4.2V2.8a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.4"/><path d="M4 4.2l.7 8.8a1.2 1.2 0 0 0 1.2 1.1h4.2a1.2 1.2 0 0 0 1.2-1.1l.7-8.8"/><path d="M6.6 7v4.2M9.4 7v4.2"/></svg>
+       </button>
+       <button type="button" class="n8n-hover-btn" title="Edit with Ask AI" aria-label="Ask AI about ${escapeHtml(node.name)}"
+        onclick="openAskAiN8nModal()">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M8 1.5l1.6 4.9L14.5 8l-4.9 1.6L8 14.5l-1.6-4.9L1.5 8l4.9-1.6L8 1.5z"/></svg>
+       </button>
+       <div style="position:relative;">
+        <button type="button" class="n8n-hover-btn" title="More Actions" aria-label="More actions for ${escapeHtml(node.name)}"
+         onclick="toggleAutomationNodeMoreMenu(event, decodeURIComponent('${encodedName}'))">
+         <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><circle cx="3.2" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="12.8" cy="8" r="1.4"/></svg>
+        </button>
+        <div class="n8n-node-popover ${automationsCanvasOpenMenuNode === node.name ? 'is-open' : ''}">
+         <button type="button" onclick="selectAutomationNodeFromBubble(event, decodeURIComponent('${encodedName}'))"><i class="fas fa-sliders-h text-purple-400 w-3.5"></i><span>Inspect Node</span></button>
+         <button type="button" onclick="duplicateAutomationNodeByName(event, decodeURIComponent('${encodedName}'))"><i class="fas fa-clone text-sky-400 w-3.5"></i><span>Duplicate Node</span></button>
+         <button type="button" onclick="copyAutomationNodeJsonByName(event, decodeURIComponent('${encodedName}'))"><i class="fas fa-copy text-emerald-400 w-3.5"></i><span>Copy Node JSON</span></button>
         </div>
        </div>
-       <div class="text-xs font-extrabold text-white truncate" title="${escapeHtml(node.name)}">
-        ${escapeHtml(node.name)}
-       </div>
       </div>
-      <div class="mt-2 pt-1.5 border-t border-slate-800/90 text-[10px] text-slate-400 font-mono truncate" title="${escapeHtml(subtitle)}">
-       ${escapeHtml(subtitle)}
+     </div>
+    `;
+    // Terminal + stub on leaf nodes (matches n8n trailing + button)
+    const leafStubHtml = isLeafNode ? `
+     <div class="n8n-leaf-stub" onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">
+      <div class="n8n-leaf-line"></div>
+      <div style="position:relative;">
+       <button type="button" class="n8n-leaf-plus-btn" title="${isReadOnly ? 'End of branch' : 'Add connected node'}" aria-label="Add node after ${escapeHtml(node.name)}"
+        onclick="${isReadOnly ? 'return false;' : `toggleAutomationLeafAddMenu(event, decodeURIComponent('${encodedName}'))`}"
+        style="${isReadOnly ? 'cursor:default;opacity:0.65;' : ''}">+</button>
+       ${!isReadOnly ? `
+        <div class="n8n-node-popover ${automationsCanvasOpenLeafAddNode === node.name ? 'is-open' : ''}" style="left:0;right:auto;">
+         <button type="button" onclick="addConnectedNodeFromLeaf(event, decodeURIComponent('${encodedName}'), 'httpRequest')"><i class="fas fa-globe text-indigo-400 w-3.5"></i><span>HTTP Request</span></button>
+         <button type="button" onclick="addConnectedNodeFromLeaf(event, decodeURIComponent('${encodedName}'), 'code')"><i class="fas fa-code text-amber-400 w-3.5"></i><span>Code (JS)</span></button>
+         <button type="button" onclick="addConnectedNodeFromLeaf(event, decodeURIComponent('${encodedName}'), 'if')"><i class="fas fa-code-branch text-emerald-400 w-3.5"></i><span>IF Condition</span></button>
+         <button type="button" onclick="addConnectedNodeFromLeaf(event, decodeURIComponent('${encodedName}'), 'wait')"><i class="fas fa-clock text-sky-400 w-3.5"></i><span>Wait Timer</span></button>
+         <button type="button" onclick="addConnectedNodeFromLeaf(event, decodeURIComponent('${encodedName}'), 'set')"><i class="fas fa-pen text-violet-400 w-3.5"></i><span>Edit Fields</span></button>
+        </div>
+       ` : ''}
+      </div>
+     </div>
+    ` : '';
+    nodesHtml += `
+     <div data-node-name="${encodedName}"
+      class="n8n-node-wrap${isSelected ? ' is-selected' : ''}${isDisabled ? ' is-disabled' : ''}${isMenuOpen ? ' is-menu-open' : ''}${traceClass}"
+      style="left: ${x}px; top: ${y}px;">
+      ${hoverBarHtml}
+      ${meta.isTrigger ? `
+       <div class="n8n-trigger-bolt" title="Trigger Node">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M9.6 1.2L3.3 9.1h4.1l-1 5.7 6.3-7.9H8.6l1-5.7z"/></svg>
+       </div>
+      ` : ''}
+      <div class="n8n-node-tile${meta.isTrigger ? ' is-trigger' : ''}"
+       onmousedown="onAutomationsNodeMouseDown(event, decodeURIComponent('${encodedName}'))"
+       title="${escapeHtml(node.name)} (${escapeHtml(meta.category)})">
+       ${!meta.isTrigger ? `<div class="n8n-port-in"></div>` : ''}
+       ${meta.isIf ? `
+        <div class="n8n-port-out" style="top: 30px; transform: translateY(-50%);"></div>
+        <div class="n8n-port-out" style="top: 62px; transform: translateY(-50%);"></div>
+       ` : `
+        <div class="n8n-port-out" style="top: 50%; transform: translateY(-50%);"></div>
+       `}
+       ${microBadges ? `<div class="n8n-node-micro-badges">${microBadges}</div>` : ''}
+       ${getAutomationsN8nNodeSvgIcon(meta.iconKind)}
+       ${traceBadgeHtml}
+      </div>
+      ${leafStubHtml}
+      <div class="n8n-node-caption">
+       <div class="n8n-node-title">${escapeHtml(node.name)}</div>
+       ${subtitle ? `<div class="n8n-node-sub">${escapeHtml(subtitle)}</div>` : ''}
       </div>
      </div>
     `;
@@ -970,8 +1111,94 @@
     countBadge.textContent = `${nodes.length} node(s) • ${edgeCount} connection(s)`;
    }
   }
+  function selectAutomationNodeFromBubble(e, nodeName) {
+   if (e) e.stopPropagation();
+   automationsCanvasOpenMenuNode = '';
+   automationsCanvasOpenLeafAddNode = '';
+   automationsCanvasSelectedNodeName = nodeName;
+   renderAutomationsCanvasNodesAndEdges();
+   renderAutomationsNodeInspector();
+   switchAutomationsInspectorTab('node');
+   if (automationsCanvasIsFullscreen) {
+    automationsCanvasFloatingDrawerOpen = true;
+    syncAutomationsCanvasFloatingDrawerUI();
+   }
+  }
+  function toggleAutomationNodeDisabled(e, nodeName) {
+   if (e) e.stopPropagation();
+   if (guardAutomationsReadOnlyAction()) return;
+   if (!automationsCanvasCurrentJson || !Array.isArray(automationsCanvasCurrentJson.nodes)) return;
+   const node = automationsCanvasCurrentJson.nodes.find(n => n.name === nodeName);
+   if (!node) return;
+   node.disabled = !Boolean(node.disabled);
+   automationsCanvasSelectedNodeName = nodeName;
+   renderAutomationsCanvasAll();
+   showToast(node.disabled ? `⏸️ Deactivated node "${nodeName}"` : `✅ Activated node "${nodeName}"`);
+  }
+  function deleteAutomationNodeByName(e, nodeName) {
+   if (e) e.stopPropagation();
+   if (guardAutomationsReadOnlyAction()) return;
+   automationsCanvasOpenMenuNode = '';
+   automationsCanvasOpenLeafAddNode = '';
+   automationsCanvasSelectedNodeName = nodeName;
+   deleteSelectedAutomationNode();
+   showToast(`🗑️ Deleted node "${nodeName}"`);
+  }
+  function duplicateAutomationNodeByName(e, nodeName) {
+   if (e) e.stopPropagation();
+   if (guardAutomationsReadOnlyAction()) return;
+   if (!automationsCanvasCurrentJson || !Array.isArray(automationsCanvasCurrentJson.nodes)) return;
+   const src = automationsCanvasCurrentJson.nodes.find(n => n.name === nodeName);
+   if (!src) return;
+   const clone = JSON.parse(JSON.stringify(src));
+   let copyName = `${src.name} (Copy)`;
+   let n = 2;
+   while (automationsCanvasCurrentJson.nodes.some(item => item.name === copyName)) {
+    copyName = `${src.name} (Copy ${n++})`;
+   }
+   clone.id = 'node_copy_' + Date.now();
+   clone.name = copyName;
+   clone.position = [(Number(src.position && src.position[0]) || 120) + 48, (Number(src.position && src.position[1]) || 220) + 120];
+   automationsCanvasCurrentJson.nodes.push(clone);
+   automationsCanvasOpenMenuNode = '';
+   automationsCanvasSelectedNodeName = clone.name;
+   renderAutomationsCanvasAll();
+   showToast(`📋 Duplicated "${src.name}" as "${clone.name}"`);
+  }
+  function copyAutomationNodeJsonByName(e, nodeName) {
+   if (e) e.stopPropagation();
+   if (!automationsCanvasCurrentJson || !Array.isArray(automationsCanvasCurrentJson.nodes)) return;
+   const src = automationsCanvasCurrentJson.nodes.find(n => n.name === nodeName);
+   if (!src) return;
+   navigator.clipboard.writeText(JSON.stringify(src, null, 2));
+   automationsCanvasOpenMenuNode = '';
+   renderAutomationsCanvasNodesAndEdges();
+   showToast(`📋 Copied "${src.name}" node JSON!`);
+  }
+  function toggleAutomationNodeMoreMenu(e, nodeName) {
+   if (e) e.stopPropagation();
+   automationsCanvasOpenLeafAddNode = '';
+   automationsCanvasOpenMenuNode = automationsCanvasOpenMenuNode === nodeName ? '' : nodeName;
+   renderAutomationsCanvasNodesAndEdges();
+  }
+  function toggleAutomationLeafAddMenu(e, nodeName) {
+   if (e) e.stopPropagation();
+   automationsCanvasOpenMenuNode = '';
+   automationsCanvasOpenLeafAddNode = automationsCanvasOpenLeafAddNode === nodeName ? '' : nodeName;
+   renderAutomationsCanvasNodesAndEdges();
+  }
+  function addConnectedNodeFromLeaf(e, leafNodeName, kind) {
+   if (e) e.stopPropagation();
+   automationsCanvasOpenLeafAddNode = '';
+   automationsCanvasSelectedNodeName = leafNodeName;
+   addGenericNodeToAutomationsCanvas(kind);
+  }
   function onAutomationsNodeMouseDown(e, nodeName) {
    e.stopPropagation();
+   if (automationsCanvasOpenMenuNode || automationsCanvasOpenLeafAddNode) {
+    automationsCanvasOpenMenuNode = '';
+    automationsCanvasOpenLeafAddNode = '';
+   }
    const wasSelected = automationsCanvasSelectedNodeName === nodeName;
    automationsCanvasSelectedNodeName = nodeName;
    renderAutomationsCanvasNodesAndEdges();
@@ -997,6 +1224,11 @@
   }
   function onAutomationsCanvasViewportMouseDown(e) {
    if (!automationsCanvasCurrentJson) return;
+   if (automationsCanvasOpenMenuNode || automationsCanvasOpenLeafAddNode) {
+    automationsCanvasOpenMenuNode = '';
+    automationsCanvasOpenLeafAddNode = '';
+    renderAutomationsCanvasNodesAndEdges();
+   }
    automationsCanvasDragState = {
     mode: 'pan',
     startMouseX: e.clientX,
