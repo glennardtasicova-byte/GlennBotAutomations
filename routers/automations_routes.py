@@ -476,6 +476,7 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
       "onrender.com" in raw_wf_low
       or ("script.xlsx" in raw_wf_low and "/spreadsheets/read" in raw_wf_low)
       or ("conversations.xlsx" in raw_wf_low and "sync_gdrive=true" in raw_wf_low)
+      or ("/api/v1/files/import-url" in raw_wf_low and ('"method": "get"' in raw_wf_low or '"method":"get"' in raw_wf_low))
       or (
        ("transcribe voice audio" in raw_wf_low or "synthesize neural voice audio" in raw_wf_low or "voice-call-ai-agent" in raw_wf_low)
        and ("/voice/transcribe" not in raw_wf_low or "/voice/synthesize" not in raw_wf_low)

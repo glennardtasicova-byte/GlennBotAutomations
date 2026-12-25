@@ -609,8 +609,10 @@ base_api_url: str = ""
      "})() }}"
     )
     final_url_low = final_url.lower()
-   if "/rag/search" in final_url_low:
+   if "/rag/search" in final_url_low or "/api/v1/files/import-url" in final_url_low:
     params["method"] = "POST"
+   elif "/api/v1/files/" in final_url_low and (str(params.get("method") or "").strip().upper() == "DELETE" or "delete" in n_name):
+    params["method"] = "DELETE"
    elif any(ep in final_url for ep in ("/spreadsheets/read", "/comments/thread-status", "/sms/thread-status", "/api/v1/status", "/api/v1/accounts", "/api/v1/files", "/api/v1/analytics", "/api/v1/presets", "/api/v1/calendar/events")):
     params["method"] = "GET"
    elif not params.get("method"):

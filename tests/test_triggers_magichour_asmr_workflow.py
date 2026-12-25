@@ -78,12 +78,23 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
         ):
             self.assertIn(required_node, node_names)
 
-        from routers.internal_api_routes import _analyze_n8n_workflow_json
+        from routers.internal_api_routes import _analyze_n8n_workflow_json, _auto_inject_credentials_into_workflow_json
         from routers.automations_routes import _canonical_automation_slot
 
         analysis = _analyze_n8n_workflow_json(wf)
         self.assertTrue(analysis["events"].get("trigger.asmr_video"), "Webhook path must auto-detect trigger.asmr_video")
         self.assertEqual(_canonical_automation_slot({"workflow_json": wf}), "glennbot_asmr_magichour_autopost")
+
+        # Verify credential injection preserves POST /api/v1/files/import-url and DELETE /api/v1/files/{id}
+        # AND heals previously clobbered GET copies cleanly
+        broken_copy = json.loads(json.dumps(wf))
+        for nd in broken_copy["nodes"]:
+            if nd["name"] in ("Save Temp Video to Files Modal", "Delete Temp Video from Files Modal"):
+                nd["parameters"]["method"] = "GET"
+        healed = _auto_inject_credentials_into_workflow_json(broken_copy, "https://glennbot.2.29.196.54.sslip.io/api/v1")
+        nodes_by_name = {n["name"]: n for n in healed["nodes"]}
+        self.assertEqual(nodes_by_name["Save Temp Video to Files Modal"]["parameters"]["method"], "POST")
+        self.assertEqual(nodes_by_name["Delete Temp Video from Files Modal"]["parameters"]["method"], "DELETE")
 
     def test_03_strict_admin_only_rbac_for_triggers(self):
         from routers.settings_rbac_routes import _internal_api_admin_rbac_middleware
