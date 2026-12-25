@@ -2393,31 +2393,47 @@ def _build_portfolio_vapi_showcase_status() -> Dict[str, Any]:
     live_audit_calendar_connected = False
     live_audit_calendar_providers: List[str] = []
     try:
-        from routers.calendar_sync_routes import (
-            CALENDAR_HUB_STATE,
-            PORTFOLIO_LIVE_AUDIT_HOST_EMAIL,
-            PORTFOLIO_SYS05_HOST_EMAIL,
-            _is_portfolio_live_audit_host_calendar_account,
-            _is_portfolio_sys05_host_calendar_account,
-            _load_calendar_hub_state,
-        )
-        _load_calendar_hub_state()
-        seen_cal_provs = set()
-        seen_live_provs = set()
-        for acc in (CALENDAR_HUB_STATE.get("accounts") or []):
-            prov = str(acc.get("provider") or "").strip().lower()
-            if _is_portfolio_sys05_host_calendar_account(acc):
-                if prov and prov not in seen_cal_provs:
-                    seen_cal_provs.add(prov)
-                    calendar_providers.append(prov)
-                calendar_connected = True
-            if _is_portfolio_live_audit_host_calendar_account(acc):
-                if prov and prov not in seen_live_provs:
-                    seen_live_provs.add(prov)
-                    live_audit_calendar_providers.append(prov)
-                live_audit_calendar_connected = True
-        calendar_providers.sort()
-        live_audit_calendar_providers.sort()
+        from routers import calendar_sync_routes as _cal_mod
+        PORTFOLIO_SYS05_HOST_EMAIL = _cal_mod.PORTFOLIO_SYS05_HOST_EMAIL
+        PORTFOLIO_LIVE_AUDIT_HOST_EMAIL = _cal_mod.PORTFOLIO_LIVE_AUDIT_HOST_EMAIL
+        _cal_mod._load_calendar_hub_state()
+
+        def _scan_portfolio_host_calendars():
+            nonlocal calendar_connected, calendar_providers, live_audit_calendar_connected, live_audit_calendar_providers
+            calendar_connected = False
+            live_audit_calendar_connected = False
+            seen_cal_provs = set()
+            seen_live_provs = set()
+            cal_provs: List[str] = []
+            live_provs: List[str] = []
+            for acc in (_cal_mod.CALENDAR_HUB_STATE.get("accounts") or []):
+                prov = str(acc.get("provider") or "").strip().lower()
+                if _cal_mod._is_portfolio_sys05_host_calendar_account(acc):
+                    if prov and prov not in seen_cal_provs:
+                        seen_cal_provs.add(prov)
+                        cal_provs.append(prov)
+                    calendar_connected = True
+                if _cal_mod._is_portfolio_live_audit_host_calendar_account(acc):
+                    if prov and prov not in seen_live_provs:
+                        seen_live_provs.add(prov)
+                        live_provs.append(prov)
+                    live_audit_calendar_connected = True
+            cal_provs.sort()
+            live_provs.sort()
+            calendar_providers = cal_provs
+            live_audit_calendar_providers = live_provs
+
+        _scan_portfolio_host_calendars()
+        # If either host calendar isn't cached yet, run rate-limited Composio discovery (max once per 45s)
+        now_disc_ts = time.time()
+        last_disc_ts = float(getattr(_cal_mod, "_PORTFOLIO_SYS05_CAL_DISCOVER_TS", 0.0) or 0.0)
+        if (not calendar_connected or not live_audit_calendar_connected) and (now_disc_ts - last_disc_ts > 45.0):
+            _cal_mod._PORTFOLIO_SYS05_CAL_DISCOVER_TS = now_disc_ts
+            try:
+                _cal_mod._discover_composio_calendar_accounts()
+            except Exception as _disc_err:
+                print(f"[PortfolioVapiConfig] Calendar auto-discover warning: {_disc_err}")
+            _scan_portfolio_host_calendars()
     except Exception:
         calendar_connected = False
         calendar_providers = []

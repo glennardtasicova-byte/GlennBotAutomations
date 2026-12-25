@@ -996,25 +996,80 @@ def _resolve_real_email_for_calendar_toolkit(tk_slug: str, conn_id: str, entity_
  if not display_name and email_addr and "@" in email_addr:
   display_name = email_addr.split("@")[0]
  return (email_addr, display_name)
+def _fetch_all_composio_calendar_connected_accounts(headers: Dict[str, str]) -> tuple:
+ """
+ Fetches ALL pages of ACTIVE Composio connected accounts for Calendar & Meeting toolkits
+ (`googlecalendar`, `outlook`, `zoom`) using `limit=100` + `next_cursor` pagination.
+ Falls back to full unfiltered pagination if the Composio API rejects filter params.
+ Returns `(items_list, fetched_complete_bool)`.
+ """
+ def _paginate(base_params: Dict[str, Any], max_pages: int = 15) -> tuple:
+  collected: List[Dict[str, Any]] = []
+  seen_ids = set()
+  cursor = ""
+  for _ in range(max_pages):
+   params = dict(base_params)
+   if cursor:
+    params["cursor"] = cursor
+   r = HTTP_SESSION.get(
+    f"{COMPOSIO_BASE_URL}/connected_accounts",
+    headers=headers,
+    params=params,
+    timeout=15,
+   )
+   if r.status_code != 200:
+    return (collected, False, r.status_code)
+   payload = r.json() if r.content else {}
+   page_items = payload.get("items") if isinstance(payload, dict) else []
+   if isinstance(page_items, list):
+    for it in page_items:
+     if not isinstance(it, dict):
+      continue
+     cid = str(it.get("id") or "").strip()
+     if cid and cid in seen_ids:
+      continue
+     if cid:
+      seen_ids.add(cid)
+     collected.append(it)
+   next_cur = str(
+    (payload.get("next_cursor") if isinstance(payload, dict) else "")
+    or (payload.get("nextCursor") if isinstance(payload, dict) else "")
+    or ""
+   ).strip()
+   if not next_cur or next_cur == cursor:
+    return (collected, True, 200)
+   cursor = next_cur
+  # Hit max_pages without exhausting cursor -> do NOT treat as complete for destructive pruning
+  return (collected, False, 200)
+
+ try:
+  items, complete, status_code = _paginate(
+   {"toolkit_slugs": "googlecalendar,outlook,zoom", "statuses": "ACTIVE", "limit": 100}
+  )
+  if status_code != 200:
+   items, complete, status_code = _paginate({"limit": 100})
+  if status_code != 200:
+   return ([], False)
+  return (items, complete)
+ except Exception as e:
+  print(f"[CalendarHub] Discover connected_accounts error: {e}")
+  return ([], False)
+
+
 def _discover_composio_calendar_accounts() -> List[Dict[str, Any]]:
  """
     Discovers all ACTIVE Composio connected accounts for the 3 unified Calendar & Meeting toolkits:
     - `googlecalendar` -> Google Calendar & Google Meet (`google_calendar`)
     - `outlook` -> Microsoft Outlook & MS Teams (`outlook_calendar`)
     - `zoom` -> Zoom Cloud Meetings (`zoom`)
-    Automatically heals any `@connected.account` placeholder emails and removes deprecated
-    standalone `googlemeet` / `microsoft_teams` entries.
+    Paginates ALL Composio pages and verifies individually before pruning any PostgreSQL account
+    so active connections on page 2+ or during transient Composio blips are NEVER wiped.
     """
  _load_calendar_hub_state()
  _prune_deprecated_or_placeholder_calendar_accounts()
  headers = _get_composio_headers()
- try:
-  r = HTTP_SESSION.get(f"{COMPOSIO_BASE_URL}/connected_accounts", headers=headers, timeout=15)
-  if r.status_code != 200:
-   return CALENDAR_HUB_STATE["accounts"]
-  items = r.json().get("items") or []
- except Exception as e:
-  print(f"[CalendarHub] Discover connected_accounts error: {e}")
+ items, fetched_complete = _fetch_all_composio_calendar_connected_accounts(headers)
+ if not items and not fetched_complete:
   return CALENDAR_HUB_STATE["accounts"]
  existing_by_conn_id = {
  str(a.get("composio_connection_id") or ""): a
@@ -1026,6 +1081,52 @@ def _discover_composio_calendar_accounts() -> List[Dict[str, Any]]:
  "outlook": "outlook_calendar",
  "zoom": "zoom"
  }
+ active_conn_ids = {
+ str(x.get("id") or "").strip()
+ for x in items
+ if str(x.get("status") or "").upper() == "ACTIVE" and x.get("id")
+ }
+ # Safe non-destructive stale verification:
+ # ONLY prune a local PostgreSQL calendar account if ALL pages were fetched cleanly AND
+ # direct verification of GET /connected_accounts/{conn_id} confirms 404 or EXPIRED/REVOKED/DISCONNECTED.
+ confirmed_dead_local_ids: List[str] = []
+ if fetched_complete:
+  for a in list(CALENDAR_HUB_STATE.get("accounts") or []):
+   cid = str(a.get("composio_connection_id") or "").strip()
+   aid = str(a.get("id") or "").strip()
+   if not cid or not aid or cid in active_conn_ids:
+    continue
+   try:
+    r_chk = HTTP_SESSION.get(
+     f"{COMPOSIO_BASE_URL}/connected_accounts/{urllib.parse.quote(cid, safe='')}",
+     headers=headers,
+     timeout=10,
+    )
+    if r_chk.status_code == 404:
+     confirmed_dead_local_ids.append(aid)
+    elif r_chk.status_code == 200:
+     chk_obj = r_chk.json() if r_chk.content else {}
+     chk_st = str((chk_obj or {}).get("status") or "").strip().upper()
+     if chk_st == "ACTIVE":
+      active_conn_ids.add(cid)
+      if isinstance(chk_obj, dict) and chk_obj.get("id"):
+       items.append(chk_obj)
+     elif chk_st in ("EXPIRED", "REVOKED", "FAILED", "INACTIVE", "DISCONNECTED", "DELETED"):
+      confirmed_dead_local_ids.append(aid)
+   except Exception:
+    # Transient network/timeout error -> NEVER wipe valid local account
+    pass
+ if confirmed_dead_local_ids:
+  with CALENDAR_HUB_LOCK:
+   CALENDAR_HUB_STATE["accounts"] = [
+   a for a in CALENDAR_HUB_STATE["accounts"] if str(a.get("id") or "") not in confirmed_dead_local_ids
+   ]
+  try:
+   with db_engine.begin() as conn:
+    for sid in confirmed_dead_local_ids:
+     conn.execute(text("DELETE FROM glennbot_calendar_accounts WHERE id = :id"), {"id": sid})
+  except Exception:
+   pass
  # Sort items newest first (and prefer `glennbot_cal_` calendar-specific OAuth connections)
  sorted_items = sorted(
  items,
@@ -1035,28 +1136,6 @@ def _discover_composio_calendar_accounts() -> List[Dict[str, Any]]:
  ),
  reverse=True
  )
- active_conn_ids = {
- str(x.get("id") or "").strip()
- for x in items
- if str(x.get("status") or "").upper() == "ACTIVE" and x.get("id")
- }
- # Remove any local calendar account whose Composio connection was disconnected or expired
- stale_local_ids = [
- str(a.get("id") or "")
- for a in list(CALENDAR_HUB_STATE.get("accounts") or [])
- if a.get("composio_connection_id") and str(a.get("composio_connection_id")) not in active_conn_ids
- ]
- if stale_local_ids:
-  with CALENDAR_HUB_LOCK:
-   CALENDAR_HUB_STATE["accounts"] = [
-   a for a in CALENDAR_HUB_STATE["accounts"] if str(a.get("id") or "") not in stale_local_ids
-   ]
-  try:
-   with db_engine.begin() as conn:
-    for sid in stale_local_ids:
-     conn.execute(text("DELETE FROM glennbot_calendar_accounts WHERE id = :id"), {"id": sid})
-  except Exception:
-   pass
  seen_owner_provider_emails = set()
  seen_conn_ids = set()
  for item in sorted_items:

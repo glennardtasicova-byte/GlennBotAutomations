@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import sys
@@ -1370,6 +1371,139 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
                 self.assertIn("Auto refresh", r_view.text)
                 self.assertIn("/api/v1/automations/public-executions", r_view.text)
                 self.assertIn("n8n-exec-status-badge", r_view.text)
+
+    def test_15_composio_calendar_pagination_and_non_destructive_pruning(self):
+        """
+        Verifies the fix for disappearing Google Calendar & Zoom connected accounts:
+        1. _discover_composio_calendar_accounts() paginates ALL next_cursor pages (never truncating at Page 1).
+        2. Local accounts missing from a list response are NEVER deleted unless direct GET /connected_accounts/{id}
+           confirms 404 or EXPIRED/REVOKED/DISCONNECTED (transient 500 or ACTIVE direct check preserves them!).
+        3. /api/v1/portfolio/vapi/config auto-discovers active host calendars when local cache is empty.
+        """
+        from routers import calendar_sync_routes as cal_mod
+
+        class _FakeResp:
+            def __init__(self, status_code, payload):
+                self.status_code = status_code
+                self._payload = payload
+                self.content = json.dumps(payload).encode("utf-8") if payload is not None else b""
+
+            def json(self):
+                return self._payload
+
+        orig_accounts = copy.deepcopy(cal_mod.CALENDAR_HUB_STATE.get("accounts") or [])
+        orig_loaded = cal_mod.CALENDAR_HUB_STATE.get("loaded_from_cloud")
+        orig_ts = cal_mod._PORTFOLIO_SYS05_CAL_DISCOVER_TS
+        try:
+            # Pre-seed 3 local accounts:
+            # - ca_live_gcal (will appear on Page 2 of Composio!)
+            # - ca_transient_zoom (missing from list, but direct GET returns 500 -> MUST NOT be deleted!)
+            # - ca_genuinely_revoked (missing from list, direct GET returns 404 -> MUST be pruned!)
+            seeded = [
+                {
+                    "id": "cal_google_calendar_ca_live_gcal",
+                    "provider": "google_calendar",
+                    "toolkit_slug": "googlecalendar",
+                    "email_address": LIVE_AUDIT_HOST_EMAIL,
+                    "display_name": "Glenn Personal",
+                    "composio_connection_id": "ca_live_gcal",
+                    "composio_entity_id": "glennbot_cal_admin",
+                    "status": "ACTIVE",
+                    "created_at": "2026-12-20T00:00:00+08:00",
+                },
+                {
+                    "id": "cal_zoom_ca_transient_zoom",
+                    "provider": "zoom",
+                    "toolkit_slug": "zoom",
+                    "email_address": LIVE_AUDIT_HOST_EMAIL,
+                    "display_name": "Glenn Zoom",
+                    "composio_connection_id": "ca_transient_zoom",
+                    "composio_entity_id": "glennbot_cal_admin",
+                    "status": "ACTIVE",
+                    "created_at": "2026-12-20T00:00:00+08:00",
+                },
+                {
+                    "id": "cal_google_calendar_ca_genuinely_revoked",
+                    "provider": "google_calendar",
+                    "toolkit_slug": "googlecalendar",
+                    "email_address": "old-revoked@example.com",
+                    "display_name": "Old Revoked",
+                    "composio_connection_id": "ca_genuinely_revoked",
+                    "composio_entity_id": "glennbot_cal_admin",
+                    "status": "ACTIVE",
+                    "created_at": "2026-12-10T00:00:00+08:00",
+                },
+            ]
+            cal_mod.CALENDAR_HUB_STATE["accounts"] = copy.deepcopy(seeded)
+            cal_mod.CALENDAR_HUB_STATE["loaded_from_cloud"] = True
+
+            def _fake_get(url, headers=None, params=None, timeout=15):
+                params = params or {}
+                if url.endswith("/connected_accounts"):
+                    if not params.get("cursor"):
+                        # Page 1 has unrelated Gmail item + next_cursor to Page 2
+                        return _FakeResp(200, {
+                            "items": [
+                                {"id": "ca_gmail_page1", "status": "ACTIVE", "toolkit": {"slug": "gmail"}, "user_id": "glennbot_email_1"}
+                            ],
+                            "next_cursor": "cursor_page_2",
+                        })
+                    elif params.get("cursor") == "cursor_page_2":
+                        # Page 2 has the active Google Calendar accounts for BOTH tracks!
+                        return _FakeResp(200, {
+                            "items": [
+                                {
+                                    "id": "ca_live_gcal",
+                                    "status": "ACTIVE",
+                                    "toolkit": {"slug": "googlecalendar"},
+                                    "user_id": "glennbot_cal_admin",
+                                    "created_at": "2026-12-20T00:00:00Z",
+                                },
+                                {
+                                    "id": "ca_sys05_gcal_page2",
+                                    "status": "ACTIVE",
+                                    "toolkit": {"slug": "googlecalendar"},
+                                    "user_id": "glennbot_cal_admin",
+                                    "created_at": "2026-12-21T00:00:00Z",
+                                },
+                            ],
+                            "next_cursor": None,
+                        })
+                if url.endswith("/connected_accounts/ca_transient_zoom"):
+                    return _FakeResp(500, {"error": "temporary upstream timeout"})
+                if url.endswith("/connected_accounts/ca_genuinely_revoked"):
+                    return _FakeResp(404, {"error": "not found"})
+                return _FakeResp(404, {})
+
+            def _fake_resolve_email(tk_slug, conn_id, entity_id, item):
+                if conn_id == "ca_sys05_gcal_page2":
+                    return (DEMO_HOST_EMAIL, "Glenn VA")
+                return (LIVE_AUDIT_HOST_EMAIL, "Glenn Personal")
+
+            with patch.object(cal_mod.HTTP_SESSION, "get", side_effect=_fake_get), \
+                 patch.object(cal_mod, "_resolve_real_email_for_calendar_toolkit", side_effect=_fake_resolve_email), \
+                 patch.object(cal_mod, "_upsert_calendar_account_in_db", side_effect=lambda acc, sync_cloud=True: cal_mod.CALENDAR_HUB_STATE["accounts"].append(acc) if not any(a["id"] == acc["id"] for a in cal_mod.CALENDAR_HUB_STATE["accounts"]) else None):
+                accounts_after = cal_mod._discover_composio_calendar_accounts()
+
+            ids_after = {a["id"] for a in accounts_after}
+            # Page 2 live audit & SYS-05 accounts discovered + transient 500 Zoom preserved + genuine 404 pruned!
+            self.assertIn("cal_google_calendar_ca_live_gcal", ids_after)
+            self.assertIn("cal_google_calendar_ca_sys05_gcal_page2", ids_after)
+            self.assertIn("cal_zoom_ca_transient_zoom", ids_after)
+            self.assertNotIn("cal_google_calendar_ca_genuinely_revoked", ids_after)
+
+            # Verify /api/v1/portfolio/vapi/config reflects BOTH calendar_connected=True!
+            cal_mod._PORTFOLIO_SYS05_CAL_DISCOVER_TS = 0.0
+            status_payload = vapi_routes._build_portfolio_vapi_showcase_status()
+            self.assertTrue(status_payload["calendar_connected"])
+            self.assertIn("google_calendar", status_payload["calendar_providers"])
+            self.assertTrue(status_payload["live_audit"]["calendar_connected"])
+            self.assertIn("google_calendar", status_payload["live_audit"]["calendar_providers"])
+            self.assertIn("zoom", status_payload["live_audit"]["calendar_providers"])
+        finally:
+            cal_mod.CALENDAR_HUB_STATE["accounts"] = orig_accounts
+            cal_mod.CALENDAR_HUB_STATE["loaded_from_cloud"] = orig_loaded
+            cal_mod._PORTFOLIO_SYS05_CAL_DISCOVER_TS = orig_ts
 
 
 if __name__ == "__main__":
