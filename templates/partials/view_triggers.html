@@ -55,7 +55,7 @@
       <div class="text-xs text-slate-400">01. Draft Automation Trigger · Staging for SYS-06</div>
       <h3 class="mt-0.5 text-base font-semibold text-white">ASMR Video Factory (Magic Hour AI → Social Media)</h3>
      </div>
-     <span class="text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">9:16 Vertical · 10s · Pure ASMR Audio</span>
+     <span id="triggers-asmr-spec-summary" class="text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">9:16 · 1×10s (No FFmpeg) · ~240 cr</span>
     </div>
 
     <div class="p-4 sm:p-5 space-y-4">
@@ -63,8 +63,8 @@
      <div id="triggers-asmr-feedback" class="hidden px-4 py-2.5 rounded-lg border text-xs leading-relaxed"></div>
 
      <!-- VIDEO & DESTINATION CONTROLS -->
-     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-      <div id="triggers-asmr-pages-dropdown" class="relative z-30">
+     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3.5">
+      <div id="triggers-asmr-pages-dropdown" class="relative z-30 lg:col-span-3">
        <label for="triggers-asmr-pages-btn" class="block text-xs font-medium text-slate-300 mb-1.5">Social Media Pages</label>
        <button type="button" id="triggers-asmr-pages-btn" onclick="toggleTriggersPagesMenu()" aria-expanded="false" aria-haspopup="listbox" aria-controls="triggers-asmr-pages-menu" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 hover:border-slate-500 text-xs text-white focus:outline-none focus:border-gb-cyan flex items-center justify-between gap-2 text-left transition-colors cursor-pointer">
         <span id="triggers-asmr-pages-btn-label" class="truncate">Loading pages...</span>
@@ -84,9 +84,9 @@
         </div>
        </div>
       </div>
-      <div>
+      <div class="lg:col-span-3">
        <label for="triggers-asmr-model" class="block text-xs font-medium text-slate-300 mb-1.5">Magic Hour Model</label>
-       <select id="triggers-asmr-model" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
+       <select id="triggers-asmr-model" onchange="updateTriggersSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
         <option value="minimax-h3" class="bg-slate-900 text-white" selected>MiniMax H3 (Recommended · Free · Audio)</option>
         <option value="ltx-2.5" class="bg-slate-900 text-white">LTX-2.5 (Fastest · Free · Audio)</option>
         <option value="wan-2.2" class="bg-slate-900 text-white">Wan 2.2 (Free Tier)</option>
@@ -96,17 +96,26 @@
         <option value="default" class="bg-slate-900 text-white">Magic Hour Default</option>
        </select>
       </div>
-      <div>
+      <div class="lg:col-span-2">
        <label for="triggers-asmr-resolution" class="block text-xs font-medium text-slate-300 mb-1.5">Resolution</label>
-       <select id="triggers-asmr-resolution" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
-        <option value="480p" class="bg-slate-900 text-white" selected>480p (Free Tier · 24 cr/s)</option>
+       <select id="triggers-asmr-resolution" onchange="updateTriggersSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
+        <option value="480p" class="bg-slate-900 text-white" selected>480p (Free · 24 cr/s)</option>
         <option value="720p" class="bg-slate-900 text-white">720p (Paid Plan)</option>
         <option value="1080p" class="bg-slate-900 text-white">1080p (Paid Plan)</option>
        </select>
       </div>
-      <div>
-       <label for="triggers-asmr-duration" class="block text-xs font-medium text-slate-300 mb-1.5">Duration (seconds)</label>
-       <input id="triggers-asmr-duration" type="number" min="3" max="20" step="1" value="10" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-gb-cyan">
+      <div class="lg:col-span-2">
+       <label for="triggers-asmr-clip-count" class="block text-xs font-medium text-slate-300 mb-1.5">Video Clips</label>
+       <select id="triggers-asmr-clip-count" onchange="updateTriggersSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
+        <option value="1" class="bg-slate-900 text-white" selected>1 clip (No FFmpeg)</option>
+        <option value="2" class="bg-slate-900 text-white">2 clips (FFmpeg)</option>
+        <option value="3" class="bg-slate-900 text-white">3 clips (FFmpeg)</option>
+        <option value="4" class="bg-slate-900 text-white">4 clips (FFmpeg)</option>
+       </select>
+      </div>
+      <div class="lg:col-span-2">
+       <label for="triggers-asmr-duration" class="block text-xs font-medium text-slate-300 mb-1.5">Sec / Clip</label>
+       <input id="triggers-asmr-duration" type="number" min="3" max="20" step="1" value="10" oninput="updateTriggersSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-gb-cyan">
       </div>
      </div>
 

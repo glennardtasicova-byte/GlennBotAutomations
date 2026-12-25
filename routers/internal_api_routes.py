@@ -609,7 +609,7 @@ base_api_url: str = ""
      "})() }}"
     )
     final_url_low = final_url.lower()
-   if "/rag/search" in final_url_low or "/api/v1/files/import-url" in final_url_low:
+   if "/rag/search" in final_url_low or "/api/v1/files/import-url" in final_url_low or "/api/v1/files/stitch-videos" in final_url_low:
     params["method"] = "POST"
    elif "/api/v1/files/" in final_url_low and (str(params.get("method") or "").strip().upper() == "DELETE" or "delete" in n_name):
     params["method"] = "DELETE"

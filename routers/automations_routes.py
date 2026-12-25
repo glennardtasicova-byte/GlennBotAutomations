@@ -477,6 +477,7 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
       or ("script.xlsx" in raw_wf_low and "/spreadsheets/read" in raw_wf_low)
       or ("conversations.xlsx" in raw_wf_low and "sync_gdrive=true" in raw_wf_low)
       or ("/api/v1/files/import-url" in raw_wf_low and ('"method": "get"' in raw_wf_low or '"method":"get"' in raw_wf_low))
+      or ("/api/v1/files/stitch-videos" in raw_wf_low and ('"method": "get"' in raw_wf_low or '"method":"get"' in raw_wf_low))
       or (
        ("transcribe voice audio" in raw_wf_low or "synthesize neural voice audio" in raw_wf_low or "voice-call-ai-agent" in raw_wf_low)
        and ("/voice/transcribe" not in raw_wf_low or "/voice/synthesize" not in raw_wf_low)
@@ -502,11 +503,11 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
       seeded_or_healed = True
     except Exception:
      pass
-   # Auto-upgrade bundled ASMR workflow in DB once when adding multi-platform target_accounts support
+   # Auto-upgrade bundled ASMR workflow in DB once when adding multi-platform target_accounts or FFmpeg multi-clip support
    if slot == "glennbot_asmr_magichour_autopost" and isinstance(w_item.get("workflow_json"), dict):
     try:
      cur_asmr_str = json.dumps(w_item["workflow_json"], ensure_ascii=False)
-     if "target_accounts" not in cur_asmr_str:
+     if "target_accounts" not in cur_asmr_str or "/api/v1/files/stitch-videos" not in cur_asmr_str:
       asmr_bundled_upgrade = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ASMR_MagicHour_Facebook_AutoPost_Workflow.json")
       if os.path.isfile(asmr_bundled_upgrade):
        with open(asmr_bundled_upgrade, "r", encoding="utf-8") as uaf:
@@ -3142,6 +3143,24 @@ is_test_run: bool = False
        step_status = "error"
       err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
       step_detail = f"POST {api_route_clean} (file_id={out_json.get('file_id') or ''}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Files FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/files/stitch-videos":
+      from routers.files_routes import _stitch_remote_videos_to_files_vault_sync
+      try:
+       raw_s_urls = body_dict.get("urls") or body_dict.get("download_urls") or body_dict.get("video_urls") or []
+       out_json = _stitch_remote_videos_to_files_vault_sync(
+        urls=raw_s_urls if isinstance(raw_s_urls, list) else [],
+        filename=str(body_dict.get("filename") or body_dict.get("name") or "").strip(),
+        notes=str(body_dict.get("notes") or "").strip(),
+        auto_delete_after_publish=bool(body_dict.get("auto_delete_after_publish", False)),
+        owner_scope="",
+       )
+       step_status = "success" if out_json.get("status") == "success" else "error"
+      except Exception as st_exc:
+       out_json = {"status": "error", "message": str(st_exc)}
+       step_status = "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"POST {api_route_clean} (clips={out_json.get('clip_count', 0)}, file_id={out_json.get('file_id') or ''}) -> HTTP {200 if step_status == 'success' else 400} (In-Process FFmpeg FastPath){err_hint}"
       node_outputs[curr_name] = out_json
      elif method_str == "DELETE" and api_route_clean.startswith("/api/v1/files/"):
       from routers.files_routes import _delete_vault_file_internal

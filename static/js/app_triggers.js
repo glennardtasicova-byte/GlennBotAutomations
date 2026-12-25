@@ -8,6 +8,7 @@
  let _triggersSocialPages = [];
  let _triggersSelectedPageKeys = new Set();
  let _triggersPagesInitialized = false;
+ let _triggersFfmpegAvailable = true;
 
  const PLATFORM_META = {
   facebook: { label: 'Facebook', short: 'FB', icon: 'fab fa-facebook', colorClass: 'text-blue-400' },
@@ -59,6 +60,30 @@
    const hh = String(future.getHours()).padStart(2, '0');
    const mi = String(future.getMinutes()).padStart(2, '0');
    timeInput.value = `${hh}:${mi}`;
+  }
+ }
+
+ function updateTriggersSpecSummary() {
+  const specEl = document.getElementById('triggers-asmr-spec-summary');
+  const clipSelect = document.getElementById('triggers-asmr-clip-count');
+  const durInput = document.getElementById('triggers-asmr-duration');
+  const resSelect = document.getElementById('triggers-asmr-resolution');
+  const clipCount = Math.max(1, Math.min(parseInt((clipSelect && clipSelect.value) || '1', 10) || 1, 4));
+  const durSec = Math.max(3, Math.min(parseInt((durInput && durInput.value) || '10', 10) || 10, 20));
+  const resVal = String((resSelect && resSelect.value) || '480p').toLowerCase();
+  const totalSec = clipCount * durSec;
+  const crPerSec = resVal === '480p' ? 24 : (resVal === '720p' ? 48 : 96);
+  const estCredits = totalSec * crPerSec;
+  if (specEl) {
+   specEl.textContent = clipCount >= 2
+    ? `9:16 · ${clipCount}×${durSec}s = ${totalSec}s (FFmpeg) · ~${estCredits} cr`
+    : `9:16 · 1×${durSec}s (No FFmpeg) · ~${estCredits} cr`;
+  }
+  const fb = document.getElementById('triggers-asmr-feedback');
+  if (clipCount >= 2 && _triggersFfmpegAvailable === false) {
+   showTriggersFeedback('warning', 'FFmpeg is not installed on this server yet. Install FFmpeg (sudo apt install -y ffmpeg) or switch Video Clips to 1 clip (No FFmpeg).');
+  } else if (fb && fb.textContent && fb.textContent.includes('FFmpeg is not installed')) {
+   showTriggersFeedback('info', '');
   }
  }
 
@@ -352,6 +377,11 @@
    }
   }
 
+  if (typeof data.ffmpeg_available === 'boolean') {
+   _triggersFfmpegAvailable = data.ffmpeg_available;
+  }
+  updateTriggersSpecSummary();
+
   renderRecentTriggerRuns(data.recent_executions || []);
 
   if (!mh.configured) {
@@ -479,6 +509,9 @@
    activeBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin text-xs"></i><span>Dispatching Workflow...</span>';
   }
 
+  const clipSelect = document.getElementById('triggers-asmr-clip-count');
+  const clipCount = Math.max(1, Math.min(parseInt((clipSelect && clipSelect.value) || '1', 10) || 1, 4));
+
   try {
    const payload = {
     mode: cleanMode,
@@ -489,6 +522,7 @@
     model: modelSelect ? modelSelect.value : 'minimax-h3',
     resolution: resSelect ? resSelect.value : '480p',
     duration_seconds: durInput ? Number(durInput.value || 10) : 10,
+    clip_count: clipCount,
     prompt: promptVal,
     date: cleanMode === 'post_later' ? dateVal : '',
     time: cleanMode === 'post_later' ? timeVal : '',
@@ -552,4 +586,5 @@
  window.toggleTriggerSocialPage = toggleTriggerSocialPage;
  window.selectAllTriggerSocialPages = selectAllTriggerSocialPages;
  window.clearAllTriggerSocialPages = clearAllTriggerSocialPages;
+ window.updateTriggersSpecSummary = updateTriggersSpecSummary;
 })();

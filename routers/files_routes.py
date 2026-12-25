@@ -1944,6 +1944,289 @@ async def api_v1_import_file_from_url(request: Request):
   return JSONResponse({"status": "error", "message": str(exc)}, status_code=502)
 
 
+def _probe_video_clip_metadata(file_path: str) -> Dict[str, Any]:
+ """Probes a local video clip with ffprobe to inspect width, height, duration, and audio presence."""
+ ffprobe_bin = shutil.which("ffprobe")
+ meta: Dict[str, Any] = {"width": 480, "height": 854, "duration": 3.0, "has_audio": False}
+ if not ffprobe_bin:
+  return meta
+ try:
+  proc = subprocess.run(
+   [
+    ffprobe_bin,
+    "-v", "error",
+    "-print_format", "json",
+    "-show_streams",
+    "-show_format",
+    file_path,
+   ],
+   shell=False,
+   capture_output=True,
+   text=True,
+   timeout=20,
+  )
+  if proc.returncode != 0 or not proc.stdout:
+   return meta
+  parsed = json.loads(proc.stdout)
+  streams = parsed.get("streams") if isinstance(parsed.get("streams"), list) else []
+  for st in streams:
+   if not isinstance(st, dict):
+    continue
+   ctype = str(st.get("codec_type") or "").lower()
+   if ctype == "video":
+    w = int(st.get("width") or 0)
+    h = int(st.get("height") or 0)
+    if w > 0 and h > 0:
+     meta["width"] = w
+     meta["height"] = h
+   elif ctype == "audio":
+    meta["has_audio"] = True
+  fmt = parsed.get("format") if isinstance(parsed.get("format"), dict) else {}
+  try:
+   dur = float(fmt.get("duration") or 0.0)
+   if dur > 0.1:
+    meta["duration"] = dur
+  except Exception:
+   pass
+ except Exception:
+  pass
+ return meta
+
+
+def _stitch_remote_videos_to_files_vault_sync(
+ urls: List[str],
+ filename: str = "",
+ notes: str = "",
+ auto_delete_after_publish: bool = False,
+ owner_scope: str = "",
+ max_per_clip_bytes: int = 120 * 1024 * 1024,
+ max_total_bytes: int = 300 * 1024 * 1024,
+) -> Dict[str, Any]:
+ """
+ Downloads 2..6 remote HTTPS video clips (strict SSRF guard, zero forwarded Authorization headers),
+ stitches them sequentially using FFmpeg into one crisp 9:16 MP4 with synchronized audio,
+ saves ONLY the final stitched MP4 into the Files Modal, and cleans up all temp disk files.
+ Strictly requires >= 2 clips (single-clip runs bypass FFmpeg completely).
+ """
+ clean_urls = [str(u or "").strip() for u in (urls or []) if str(u or "").strip()]
+ if len(clean_urls) < 2:
+  raise ValueError("At least 2 video URLs are required for FFmpeg stitching; single-clip videos bypass FFmpeg via /api/v1/files/import-url.")
+ if len(clean_urls) > 6:
+  raise ValueError("Maximum 6 video clips allowed per FFmpeg stitch request.")
+
+ ffmpeg_bin = shutil.which("ffmpeg")
+ if not ffmpeg_bin:
+  raise RuntimeError(
+   "FFmpeg is not installed on this server yet. Install it with 'sudo apt update && sudo apt install -y ffmpeg' "
+   "or set Video Clips to 1 (no FFmpeg needed)."
+  )
+
+ validated_urls = [_validate_safe_remote_media_url(u) for u in clean_urls]
+ tmp_dir = tempfile.mkdtemp(prefix="glennbot_ffmpeg_stitch_")
+ try:
+  clip_paths: List[str] = []
+  total_downloaded = 0
+  for idx, safe_u in enumerate(validated_urls):
+   resp = HTTP_SESSION.get(
+    safe_u,
+    headers={"User-Agent": "GlennBot-Media-Stitcher/1.0"},
+    stream=True,
+    timeout=(15, 180),
+    allow_redirects=True,
+   )
+   if resp.status_code != 200:
+    raise RuntimeError(f"Failed to download clip #{idx + 1} (HTTP {resp.status_code}).")
+   final_u = str(getattr(resp, "url", "") or safe_u)
+   if final_u and final_u != safe_u:
+    _validate_safe_remote_media_url(final_u)
+   clip_path = os.path.join(tmp_dir, f"clip_{idx:02d}.mp4")
+   clip_bytes = 0
+   with open(clip_path, "wb") as cf:
+    for chunk in resp.iter_content(chunk_size=512 * 1024):
+     if not chunk:
+      continue
+     clip_bytes += len(chunk)
+     total_downloaded += len(chunk)
+     if clip_bytes > max_per_clip_bytes:
+      raise ValueError(f"Clip #{idx + 1} exceeds max allowed size ({max_per_clip_bytes // (1024 * 1024)} MB).")
+     if total_downloaded > max_total_bytes:
+      raise ValueError(f"Combined clips exceed max allowed total size ({max_total_bytes // (1024 * 1024)} MB).")
+     cf.write(chunk)
+   if clip_bytes <= 0:
+    raise ValueError(f"Downloaded clip #{idx + 1} was empty (0 bytes).")
+   clip_paths.append(clip_path)
+
+  metas = [_probe_video_clip_metadata(p) for p in clip_paths]
+  target_w = max(240, min(int(metas[0].get("width") or 480), 1920))
+  target_h = max(240, min(int(metas[0].get("height") or 854), 1920))
+  # libx264 + yuv420p require even dimensions
+  target_w -= target_w % 2
+  target_h -= target_h % 2
+
+  any_audio = any(bool(m.get("has_audio")) for m in metas)
+  out_path = os.path.join(tmp_dir, "stitched_output.mp4")
+
+  cmd: List[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
+  for cp in clip_paths:
+   cmd.extend(["-i", cp])
+
+  filter_parts: List[str] = []
+  concat_inputs: List[str] = []
+  for idx, meta in enumerate(metas):
+   filter_parts.append(
+    f"[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+    f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[v{idx}]"
+   )
+   if any_audio:
+    if meta.get("has_audio"):
+     filter_parts.append(
+      f"[{idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{idx}]"
+     )
+    else:
+     clip_dur = max(0.5, float(meta.get("duration") or 3.0))
+     filter_parts.append(
+      f"anullsrc=channel_layout=stereo:sample_rate=48000,atrim=0:{clip_dur:.3f},asetpts=PTS-STARTPTS[a{idx}]"
+     )
+    concat_inputs.append(f"[v{idx}][a{idx}]")
+   else:
+    concat_inputs.append(f"[v{idx}]")
+
+  n_clips = len(clip_paths)
+  if any_audio:
+   filter_parts.append(f"{''.join(concat_inputs)}concat=n={n_clips}:v=1:a=1[vout][aout]")
+   cmd.extend([
+    "-filter_complex", ";".join(filter_parts),
+    "-map", "[vout]",
+    "-map", "[aout]",
+    "-c:v", "libx264",
+    "-preset", "fast",
+    "-crf", "20",
+    "-pix_fmt", "yuv420p",
+    "-c:a", "aac",
+    "-b:a", "192k",
+    "-movflags", "+faststart",
+    out_path,
+   ])
+  else:
+   filter_parts.append(f"{''.join(concat_inputs)}concat=n={n_clips}:v=1:a=0[vout]")
+   cmd.extend([
+    "-filter_complex", ";".join(filter_parts),
+    "-map", "[vout]",
+    "-c:v", "libx264",
+    "-preset", "fast",
+    "-crf", "20",
+    "-pix_fmt", "yuv420p",
+    "-movflags", "+faststart",
+    out_path,
+   ])
+
+  proc = subprocess.run(cmd, shell=False, capture_output=True, text=True, timeout=240)
+  if proc.returncode != 0 or not os.path.isfile(out_path) or os.path.getsize(out_path) <= 0:
+   err_tail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[-400:]
+   raise RuntimeError(f"FFmpeg video stitch failed: {err_tail}")
+
+  with open(out_path, "rb") as outf:
+   stitched_bytes = outf.read()
+  stitched_meta = _probe_video_clip_metadata(out_path)
+
+  clean_fname = os.path.basename(str(filename or "").strip())
+  if not clean_fname or not clean_fname.lower().endswith(".mp4"):
+   base_slug = re.sub(r"\.[^.]+$", "", clean_fname) if clean_fname else f"asmr_stitched_{n_clips}clips_{datetime.now(manila_tz).strftime('%Y%m%d_%H%M%S')}"
+   clean_fname = f"{base_slug}.mp4"
+  clean_fname = re.sub(r"[^A-Za-z0-9._-]+", "_", clean_fname).strip("_") or f"asmr_stitched_{uuid.uuid4().hex[:8]}.mp4"
+
+  tag_note = str(notes or "").strip()
+  if "ffmpeg" not in tag_note.lower():
+   tag_note = (f"{tag_note} | " if tag_note else "") + f"FFmpeg Stitched ({n_clips} clips)"
+  if auto_delete_after_publish and "auto-delete" not in tag_note.lower():
+   tag_note = f"{tag_note} | Temporary ASMR Video (Auto-delete after publish)"
+
+  saved_res = save_uploaded_bytes_to_files_vault(
+   file_bytes=stitched_bytes,
+   filename=clean_fname,
+   content_type="video/mp4",
+   notes=tag_note,
+   async_gdrive=False,
+   owner_scope=str(owner_scope or "").strip(),
+  )
+  record = saved_res.get("record") if isinstance(saved_res, dict) and isinstance(saved_res.get("record"), dict) else (saved_res if isinstance(saved_res, dict) else {})
+  if auto_delete_after_publish and isinstance(record, dict):
+   fid = str(record.get("file_id") or "")
+   with FILES_VAULT_LOCK:
+    for item in (FILES_VAULT_STORE.get("files") or []):
+     if str(item.get("file_id") or "") == fid:
+      item["auto_delete_after_publish"] = True
+      break
+   _save_files_vault_store()
+   record["auto_delete_after_publish"] = True
+  refreshed = _refresh_vault_file_entry_urls(record)
+  base_origin = get_dynamic_base_url(prefer_public=True).rstrip("/")
+  rel_stream = str(refreshed.get("download_url") or f"/api/files/{refreshed.get('file_id')}/stream")
+  public_stream_url = rel_stream if rel_stream.startswith("http") else f"{base_origin}{rel_stream}"
+  return {
+   "status": "success",
+   "stitched": True,
+   "ffmpeg_used": True,
+   "clip_count": n_clips,
+   "duration_seconds": round(float(stitched_meta.get("duration") or 0.0), 2),
+   "width": target_w,
+   "height": target_h,
+   "has_audio": bool(any_audio),
+   "file_id": refreshed.get("file_id"),
+   "filename": refreshed.get("filename"),
+   "content_type": refreshed.get("content_type"),
+   "size_bytes": refreshed.get("size_bytes"),
+   "size_formatted": refreshed.get("size_formatted"),
+   "storage_provider": refreshed.get("storage_provider"),
+   "media_url": public_stream_url,
+   "download_url": refreshed.get("download_url"),
+   "auto_delete_after_publish": bool(auto_delete_after_publish),
+   "file": refreshed,
+  }
+ finally:
+  shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+@router.post("/api/v1/files/stitch-videos")
+async def api_v1_stitch_videos_from_urls(request: Request):
+ """
+ Internal API v1 endpoint for n8n / Automations workflows to download 2..6 remote HTTPS clips,
+ stitch them sequentially via FFmpeg into one MP4, and store the result temporarily in Files Modal.
+ """
+ key_obj = await run_in_threadpool(lambda: _verify_internal_api_key(request))
+ if not key_obj:
+  sess = _get_authenticated_dashboard_session(request)
+  if not (sess and sess.get("is_admin")):
+   return _unauthorized_v1_response()
+ try:
+  body = await request.json()
+ except Exception:
+  return JSONResponse({"status": "error", "message": "Invalid JSON body."}, status_code=400)
+ if not isinstance(body, dict):
+  return JSONResponse({"status": "error", "message": "JSON object expected."}, status_code=400)
+ raw_urls = body.get("urls") or body.get("download_urls") or body.get("video_urls") or []
+ if not isinstance(raw_urls, list):
+  return JSONResponse({"status": "error", "message": "'urls' must be a JSON array of 2 to 6 HTTPS video URLs."}, status_code=400)
+ fname_val = str(body.get("filename") or body.get("name") or "").strip()
+ notes_val = str(body.get("notes") or "").strip()
+ auto_del = bool(body.get("auto_delete_after_publish", False))
+ try:
+  result = await run_in_threadpool(
+   lambda: _stitch_remote_videos_to_files_vault_sync(
+    urls=raw_urls,
+    filename=fname_val,
+    notes=notes_val,
+    auto_delete_after_publish=auto_del,
+    owner_scope="",
+   )
+  )
+  return result
+ except ValueError as ve:
+  return JSONResponse({"status": "error", "message": str(ve)}, status_code=400)
+ except Exception as exc:
+  return JSONResponse({"status": "error", "message": str(exc)}, status_code=502)
+
+
 @router.delete("/api/v1/files/{file_id}")
 async def api_v1_delete_file_by_id(file_id: str, request: Request):
  """

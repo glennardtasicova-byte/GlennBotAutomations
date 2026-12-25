@@ -69,7 +69,10 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
             "Parse AI Creative Output",
             "Magic Hour Generate ASMR Video",
             "Magic Hour Wait For Render",
+            "IF Multiple Clips (Use FFmpeg)?",
+            "FFmpeg Stitch Clips to Files Modal",
             "Save Temp Video to Files Modal",
+            "Resolve Saved Temp File",
             "IF Post Now or Post Later?",
             "Publish Reel to Selected Social Pages",
             "IF Social Publish Succeeded?",
@@ -85,15 +88,16 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
         self.assertTrue(analysis["events"].get("trigger.asmr_video"), "Webhook path must auto-detect trigger.asmr_video")
         self.assertEqual(_canonical_automation_slot({"workflow_json": wf}), "glennbot_asmr_magichour_autopost")
 
-        # Verify credential injection preserves POST /api/v1/files/import-url, DELETE /api/v1/files/{id}, and target_accounts
-        # AND heals previously clobbered GET copies cleanly
+        # Verify credential injection preserves POST /api/v1/files/import-url, POST /api/v1/files/stitch-videos,
+        # DELETE /api/v1/files/{id}, and target_accounts — AND heals previously clobbered GET copies cleanly
         broken_copy = json.loads(json.dumps(wf))
         for nd in broken_copy["nodes"]:
-            if nd["name"] in ("Save Temp Video to Files Modal", "Delete Temp Video from Files Modal"):
+            if nd["name"] in ("Save Temp Video to Files Modal", "FFmpeg Stitch Clips to Files Modal", "Delete Temp Video from Files Modal"):
                 nd["parameters"]["method"] = "GET"
         healed = _auto_inject_credentials_into_workflow_json(broken_copy, "https://glennbot.2.29.196.54.sslip.io/api/v1")
         nodes_by_name = {n["name"]: n for n in healed["nodes"]}
         self.assertEqual(nodes_by_name["Save Temp Video to Files Modal"]["parameters"]["method"], "POST")
+        self.assertEqual(nodes_by_name["FFmpeg Stitch Clips to Files Modal"]["parameters"]["method"], "POST")
         self.assertEqual(nodes_by_name["Delete Temp Video from Files Modal"]["parameters"]["method"], "DELETE")
         self.assertIn("target_accounts", nodes_by_name["Publish Reel to Selected Social Pages"]["parameters"].get("jsonBody", ""))
         self.assertIn("target_accounts", nodes_by_name["Schedule in Create Post Queue"]["parameters"].get("jsonBody", ""))
@@ -273,10 +277,11 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
         ]
 
         with patch.object(ar, "_execute_glennbot_ask_ai_core", return_value={"status": "success", "reply": ai_reply_json, "model": "gemini-test"}), \
-             patch.object(tmr, "magic_hour_create_text_to_video_sync", return_value={"status": "success", "project_id": "mh_now_1", "id": "mh_now_1"}), \
-             patch.object(tmr, "magic_hour_wait_for_video_sync", return_value={"status": "success", "project_id": "mh_now_1", "render_status": "complete", "complete": True, "download_url": "https://cdn.magichour.ai/renders/e2e_now.mp4", "polls": 2}), \
+             patch.object(tmr, "magic_hour_create_text_to_video_sync", return_value={"status": "success", "project_id": "mh_now_1", "id": "mh_now_1", "project_ids": ["mh_now_1"], "clip_count": 1}), \
+             patch.object(tmr, "magic_hour_wait_for_video_sync", return_value={"status": "success", "project_id": "mh_now_1", "project_ids": ["mh_now_1"], "render_status": "complete", "complete": True, "download_url": "https://cdn.magichour.ai/renders/e2e_now.mp4", "download_urls": ["https://cdn.magichour.ai/renders/e2e_now.mp4"], "clip_count": 1, "use_ffmpeg": False, "polls": 2}), \
              patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), \
              patch.object(fr.HTTP_SESSION, "get", return_value=mock_dl_resp), \
+             patch.object(fr, "_stitch_remote_videos_to_files_vault_sync", side_effect=AssertionError("FFmpeg stitch MUST NOT run when clip_count=1!")), \
              patch.object(fr, "is_gdrive_authorized", return_value=False), \
              patch.object(fr, "_save_files_vault_store", return_value=True), \
              patch.object(ar, "refresh_connected_accounts_cache", return_value=connected_mock), \
@@ -293,12 +298,16 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
                     "model": "minimax-h3",
                     "resolution": "480p",
                     "duration_seconds": 10,
+                    "clip_count": 1,
                     "prompt": tmr.DEFAULT_ASMR_TEXT_TO_VIDEO_PROMPT,
                 },
                 is_test_run=False,
             )
             self.assertEqual(res["status"], "success", msg=f"Trace: {res.get('trace')}")
             step_names = [s["node_name"] for s in res["trace"]]
+            self.assertIn("IF Multiple Clips (Use FFmpeg)?", step_names)
+            self.assertIn("Save Temp Video to Files Modal", step_names)
+            self.assertNotIn("FFmpeg Stitch Clips to Files Modal", step_names)
             self.assertIn("Publish Reel to Selected Social Pages", step_names)
             self.assertIn("Delete Temp Video from Files Modal", step_names)
             self.assertNotIn("Schedule in Create Post Queue", step_names)
@@ -308,11 +317,9 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
                 called_targets,
                 [("facebook", "fb_glennbot_01"), ("instagram", "ig_glennbot_02"), ("youtube", "yt_glennbot_03")],
             )
-            # YouTube call must pass title separately in kwargs or arg 5
             yt_call = m_pub.call_args_list[2]
             self.assertEqual(yt_call.kwargs.get("title"), "Crisp Obsidian Crystal Jelly ASMR")
 
-            # Confirm temp file is ALREADY deleted from Files Modal store after all 3 succeeded
             save_step = next(s for s in res["trace"] if s["node_name"] == "Save Temp Video to Files Modal")
             saved_out = json.loads(save_step["output_preview"]) if save_step["output_preview"].endswith("}") else {}
             saved_fid = saved_out.get("file_id")
@@ -481,6 +488,150 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
                 _make_mock_request("/api/triggers/asmr-video/run", "POST", {"mode": "post_now", "target_accounts": []})
             ))
             self.assertEqual(resp.status_code, 400)
+
+    def test_10_e2e_multi_clip_parallel_render_and_real_ffmpeg_stitch_workflow(self):
+        import shutil
+        import subprocess
+        import tempfile
+        from routers import automations_routes as ar
+        from routers import files_routes as fr
+        from routers import triggers_magichour_routes as tmr
+
+        # Guard: stitching < 2 clips must always raise ValueError (single-clip bypasses FFmpeg!)
+        with self.assertRaises(ValueError):
+            fr._stitch_remote_videos_to_files_vault_sync(["https://cdn.magichour.ai/only_one.mp4"])
+
+        # Guard: SSRF check blocks localhost even on stitch endpoint
+        with self.assertRaises(ValueError):
+            fr._stitch_remote_videos_to_files_vault_sync(["https://localhost/a.mp4", "https://localhost/b.mp4"])
+
+        ffmpeg_bin = shutil.which("ffmpeg")
+        self.assertTrue(ffmpeg_bin, "ffmpeg must be installed in test container for real stitch E2E")
+
+        # Synthesize two genuine tiny 1-second 9:16 MP4 clips (with real audio tones) via FFmpeg
+        tmp_gen = tempfile.mkdtemp(prefix="test_asmr_clips_")
+        try:
+            c1_path = os.path.join(tmp_gen, "c1.mp4")
+            c2_path = os.path.join(tmp_gen, "c2.mp4")
+            for out_p, color, freq in ((c1_path, "0x114466", 440), (c2_path, "0x552266", 660)):
+                subprocess.run(
+                    [
+                        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                        "-f", "lavfi", "-i", f"color=c={color}:s=240x426:d=1:r=24",
+                        "-f", "lavfi", "-i", f"sine=frequency={freq}:sample_rate=44100:duration=1",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", out_p,
+                    ],
+                    check=True,
+                )
+            c1_bytes = open(c1_path, "rb").read()
+            c2_bytes = open(c2_path, "rb").read()
+        finally:
+            shutil.rmtree(tmp_gen, ignore_errors=True)
+
+        def _fake_download(url, *args, **kwargs):
+            m = MagicMock(status_code=200, url=url)
+            m.headers = {"Content-Type": "video/mp4"}
+            m.iter_content.return_value = [c1_bytes if "clip1" in url else c2_bytes]
+            return m
+
+        wf_path = os.path.join(ROOT_DIR, "ASMR_MagicHour_Facebook_AutoPost_Workflow.json")
+        with open(wf_path, "r", encoding="utf-8") as f:
+            wf_json = json.load(f)
+
+        ai_multi_json = json.dumps({
+            "concept": "Kinetic Sand & Amethyst Crystal Compilation",
+            "video_title": "2-Clip Crisp ASMR Compilation",
+            "caption": "Double tactile satisfaction!\n\n#ASMR #OddlySatisfying #Shorts",
+            "video_prompt": "Clip 1 prompt " + ("x" * 90),
+            "clip_prompts": [
+                "Clip 1: Slicing iridescent pastel kinetic sand cubes on dark marble with crisp macro crunch. " + ("a" * 50),
+                "Clip 2: Crushing sparkling amethyst crystal clusters into shimmering sand with sharp crackling audio. " + ("b" * 50),
+            ],
+        })
+
+        connected_mock = [
+            {"platform": "facebook", "account_id": "fb_glennbot_01", "account_name": "GlennBot Automations"},
+            {"platform": "instagram", "account_id": "ig_glennbot_02", "account_name": "@glennbot.asmr"},
+        ]
+
+        # Test batch Magic Hour parallel create + wait + real FFmpeg stitch inside Pure n8n workflow
+        mh_create_calls = []
+
+        def _fake_mh_single_create(b):
+            idx = len(mh_create_calls) + 1
+            mh_create_calls.append(b)
+            return {
+                "status": "success",
+                "project_id": f"mh_batch_{idx}",
+                "id": f"mh_batch_{idx}",
+                "project_ids": [f"mh_batch_{idx}"],
+                "clip_count": 1,
+                "credits_charged": 72,
+                "model": b.get("model", "minimax-h3"),
+                "resolution": b.get("resolution", "480p"),
+                "aspect_ratio": "9:16",
+                "end_seconds": b.get("end_seconds", 3.0),
+                "audio": True,
+            }
+
+        def _fake_mh_get_project(pid):
+            url = "https://cdn.magichour.ai/renders/clip1.mp4" if pid.endswith("_1") else "https://cdn.magichour.ai/renders/clip2.mp4"
+            return {
+                "status": "success",
+                "project_id": pid,
+                "render_status": "complete",
+                "complete": True,
+                "failed": False,
+                "download_url": url,
+            }
+
+        with patch.object(ar, "_execute_glennbot_ask_ai_core", return_value={"status": "success", "reply": ai_multi_json, "model": "gemini-test"}), \
+             patch.object(tmr, "_magic_hour_create_single_clip_sync", side_effect=_fake_mh_single_create), \
+             patch.object(tmr, "magic_hour_get_video_project_sync", side_effect=_fake_mh_get_project), \
+             patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), \
+             patch.object(fr.HTTP_SESSION, "get", side_effect=_fake_download), \
+             patch.object(fr, "_import_remote_url_to_files_vault_sync", side_effect=AssertionError("Single-clip importer must NOT run when clip_count=2!")), \
+             patch.object(fr, "is_gdrive_authorized", return_value=False), \
+             patch.object(fr, "_save_files_vault_store", return_value=True), \
+             patch.object(ar, "refresh_connected_accounts_cache", return_value=connected_mock), \
+             patch("routers.scheduler_routes._transfer_vault_file_to_zernio_media_item", return_value={"url": "https://media.zernio.com/asmr_stitched.mp4", "type": "video", "storage": "zernio"}), \
+             patch("services.zernio_service.post_via_zernio", return_value=True) as m_pub, \
+             patch.object(ar, "_dispatch_outbound_n8n_webhook_async", return_value=None), \
+             patch.object(ar, "_save_automations_canvas_state", return_value=True):
+            res = ar._execute_n8n_workflow_json_natively(
+                wf_json,
+                "trigger.asmr_video",
+                {
+                    "mode": "post_now",
+                    "clip_count": 2,
+                    "duration_seconds": 3,
+                    "model": "minimax-h3",
+                    "resolution": "480p",
+                    "target_accounts": connected_mock,
+                },
+                is_test_run=False,
+            )
+            self.assertEqual(res["status"], "success", msg=f"Trace: {res.get('trace')}")
+            self.assertEqual(len(mh_create_calls), 2, "Should create 2 separate Magic Hour clips")
+            step_names = [s["node_name"] for s in res["trace"]]
+            self.assertIn("IF Multiple Clips (Use FFmpeg)?", step_names)
+            self.assertIn("FFmpeg Stitch Clips to Files Modal", step_names)
+            self.assertNotIn("Save Temp Video to Files Modal", step_names)
+            self.assertIn("Resolve Saved Temp File", step_names)
+            self.assertIn("Publish Reel to Selected Social Pages", step_names)
+            self.assertIn("Delete Temp Video from Files Modal", step_names)
+            self.assertEqual(m_pub.call_count, 2)
+
+            stitch_step = next(s for s in res["trace"] if s["node_name"] == "FFmpeg Stitch Clips to Files Modal")
+            stitch_out = json.loads(stitch_step["output_preview"]) if stitch_step["output_preview"].endswith("}") else {}
+            if stitch_out:
+                self.assertTrue(stitch_out.get("stitched"))
+                self.assertTrue(stitch_out.get("ffmpeg_used"))
+                self.assertEqual(stitch_out.get("clip_count"), 2)
+                self.assertGreaterEqual(float(stitch_out.get("duration_seconds") or 0), 1.7)
+                # Confirm stitched temp file was cleaned up after both platforms succeeded!
+                remaining_ids = {f.get("file_id") for f in (fr.FILES_VAULT_STORE.get("files") or [])}
+                self.assertNotIn(stitch_out.get("file_id"), remaining_ids)
 
 
 if __name__ == "__main__":

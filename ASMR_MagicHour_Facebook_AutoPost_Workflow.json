@@ -12,18 +12,18 @@
       "name": "Webhook Trigger (ASMR Video Trigger)",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [160, 320],
+      "position": [140, 320],
       "webhookId": "glennbot-trigger-asmr-video"
     },
     {
       "parameters": {
-        "jsCode": "const raw = $input.first().json || {};\nconst body = (raw.body && typeof raw.body === 'object') ? raw.body : raw;\nconst data = (body.data && typeof body.data === 'object') ? body.data : body;\n\nconst DEFAULT_PROMPT = `Create a random, ultra-realistic, visually satisfying ASMR video lasting approximately 10 seconds.\n\nRandomly choose a unique subject, object, material, and satisfying action. Examples include cutting kinetic sand, crushing colorful crystals, slicing soft soap, pouring glossy liquid, squishing slime, breaking delicate objects, or manipulating unusual textures.\n\n**Visual Style:** Extreme macro close-up, photorealistic details, cinematic studio lighting, vibrant yet natural colors, sharp focus, and beautifully detailed textures.\n\n**ASMR Experience:** Focus on realistic, crisp, satisfying sounds synchronized perfectly with every movement. Include subtle crunching, squishing, slicing, crackling, dripping, popping, or scraping sounds depending on the selected activity.\n\n**Camera:** Static macro camera, smooth natural movements, shallow depth of field, no unnecessary camera transitions.\n\n**Timing:** Start the action immediately. Keep the entire activity engaging and satisfying from beginning to end. Finish with a visually pleasing final moment.\n\n**Audio:** Pure ASMR sound effects only. No music, no narration, no talking, and no background noise.\n\n**Restrictions:** No text, no captions, no logos, no watermarks, no people speaking, and no unnecessary scenes.\n\nMake every generation unique by randomly selecting a different ASMR concept. Vertical 9:16 format, approximately 10 seconds.`;\n\nconst SUPPORTED = ['facebook', 'instagram', 'youtube'];\nconst rawTargets = Array.isArray(data.target_accounts) ? data.target_accounts : [];\nconst targetAccounts = [];\nconst seenTargets = new Set();\nfor (const item of rawTargets) {\n  if (!item || typeof item !== 'object') continue;\n  const plat = String(item.platform || '').trim().toLowerCase();\n  if (!SUPPORTED.includes(plat)) continue;\n  const aid = String(item.account_id || item.page_id || item.id || '').trim();\n  const aname = String(item.account_name || item.page_name || item.name || '').trim() || (plat.charAt(0).toUpperCase() + plat.slice(1));\n  const key = `${plat}::${aid || aname.toLowerCase()}`;\n  if (seenTargets.has(key)) continue;\n  seenTargets.add(key);\n  targetAccounts.push({ platform: plat, account_id: aid, account_name: aname });\n}\nif (!targetAccounts.length) {\n  const fallbackPlat = SUPPORTED.includes(String(data.platform || '').trim().toLowerCase()) ? String(data.platform).trim().toLowerCase() : 'facebook';\n  const fallbackName = String(data.target_page_name || data.account_name || 'GlennBot Automations').trim() || 'GlennBot Automations';\n  const fallbackId = String(data.account_id || data.page_id || '').trim();\n  targetAccounts.push({ platform: fallbackPlat, account_id: fallbackId, account_name: fallbackName });\n}\n\nconst primary = targetAccounts[0];\nconst platforms = Array.from(new Set(targetAccounts.map(t => t.platform)));\nconst targetSummary = targetAccounts.map(t => `${t.account_name} (${t.platform.charAt(0).toUpperCase() + t.platform.slice(1)})`).join(', ');\nconst platformFormats = platforms.map(p => p === 'youtube' ? 'YouTube Shorts' : (p === 'instagram' ? 'Instagram Reels' : 'Facebook Reels')).join(' / ');\n\nconst mode = String(data.mode || (data.publish_now === false ? 'post_later' : 'post_now')).trim().toLowerCase() === 'post_later' ? 'post_later' : 'post_now';\nconst basePrompt = String(data.prompt || DEFAULT_PROMPT).trim() || DEFAULT_PROMPT;\nconst dateVal = String(data.date || '').trim();\nconst timeVal = String(data.time || '').trim();\nconst timezoneVal = String(data.timezone || 'Asia/Manila').trim() || 'Asia/Manila';\nconst modelVal = String(data.model || 'minimax-h3').trim() || 'minimax-h3';\nconst resolutionVal = String(data.resolution || '480p').trim() || '480p';\nconst durationSeconds = Math.max(3, Math.min(Number(data.duration_seconds || 10) || 10, 20));\nconst seed = Math.floor(Math.random() * 900000) + 100000;\n\nconst aiCreativePrompt = `You are a viral short-form ASMR video creative director publishing to ${platformFormats} (${targetSummary}).\nRandom Seed: #${seed}\n\nYour job:\n1. Invent ONE completely unique, ultra-satisfying tactile ASMR micro-concept (never repeat clichés; be creative with textures like obsidian glass fruit, honeycomb wax, pastel kinetic sand cubes, crystalline amethyst chalk, glossy caramel lava, iridescent jelly pearls, frosted ceramic shells, velvet foam blocks, etc.).\n2. Write a short, punchy Video Title (max 65 chars, engaging, no quotes, works great on ${platformFormats}).\n3. Write an irresistible Caption (2 short punchy lines + 5 relevant ASMR hashtags like #ASMR #OddlySatisfying #MacroASMR #RelaxingSounds #Satisfying).\n4. Produce the final Magic Hour Text-to-Video prompt by embedding your chosen unique ASMR concept cleanly into the exact visual/ASMR/camera/timing/audio/restrictions specification below.\n\nBASE SPECIFICATION:\n${basePrompt}\n\nReturn STRICT RAW JSON ONLY (no markdown fences, no commentary) with keys:\n{\"concept\": \"...\", \"video_title\": \"...\", \"caption\": \"...\", \"video_prompt\": \"...\"}`;\n\nreturn [{\n  json: {\n    trigger_run_id: String(data.trigger_run_id || ('asmr_' + seed)),\n    mode,\n    publish_now: mode === 'post_now',\n    date: dateVal,\n    time: timeVal,\n    timezone: timezoneVal,\n    target_accounts: targetAccounts,\n    platforms,\n    platform: primary.platform,\n    target_page_name: primary.account_name,\n    account_id: primary.account_id,\n    target_summary: targetSummary,\n    model: modelVal,\n    resolution: resolutionVal,\n    duration_seconds: durationSeconds,\n    aspect_ratio: '9:16',\n    audio: modelVal.toLowerCase() !== 'wan-2.2',\n    base_prompt: basePrompt,\n    ai_creative_prompt: aiCreativePrompt\n  }\n}];"
+        "jsCode": "const raw = $input.first().json || {};\nconst body = (raw.body && typeof raw.body === 'object') ? raw.body : raw;\nconst data = (body.data && typeof body.data === 'object') ? body.data : body;\n\nconst DEFAULT_PROMPT = `Create a random, ultra-realistic, visually satisfying ASMR video lasting approximately 10 seconds.\n\nRandomly choose a unique subject, object, material, and satisfying action. Examples include cutting kinetic sand, crushing colorful crystals, slicing soft soap, pouring glossy liquid, squishing slime, breaking delicate objects, or manipulating unusual textures.\n\n**Visual Style:** Extreme macro close-up, photorealistic details, cinematic studio lighting, vibrant yet natural colors, sharp focus, and beautifully detailed textures.\n\n**ASMR Experience:** Focus on realistic, crisp, satisfying sounds synchronized perfectly with every movement. Include subtle crunching, squishing, slicing, crackling, dripping, popping, or scraping sounds depending on the selected activity.\n\n**Camera:** Static macro camera, smooth natural movements, shallow depth of field, no unnecessary camera transitions.\n\n**Timing:** Start the action immediately. Keep the entire activity engaging and satisfying from beginning to end. Finish with a visually pleasing final moment.\n\n**Audio:** Pure ASMR sound effects only. No music, no narration, no talking, and no background noise.\n\n**Restrictions:** No text, no captions, no logos, no watermarks, no people speaking, and no unnecessary scenes.\n\nMake every generation unique by randomly selecting a different ASMR concept. Vertical 9:16 format, approximately 10 seconds.`;\n\nconst SUPPORTED = ['facebook', 'instagram', 'youtube'];\nconst rawTargets = Array.isArray(data.target_accounts) ? data.target_accounts : [];\nconst targetAccounts = [];\nconst seenTargets = new Set();\nfor (const item of rawTargets) {\n  if (!item || typeof item !== 'object') continue;\n  const plat = String(item.platform || '').trim().toLowerCase();\n  if (!SUPPORTED.includes(plat)) continue;\n  const aid = String(item.account_id || item.page_id || item.id || '').trim();\n  const aname = String(item.account_name || item.page_name || item.name || '').trim() || (plat.charAt(0).toUpperCase() + plat.slice(1));\n  const key = `${plat}::${aid || aname.toLowerCase()}`;\n  if (seenTargets.has(key)) continue;\n  seenTargets.add(key);\n  targetAccounts.push({ platform: plat, account_id: aid, account_name: aname });\n}\nif (!targetAccounts.length) {\n  const fallbackPlat = SUPPORTED.includes(String(data.platform || '').trim().toLowerCase()) ? String(data.platform).trim().toLowerCase() : 'facebook';\n  const fallbackName = String(data.target_page_name || data.account_name || 'GlennBot Automations').trim() || 'GlennBot Automations';\n  const fallbackId = String(data.account_id || data.page_id || '').trim();\n  targetAccounts.push({ platform: fallbackPlat, account_id: fallbackId, account_name: fallbackName });\n}\n\nconst primary = targetAccounts[0];\nconst platforms = Array.from(new Set(targetAccounts.map(t => t.platform)));\nconst targetSummary = targetAccounts.map(t => `${t.account_name} (${t.platform.charAt(0).toUpperCase() + t.platform.slice(1)})`).join(', ');\nconst platformFormats = platforms.map(p => p === 'youtube' ? 'YouTube Shorts' : (p === 'instagram' ? 'Instagram Reels' : 'Facebook Reels')).join(' / ');\n\nconst mode = String(data.mode || (data.publish_now === false ? 'post_later' : 'post_now')).trim().toLowerCase() === 'post_later' ? 'post_later' : 'post_now';\nconst basePrompt = String(data.prompt || DEFAULT_PROMPT).trim() || DEFAULT_PROMPT;\nconst dateVal = String(data.date || '').trim();\nconst timeVal = String(data.time || '').trim();\nconst timezoneVal = String(data.timezone || 'Asia/Manila').trim() || 'Asia/Manila';\nconst modelVal = String(data.model || 'minimax-h3').trim() || 'minimax-h3';\nconst resolutionVal = String(data.resolution || '480p').trim() || '480p';\nconst durationSeconds = Math.max(3, Math.min(Number(data.duration_seconds || 10) || 10, 20));\nconst clipCount = Math.max(1, Math.min(Math.round(Number(data.clip_count || 1) || 1), 4));\nconst useFfmpeg = clipCount >= 2;\nconst seed = Math.floor(Math.random() * 900000) + 100000;\n\nconst aiCreativePrompt = useFfmpeg\n  ? `You are a viral short-form ASMR video creative director publishing a ${clipCount}-clip stitched compilation (${clipCount} x ${durationSeconds}s = ${clipCount * durationSeconds}s total) to ${platformFormats} (${targetSummary}).\nRandom Seed: #${seed}\n\nYour job:\n1. Invent ${clipCount} COMPLETELY DIFFERENT, ultra-satisfying tactile ASMR micro-concepts (distinct materials, colors, and textures across every clip — e.g. obsidian glass fruit, honeycomb wax, pastel kinetic sand cubes, sparkling amethyst crystal chalk, glossy caramel lava, iridescent jelly pearls, frosted ceramic shells, velvet foam blocks).\n2. Write ONE short, punchy Compilation Video Title (max 65 chars, no quotes, works great on ${platformFormats}).\n3. Write ONE irresistible Caption (2 short punchy lines + 5 relevant ASMR hashtags like #ASMR #OddlySatisfying #MacroASMR #RelaxingSounds #Satisfying).\n4. Produce an array \"clip_prompts\" containing EXACTLY ${clipCount} Magic Hour Text-to-Video prompts (one per clip, each lasting approximately ${durationSeconds} seconds, vertical 9:16, embedding its unique concept into the base specification below).\n\nBASE SPECIFICATION:\n${basePrompt}\n\nReturn STRICT RAW JSON ONLY (no markdown fences, no commentary) with keys:\n{\"concept\": \"...\", \"video_title\": \"...\", \"caption\": \"...\", \"video_prompt\": \"...\", \"clip_prompts\": [\"clip 1 prompt\", \"clip 2 prompt\"]}`\n  : `You are a viral short-form ASMR video creative director publishing to ${platformFormats} (${targetSummary}).\nRandom Seed: #${seed}\n\nYour job:\n1. Invent ONE completely unique, ultra-satisfying tactile ASMR micro-concept (never repeat clichés; be creative with textures like obsidian glass fruit, honeycomb wax, pastel kinetic sand cubes, crystalline amethyst chalk, glossy caramel lava, iridescent jelly pearls, frosted ceramic shells, velvet foam blocks, etc.).\n2. Write a short, punchy Video Title (max 65 chars, engaging, no quotes, works great on ${platformFormats}).\n3. Write an irresistible Caption (2 short punchy lines + 5 relevant ASMR hashtags like #ASMR #OddlySatisfying #MacroASMR #RelaxingSounds #Satisfying).\n4. Produce the final Magic Hour Text-to-Video prompt by embedding your chosen unique ASMR concept cleanly into the exact visual/ASMR/camera/timing/audio/restrictions specification below (target length approximately ${durationSeconds} seconds).\n\nBASE SPECIFICATION:\n${basePrompt}\n\nReturn STRICT RAW JSON ONLY (no markdown fences, no commentary) with keys:\n{\"concept\": \"...\", \"video_title\": \"...\", \"caption\": \"...\", \"video_prompt\": \"...\"}`;\n\nreturn [{\n  json: {\n    trigger_run_id: String(data.trigger_run_id || ('asmr_' + seed)),\n    mode,\n    publish_now: mode === 'post_now',\n    date: dateVal,\n    time: timeVal,\n    timezone: timezoneVal,\n    target_accounts: targetAccounts,\n    platforms,\n    platform: primary.platform,\n    target_page_name: primary.account_name,\n    account_id: primary.account_id,\n    target_summary: targetSummary,\n    model: modelVal,\n    resolution: resolutionVal,\n    duration_seconds: durationSeconds,\n    clip_count: clipCount,\n    use_ffmpeg: useFfmpeg,\n    aspect_ratio: '9:16',\n    audio: modelVal.toLowerCase() !== 'wan-2.2',\n    base_prompt: basePrompt,\n    ai_creative_prompt: aiCreativePrompt\n  }\n}];"
       },
       "id": "node-asmr-normalize",
       "name": "Normalize Trigger Input",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [420, 320]
+      "position": [380, 320]
     },
     {
       "parameters": {
@@ -51,17 +51,17 @@
       "name": "AI Concept, Title & Caption Generator",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [690, 320]
+      "position": [630, 320]
     },
     {
       "parameters": {
-        "jsCode": "const norm = $('Normalize Trigger Input').first().json || {};\nconst aiOut = $input.first().json || {};\nconst rawReply = String(aiOut.reply || aiOut.caption || aiOut.text || '').trim();\n\nlet parsed = null;\ntry {\n  const cleaned = rawReply.replace(/^```(?:json)?\\s*/i, '').replace(/\\s*```$/i, '').trim();\n  const start = cleaned.indexOf('{');\n  const end = cleaned.lastIndexOf('}');\n  if (start !== -1 && end > start) {\n    parsed = JSON.parse(cleaned.slice(start, end + 1));\n  }\n} catch (e) {\n  parsed = null;\n}\n\nconst fallbackConcepts = [\n  'Slicing translucent pastel glass jelly cubes with a razor-sharp ceramic knife',\n  'Crushing sparkling amethyst crystal clusters into shimmering crystalline sand',\n  'Carving layered iridescent kinetic sand waves on a warm matte obsidian slab',\n  'Pouring glossy liquid gold honey slowly over crisp hexagonal honeycomb wax',\n  'Slicing velvety pastel soap ribbons that curl in crisp synchronized layers'\n];\nconst fallbackConcept = fallbackConcepts[Math.floor(Math.random() * fallbackConcepts.length)];\nconst concept = String((parsed && parsed.concept) || fallbackConcept).trim();\nconst videoTitle = String((parsed && (parsed.video_title || parsed.title)) || ('Ultra-Satisfying Macro ASMR: ' + concept.slice(0, 42))).trim().slice(0, 80);\nconst caption = String((parsed && parsed.caption) || ('Turn your sound ON for pure crisp macro ASMR satisfaction. ✨🎧\\nWait for the final texture moment!\\n\\n#ASMR #OddlySatisfying #MacroASMR #RelaxingSounds #Satisfying')).trim();\nlet videoPrompt = String((parsed && parsed.video_prompt) || '').trim();\nif (!videoPrompt || videoPrompt.length < 80) {\n  videoPrompt = `Selected Unique ASMR Concept: ${concept}.\\n\\n${norm.base_prompt}`;\n}\n\nconst slug = concept.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 32) || 'asmr_clip';\nconst stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);\nconst filename = `asmr_${slug}_${stamp}.mp4`;\n\nreturn [{\n  json: {\n    ...norm,\n    concept,\n    video_title: videoTitle,\n    caption,\n    video_prompt: videoPrompt,\n    filename\n  }\n}];"
+        "jsCode": "const norm = $('Normalize Trigger Input').first().json || {};\nconst aiOut = $input.first().json || {};\nconst rawReply = String(aiOut.reply || aiOut.caption || aiOut.text || '').trim();\n\nlet parsed = null;\ntry {\n  const cleaned = rawReply.replace(/^```(?:json)?\\s*/i, '').replace(/\\s*```$/i, '').trim();\n  const start = cleaned.indexOf('{');\n  const end = cleaned.lastIndexOf('}');\n  if (start !== -1 && end > start) {\n    parsed = JSON.parse(cleaned.slice(start, end + 1));\n  }\n} catch (e) {\n  parsed = null;\n}\n\nconst fallbackConcepts = [\n  'Slicing translucent pastel glass jelly cubes with a razor-sharp ceramic knife',\n  'Crushing sparkling amethyst crystal clusters into shimmering crystalline sand',\n  'Carving layered iridescent kinetic sand waves on a warm matte obsidian slab',\n  'Pouring glossy liquid gold honey slowly over crisp hexagonal honeycomb wax',\n  'Slicing velvety pastel soap ribbons that curl in crisp synchronized layers',\n  'Breaking delicate frosted sugar glass spheres over velvet black stone'\n];\nconst clipCount = Math.max(1, Math.min(Math.round(Number(norm.clip_count || 1) || 1), 4));\nconst useFfmpeg = clipCount >= 2;\nconst fallbackConcept = fallbackConcepts[Math.floor(Math.random() * fallbackConcepts.length)];\nconst concept = String((parsed && parsed.concept) || fallbackConcept).trim();\nconst videoTitle = String((parsed && (parsed.video_title || parsed.title)) || ((useFfmpeg ? `${clipCount}-Clip Macro ASMR Compilation: ` : 'Ultra-Satisfying Macro ASMR: ') + concept.slice(0, 40))).trim().slice(0, 80);\nconst caption = String((parsed && parsed.caption) || ('Turn your sound ON for pure crisp macro ASMR satisfaction. ✨🎧\\nWait for the final texture moment!\\n\\n#ASMR #OddlySatisfying #MacroASMR #RelaxingSounds #Satisfying')).trim();\nlet videoPrompt = String((parsed && parsed.video_prompt) || '').trim();\nif (!videoPrompt || videoPrompt.length < 80) {\n  videoPrompt = `Selected Unique ASMR Concept: ${concept}.\\n\\n${norm.base_prompt}`;\n}\n\nconst clipPrompts = [];\nif (useFfmpeg) {\n  const rawClipPrompts = Array.isArray(parsed && parsed.clip_prompts) ? parsed.clip_prompts : [];\n  for (const cp of rawClipPrompts) {\n    const s = String(cp || '').trim();\n    if (s.length >= 40 && clipPrompts.length < clipCount) {\n      clipPrompts.push(s);\n    }\n  }\n  let fbIdx = 0;\n  while (clipPrompts.length < clipCount) {\n    const fc = fallbackConcepts[(fbIdx + Math.floor(Math.random() * fallbackConcepts.length)) % fallbackConcepts.length];\n    fbIdx += 1;\n    clipPrompts.push(`Selected Unique ASMR Concept (Clip ${clipPrompts.length + 1} of ${clipCount}): ${fc}.\\n\\n${norm.base_prompt}`);\n  }\n} else {\n  clipPrompts.push(videoPrompt);\n}\n\nconst slug = concept.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 32) || 'asmr_clip';\nconst stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);\nconst filename = useFfmpeg ? `asmr_stitched_${clipCount}x_${slug}_${stamp}.mp4` : `asmr_${slug}_${stamp}.mp4`;\n\nreturn [{\n  json: {\n    ...norm,\n    clip_count: clipCount,\n    use_ffmpeg: useFfmpeg,\n    concept,\n    video_title: videoTitle,\n    caption,\n    video_prompt: clipPrompts[0] || videoPrompt,\n    clip_prompts: clipPrompts,\n    filename\n  }\n}];"
       },
       "id": "node-asmr-parse-ai",
       "name": "Parse AI Creative Output",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [960, 320]
+      "position": [880, 320]
     },
     {
       "parameters": {
@@ -82,14 +82,14 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ name: $json.video_title, prompt: $json.video_prompt, model: $json.model, resolution: $json.resolution, aspect_ratio: $json.aspect_ratio, end_seconds: $json.duration_seconds, audio: $json.audio }) }}",
+        "jsonBody": "={{ JSON.stringify({ name: $json.video_title, prompt: $json.video_prompt, clip_prompts: $json.clip_prompts, model: $json.model, resolution: $json.resolution, aspect_ratio: $json.aspect_ratio, end_seconds: $json.duration_seconds, audio: $json.audio }) }}",
         "options": {}
       },
       "id": "node-asmr-magichour-create",
       "name": "Magic Hour Generate ASMR Video",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1230, 320]
+      "position": [1130, 320]
     },
     {
       "parameters": {
@@ -110,14 +110,72 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ project_id: $json.project_id || $json.id, poll_interval_seconds: 5, max_wait_seconds: 420 }) }}",
+        "jsonBody": "={{ JSON.stringify({ project_id: $json.project_id || $json.id, project_ids: $json.project_ids || [$json.project_id || $json.id], poll_interval_seconds: 5, max_wait_seconds: 420 }) }}",
         "options": {}
       },
       "id": "node-asmr-magichour-wait",
       "name": "Magic Hour Wait For Render",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1500, 320]
+      "position": [1380, 320]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cond-asmr-use-ffmpeg",
+              "leftValue": "={{ $json.use_ffmpeg }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-asmr-if-multi-clip",
+      "name": "IF Multiple Clips (Use FFmpeg)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1630, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/files/stitch-videos",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ urls: $json.download_urls || [$json.download_url], filename: $('Parse AI Creative Output').item.json.filename, notes: 'ASMR Magic Hour Temp Video (FFmpeg Stitched) — ' + $('Parse AI Creative Output').item.json.video_title, auto_delete_after_publish: true }) }}",
+        "options": {}
+      },
+      "id": "node-asmr-ffmpeg-stitch",
+      "name": "FFmpeg Stitch Clips to Files Modal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1900, 190]
     },
     {
       "parameters": {
@@ -145,7 +203,17 @@
       "name": "Save Temp Video to Files Modal",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1760, 320]
+      "position": [1900, 450]
+    },
+    {
+      "parameters": {
+        "jsCode": "const saved = $input.first().json || {};\nconst ai = $('Parse AI Creative Output').first().json || {};\nreturn [{\n  json: {\n    file_id: String(saved.file_id || ''),\n    filename: String(saved.filename || ai.filename || ''),\n    media_url: String(saved.media_url || saved.download_url || ''),\n    stitched: Boolean(saved.stitched),\n    ffmpeg_used: Boolean(saved.ffmpeg_used),\n    clip_count: Number(saved.clip_count || ai.clip_count || 1),\n    mode: ai.mode || 'post_now'\n  }\n}];"
+      },
+      "id": "node-asmr-resolve-temp-file",
+      "name": "Resolve Saved Temp File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2170, 320]
     },
     {
       "parameters": {
@@ -174,7 +242,7 @@
       "name": "IF Post Now or Post Later?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [2020, 320]
+      "position": [2420, 320]
     },
     {
       "parameters": {
@@ -195,14 +263,14 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ target_accounts: $('Parse AI Creative Output').item.json.target_accounts, platforms: $('Parse AI Creative Output').item.json.platforms, platform: $('Parse AI Creative Output').item.json.platform, target_page_name: $('Parse AI Creative Output').item.json.target_page_name, account_id: $('Parse AI Creative Output').item.json.account_id, post_type: 'reels', title: $('Parse AI Creative Output').item.json.video_title, caption: $('Parse AI Creative Output').item.json.caption, file_id: $('Save Temp Video to Files Modal').item.json.file_id, publish_now: true, sync_publish: true }) }}",
+        "jsonBody": "={{ JSON.stringify({ target_accounts: $('Parse AI Creative Output').item.json.target_accounts, platforms: $('Parse AI Creative Output').item.json.platforms, platform: $('Parse AI Creative Output').item.json.platform, target_page_name: $('Parse AI Creative Output').item.json.target_page_name, account_id: $('Parse AI Creative Output').item.json.account_id, post_type: 'reels', title: $('Parse AI Creative Output').item.json.video_title, caption: $('Parse AI Creative Output').item.json.caption, file_id: $('Resolve Saved Temp File').item.json.file_id, publish_now: true, sync_publish: true }) }}",
         "options": {}
       },
       "id": "node-asmr-publish-now",
       "name": "Publish Reel to Selected Social Pages",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [2300, 190],
+      "position": [2700, 190],
       "continueOnFail": true
     },
     {
@@ -233,12 +301,12 @@
       "name": "IF Social Publish Succeeded?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [2560, 190]
+      "position": [2960, 190]
     },
     {
       "parameters": {
         "method": "DELETE",
-        "url": "=https://glennbot.2.29.196.54.sslip.io/api/v1/files/{{ $('Save Temp Video to Files Modal').item.json.file_id }}",
+        "url": "=https://glennbot.2.29.196.54.sslip.io/api/v1/files/{{ $('Resolve Saved Temp File').item.json.file_id }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -254,31 +322,31 @@
       "name": "Delete Temp Video from Files Modal",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [2840, 120]
+      "position": [3240, 120]
     },
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ JSON.stringify({ status: 'success', mode: 'post_now', published: true, temp_file_deleted: true, file_id: $('Save Temp Video to Files Modal').item.json.file_id, video_title: $('Parse AI Creative Output').item.json.video_title, target_accounts: $('Parse AI Creative Output').item.json.target_accounts, target_summary: $('Parse AI Creative Output').item.json.target_summary }) }}",
+        "responseBody": "={{ JSON.stringify({ status: 'success', mode: 'post_now', published: true, temp_file_deleted: true, ffmpeg_used: $('Resolve Saved Temp File').item.json.ffmpeg_used, clip_count: $('Resolve Saved Temp File').item.json.clip_count, file_id: $('Resolve Saved Temp File').item.json.file_id, video_title: $('Parse AI Creative Output').item.json.video_title, target_accounts: $('Parse AI Creative Output').item.json.target_accounts, target_summary: $('Parse AI Creative Output').item.json.target_summary }) }}",
         "options": {}
       },
       "id": "node-asmr-respond-published",
       "name": "Respond Published & Cleaned",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [3100, 120]
+      "position": [3500, 120]
     },
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ JSON.stringify({ status: 'error', mode: 'post_now', published: false, temp_file_deleted: false, file_id: $('Save Temp Video to Files Modal').item.json.file_id, target_accounts: $('Parse AI Creative Output').item.json.target_accounts, message: 'One or more social publishes failed; temporary video was safely kept in Files Modal.' }) }}",
+        "responseBody": "={{ JSON.stringify({ status: 'error', mode: 'post_now', published: false, temp_file_deleted: false, ffmpeg_used: $('Resolve Saved Temp File').item.json.ffmpeg_used, file_id: $('Resolve Saved Temp File').item.json.file_id, target_accounts: $('Parse AI Creative Output').item.json.target_accounts, message: 'One or more social publishes failed; temporary video was safely kept in Files Modal.' }) }}",
         "options": {}
       },
       "id": "node-asmr-respond-publish-failed",
       "name": "Respond Publish Failed (Temp Kept)",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [2840, 270]
+      "position": [3240, 270]
     },
     {
       "parameters": {
@@ -299,26 +367,26 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ target_accounts: $('Parse AI Creative Output').item.json.target_accounts, platforms: $('Parse AI Creative Output').item.json.platforms, platform: $('Parse AI Creative Output').item.json.platform, target_page_name: $('Parse AI Creative Output').item.json.target_page_name, account_id: $('Parse AI Creative Output').item.json.account_id, post_type: 'reels', title: $('Parse AI Creative Output').item.json.video_title, caption: $('Parse AI Creative Output').item.json.caption, file_id: $('Save Temp Video to Files Modal').item.json.file_id, auto_delete_file_id: $('Save Temp Video to Files Modal').item.json.file_id, date: $('Parse AI Creative Output').item.json.date, time: $('Parse AI Creative Output').item.json.time, timezone: $('Parse AI Creative Output').item.json.timezone, publish_now: false }) }}",
+        "jsonBody": "={{ JSON.stringify({ target_accounts: $('Parse AI Creative Output').item.json.target_accounts, platforms: $('Parse AI Creative Output').item.json.platforms, platform: $('Parse AI Creative Output').item.json.platform, target_page_name: $('Parse AI Creative Output').item.json.target_page_name, account_id: $('Parse AI Creative Output').item.json.account_id, post_type: 'reels', title: $('Parse AI Creative Output').item.json.video_title, caption: $('Parse AI Creative Output').item.json.caption, file_id: $('Resolve Saved Temp File').item.json.file_id, auto_delete_file_id: $('Resolve Saved Temp File').item.json.file_id, date: $('Parse AI Creative Output').item.json.date, time: $('Parse AI Creative Output').item.json.time, timezone: $('Parse AI Creative Output').item.json.timezone, publish_now: false }) }}",
         "options": {}
       },
       "id": "node-asmr-schedule-later",
       "name": "Schedule in Create Post Queue",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [2300, 460]
+      "position": [2700, 460]
     },
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ JSON.stringify({ status: 'success', mode: 'post_later', scheduled: true, auto_delete_after_publish: true, file_id: $('Save Temp Video to Files Modal').item.json.file_id, video_title: $('Parse AI Creative Output').item.json.video_title, date: $('Parse AI Creative Output').item.json.date, time: $('Parse AI Creative Output').item.json.time, timezone: $('Parse AI Creative Output').item.json.timezone, target_accounts: $('Parse AI Creative Output').item.json.target_accounts, target_summary: $('Parse AI Creative Output').item.json.target_summary }) }}",
+        "responseBody": "={{ JSON.stringify({ status: 'success', mode: 'post_later', scheduled: true, auto_delete_after_publish: true, ffmpeg_used: $('Resolve Saved Temp File').item.json.ffmpeg_used, clip_count: $('Resolve Saved Temp File').item.json.clip_count, file_id: $('Resolve Saved Temp File').item.json.file_id, video_title: $('Parse AI Creative Output').item.json.video_title, date: $('Parse AI Creative Output').item.json.date, time: $('Parse AI Creative Output').item.json.time, timezone: $('Parse AI Creative Output').item.json.timezone, target_accounts: $('Parse AI Creative Output').item.json.target_accounts, target_summary: $('Parse AI Creative Output').item.json.target_summary }) }}",
         "options": {}
       },
       "id": "node-asmr-respond-scheduled",
       "name": "Respond Scheduled (Auto-Delete On Publish)",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [2560, 460]
+      "position": [2960, 460]
     }
   ],
   "connections": {
@@ -381,6 +449,24 @@
       "main": [
         [
           {
+            "node": "IF Multiple Clips (Use FFmpeg)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Multiple Clips (Use FFmpeg)?": {
+      "main": [
+        [
+          {
+            "node": "FFmpeg Stitch Clips to Files Modal",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
             "node": "Save Temp Video to Files Modal",
             "type": "main",
             "index": 0
@@ -388,7 +474,29 @@
         ]
       ]
     },
+    "FFmpeg Stitch Clips to Files Modal": {
+      "main": [
+        [
+          {
+            "node": "Resolve Saved Temp File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Save Temp Video to Files Modal": {
+      "main": [
+        [
+          {
+            "node": "Resolve Saved Temp File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Saved Temp File": {
       "main": [
         [
           {

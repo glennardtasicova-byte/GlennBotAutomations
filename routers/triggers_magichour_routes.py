@@ -1,7 +1,9 @@
 import os
+import shutil
 import time
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -189,7 +191,7 @@ def magic_hour_get_account_sync() -> Dict[str, Any]:
         }
 
 
-def magic_hour_create_text_to_video_sync(body: Dict[str, Any]) -> Dict[str, Any]:
+def _magic_hour_create_single_clip_sync(body: Dict[str, Any]) -> Dict[str, Any]:
     prompt_val = str(
         body.get("prompt")
         or (body.get("style") or {}).get("prompt")
@@ -275,6 +277,8 @@ def magic_hour_create_text_to_video_sync(body: Dict[str, Any]) -> Dict[str, Any]
             "status": "success",
             "project_id": project_id,
             "id": project_id,
+            "project_ids": [project_id],
+            "clip_count": 1,
             "credits_charged": data.get("credits_charged"),
             "estimated_frame_cost": data.get("estimated_frame_cost"),
             "model": model_val,
@@ -289,6 +293,63 @@ def magic_hour_create_text_to_video_sync(body: Dict[str, Any]) -> Dict[str, Any]
         return out_obj
     except Exception as exc:
         return {"status": "error", "message": f"Magic Hour request exception: {exc}"}
+
+
+def magic_hour_create_text_to_video_sync(body: Dict[str, Any]) -> Dict[str, Any]:
+    raw_prompts = body.get("clip_prompts") or body.get("prompts")
+    clip_prompts: List[str] = []
+    if isinstance(raw_prompts, list):
+        clip_prompts = [str(p or "").strip() for p in raw_prompts if str(p or "").strip()][:4]
+
+    if len(clip_prompts) <= 1:
+        single_body = dict(body)
+        if len(clip_prompts) == 1 and not str(single_body.get("prompt") or "").strip():
+            single_body["prompt"] = clip_prompts[0]
+        return _magic_hour_create_single_clip_sync(single_body)
+
+    base_name = str(body.get("name") or f"GlennBot ASMR {datetime.now(MANILA_TZ).strftime('%Y%m%d_%H%M%S')}").strip()[:100]
+
+    def _run_one(idx_prompt):
+        idx, p_text = idx_prompt
+        clip_body = dict(body)
+        clip_body.pop("clip_prompts", None)
+        clip_body.pop("prompts", None)
+        clip_body["prompt"] = p_text
+        clip_body["name"] = f"{base_name} [Clip {idx + 1}/{len(clip_prompts)}]"[:120]
+        return idx, _magic_hour_create_single_clip_sync(clip_body)
+
+    results_by_idx: Dict[int, Dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=min(len(clip_prompts), 4)) as pool:
+        for idx, res in pool.map(_run_one, list(enumerate(clip_prompts))):
+            results_by_idx[idx] = res
+
+    ordered = [results_by_idx[i] for i in range(len(clip_prompts))]
+    failed = [r for r in ordered if r.get("status") != "success"]
+    if failed:
+        first_err = failed[0]
+        return {
+            "status": "error",
+            "http_status": first_err.get("http_status") or 400,
+            "message": f"Batch Magic Hour render failed ({len(failed)}/{len(clip_prompts)} clips failed): {first_err.get('message')}",
+            "clips": ordered,
+        }
+
+    project_ids = [str(r.get("project_id") or r.get("id") or "") for r in ordered]
+    total_credits = sum(int(r.get("credits_charged") or 0) for r in ordered if r.get("credits_charged") is not None)
+    return {
+        "status": "success",
+        "project_id": project_ids[0],
+        "id": project_ids[0],
+        "project_ids": project_ids,
+        "clip_count": len(project_ids),
+        "credits_charged": total_credits or None,
+        "model": ordered[0].get("model"),
+        "resolution": ordered[0].get("resolution"),
+        "aspect_ratio": ordered[0].get("aspect_ratio"),
+        "end_seconds": ordered[0].get("end_seconds"),
+        "audio": ordered[0].get("audio"),
+        "clips": ordered,
+    }
 
 
 def magic_hour_get_video_project_sync(project_id: str) -> Dict[str, Any]:
@@ -343,7 +404,7 @@ def magic_hour_get_video_project_sync(project_id: str) -> Dict[str, Any]:
         return {"status": "error", "project_id": clean_id, "message": f"Magic Hour status exception: {exc}"}
 
 
-def magic_hour_wait_for_video_sync(body: Dict[str, Any]) -> Dict[str, Any]:
+def _magic_hour_wait_single_video_sync(body: Dict[str, Any]) -> Dict[str, Any]:
     project_id = str(body.get("project_id") or body.get("id") or "").strip()
     if not project_id:
         return {"status": "error", "message": "Missing 'project_id' for Magic Hour render wait."}
@@ -358,20 +419,23 @@ def magic_hour_wait_for_video_sync(body: Dict[str, Any]) -> Dict[str, Any]:
 
     started = time.time()
     polls = 0
-    last_state: Dict[str, Any] = {}
     while True:
         polls += 1
         st = magic_hour_get_video_project_sync(project_id)
-        last_state = st
         if st.get("status") != "success":
             return {**st, "polls": polls, "elapsed_seconds": round(time.time() - started, 2)}
         if st.get("complete") and st.get("download_url"):
+            dl_u = str(st.get("download_url") or "")
             return {
                 "status": "success",
                 "project_id": project_id,
+                "project_ids": [project_id],
                 "render_status": "complete",
                 "complete": True,
-                "download_url": st.get("download_url"),
+                "download_url": dl_u,
+                "download_urls": [dl_u],
+                "clip_count": 1,
+                "use_ffmpeg": False,
                 "expires_at": st.get("expires_at") or "",
                 "polls": polls,
                 "elapsed_seconds": round(time.time() - started, 2),
@@ -398,6 +462,64 @@ def magic_hour_wait_for_video_sync(body: Dict[str, Any]) -> Dict[str, Any]:
                 "elapsed_seconds": round(elapsed, 2),
             }
         time.sleep(min(poll_interval, max(0.2, max_wait - elapsed)))
+
+
+def magic_hour_wait_for_video_sync(body: Dict[str, Any]) -> Dict[str, Any]:
+    raw_ids = body.get("project_ids")
+    project_ids: List[str] = []
+    if isinstance(raw_ids, list):
+        project_ids = [str(pid or "").strip() for pid in raw_ids if str(pid or "").strip()][:4]
+
+    if len(project_ids) <= 1:
+        single_body = dict(body)
+        if len(project_ids) == 1 and not str(single_body.get("project_id") or single_body.get("id") or "").strip():
+            single_body["project_id"] = project_ids[0]
+        return _magic_hour_wait_single_video_sync(single_body)
+
+    started = time.time()
+
+    def _wait_one(idx_pid):
+        idx, pid = idx_pid
+        b = dict(body)
+        b.pop("project_ids", None)
+        b["project_id"] = pid
+        return idx, _magic_hour_wait_single_video_sync(b)
+
+    results_by_idx: Dict[int, Dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=min(len(project_ids), 4)) as pool:
+        for idx, res in pool.map(_wait_one, list(enumerate(project_ids))):
+            results_by_idx[idx] = res
+
+    ordered = [results_by_idx[i] for i in range(len(project_ids))]
+    failed = [r for r in ordered if r.get("status") != "success" or not r.get("download_url")]
+    if failed:
+        first_err = failed[0]
+        return {
+            "status": "error",
+            "project_ids": project_ids,
+            "render_status": first_err.get("render_status") or "error",
+            "complete": False,
+            "message": f"Batch Magic Hour render wait failed ({len(failed)}/{len(project_ids)} clips failed): {first_err.get('message')}",
+            "clips": ordered,
+            "elapsed_seconds": round(time.time() - started, 2),
+        }
+
+    download_urls = [str(r.get("download_url") or "") for r in ordered]
+    total_polls = sum(int(r.get("polls") or 0) for r in ordered)
+    return {
+        "status": "success",
+        "project_id": project_ids[0],
+        "project_ids": project_ids,
+        "render_status": "complete",
+        "complete": True,
+        "download_url": download_urls[0],
+        "download_urls": download_urls,
+        "clip_count": len(download_urls),
+        "use_ffmpeg": len(download_urls) >= 2,
+        "polls": total_polls,
+        "elapsed_seconds": round(time.time() - started, 2),
+        "clips": ordered,
+    }
 
 
 @router.get("/api/v1/magichour/account")
@@ -604,6 +726,9 @@ async def api_get_triggers_config(request: Request, check_credits: bool = True):
             "resolutions": ["480p", "720p", "1080p"],
             "default_model": "minimax-h3",
             "default_resolution": "480p",
+            "default_clip_count": 1,
+            "max_clip_count": 4,
+            "ffmpeg_available": bool(shutil.which("ffmpeg")),
             "default_timezone": "Asia/Manila",
             "recent_executions": recent_execs,
         }
@@ -705,6 +830,23 @@ async def api_run_asmr_video_trigger(request: Request):
         duration_seconds = max(3, min(int(float(body.get("duration_seconds") or 10)), 20))
     except Exception:
         duration_seconds = 10
+    try:
+        clip_count = max(1, min(int(float(body.get("clip_count") or 1)), 4))
+    except Exception:
+        clip_count = 1
+
+    if clip_count >= 2 and not shutil.which("ffmpeg"):
+        return JSONResponse(
+            {
+                "status": "error",
+                "missing_ffmpeg": True,
+                "message": (
+                    f"FFmpeg is required to stitch {clip_count} clips together, but 'ffmpeg' is not installed on this server yet. "
+                    "Install FFmpeg (`sudo apt update && sudo apt install -y ffmpeg`) or set Video Clips to 1 (no FFmpeg needed)."
+                ),
+            },
+            status_code=400,
+        )
 
     if not _get_magic_hour_api_key():
         return JSONResponse(
@@ -755,6 +897,8 @@ async def api_run_asmr_video_trigger(request: Request):
             "resolution": resolution_val,
             "aspect_ratio": "9:16",
             "duration_seconds": duration_seconds,
+            "clip_count": clip_count,
+            "use_ffmpeg": clip_count >= 2,
             "audio": model_val.lower() != "wan-2.2",
         }
 
@@ -768,6 +912,7 @@ async def api_run_asmr_video_trigger(request: Request):
                     "mode": mode,
                     "target_page_name": target_summary,
                     "target_accounts": target_accounts,
+                    "clip_count": clip_count,
                     "scheduled_label": f"{date_val} {time_val[:5]} ({tz_val})" if mode == "post_later" else "Immediate (Post Now)",
                     "status": "running",
                     "started_at": now_manila.strftime("%b %d, %H:%M:%S GMT+8"),
@@ -779,6 +924,7 @@ async def api_run_asmr_video_trigger(request: Request):
         from routers.internal_api_routes import _dispatch_outbound_n8n_webhook_async
         _dispatch_outbound_n8n_webhook_async("trigger.asmr_video", event_payload)
 
+        clip_note = f"{clip_count}×{duration_seconds}s FFmpeg stitched" if clip_count >= 2 else f"1×{duration_seconds}s (No FFmpeg)"
         return (
             200,
             {
@@ -791,10 +937,12 @@ async def api_run_asmr_video_trigger(request: Request):
                 "target_accounts": target_accounts,
                 "target_page_name": target_page_name,
                 "target_summary": target_summary,
+                "clip_count": clip_count,
+                "use_ffmpeg": clip_count >= 2,
                 "scheduled_label": f"{date_val} {time_val[:5]} ({tz_val})" if mode == "post_later" else "Immediate (Post Now)",
                 "message": (
                     f"Triggered Pure-JSON ASMR workflow ({'Post Now' if mode == 'post_now' else f'Post Later: {date_val} {time_val[:5]} {tz_val}'}) "
-                    f"for {len(target_accounts)} social page(s)! Track live node-by-node progress in Automations → Executions."
+                    f"[{clip_note}] for {len(target_accounts)} social page(s)! Track live progress in Automations → Executions."
                 ),
             },
         )
