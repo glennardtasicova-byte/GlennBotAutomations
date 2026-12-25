@@ -5,6 +5,22 @@
  let _triggersDefaultPrompt = '';
  let _triggersLastConfig = null;
  let _triggersPollTimer = null;
+ let _triggersSocialPages = [];
+ let _triggersSelectedPageKeys = new Set();
+ let _triggersPagesInitialized = false;
+
+ const PLATFORM_META = {
+  facebook: { label: 'Facebook', short: 'FB', icon: 'fab fa-facebook', colorClass: 'text-blue-400' },
+  instagram: { label: 'Instagram', short: 'IG', icon: 'fab fa-instagram', colorClass: 'text-pink-400' },
+  youtube: { label: 'YouTube', short: 'YT', icon: 'fab fa-youtube', colorClass: 'text-rose-400' },
+ };
+
+ function getSocialPageKey(page) {
+  const plat = String((page && page.platform) || 'facebook').trim().toLowerCase();
+  const aid = String((page && page.account_id) || '').trim();
+  const name = String((page && page.account_name) || '').trim().toLowerCase();
+  return `${plat}::${aid || name}`;
+ }
 
  function isStrictTriggersAdmin(userObj) {
   const u = userObj || window.gbCurrentAuthUser;
@@ -64,6 +80,193 @@
   box.textContent = message;
   box.classList.remove('hidden');
  }
+
+ function setTriggersPagesMenuOpen(isOpen) {
+  const menu = document.getElementById('triggers-asmr-pages-menu');
+  const btn = document.getElementById('triggers-asmr-pages-btn');
+  const chev = document.getElementById('triggers-asmr-pages-chevron');
+  if (!menu || !btn) return;
+  if (isOpen) {
+   menu.classList.remove('hidden');
+   btn.setAttribute('aria-expanded', 'true');
+   if (chev) chev.classList.add('rotate-180');
+  } else {
+   menu.classList.add('hidden');
+   btn.setAttribute('aria-expanded', 'false');
+   if (chev) chev.classList.remove('rotate-180');
+  }
+ }
+
+ function toggleTriggersPagesMenu() {
+  const menu = document.getElementById('triggers-asmr-pages-menu');
+  if (!menu) return;
+  setTriggersPagesMenuOpen(menu.classList.contains('hidden'));
+ }
+
+ function getSelectedTriggerSocialPages() {
+  return _triggersSocialPages.filter(p => _triggersSelectedPageKeys.has(getSocialPageKey(p)));
+ }
+
+ function updateTriggersPagesSummaryUI() {
+  const btnLabel = document.getElementById('triggers-asmr-pages-btn-label');
+  const topSummary = document.getElementById('triggers-social-pages-summary');
+  const countEl = document.getElementById('triggers-asmr-pages-count');
+  const selected = getSelectedTriggerSocialPages();
+  const total = _triggersSocialPages.length;
+
+  if (countEl) {
+   countEl.textContent = `${selected.length} of ${total} selected`;
+  }
+
+  let buttonText = 'Select pages...';
+  let summaryText = 'None selected';
+
+  if (total === 0) {
+   buttonText = 'No connected FB/IG/YT pages';
+   summaryText = 'No connected pages';
+  } else if (selected.length === 0) {
+   buttonText = '0 pages selected';
+   summaryText = '0 pages selected';
+  } else if (selected.length === 1) {
+   const p = selected[0];
+   const meta = PLATFORM_META[p.platform] || { short: String(p.platform || '').toUpperCase() };
+   buttonText = `${p.account_name} (${meta.short})`;
+   summaryText = `${p.account_name} (${meta.short})`;
+  } else {
+   const platShorts = [];
+   selected.forEach(p => {
+    const sh = (PLATFORM_META[p.platform] && PLATFORM_META[p.platform].short) || String(p.platform || '').toUpperCase();
+    if (!platShorts.includes(sh)) platShorts.push(sh);
+   });
+   buttonText = `${selected.length} pages (${platShorts.join(', ')})`;
+   summaryText = `${selected.length} pages · ${selected.map(p => p.account_name).join(', ')}`;
+  }
+
+  if (btnLabel) {
+   btnLabel.textContent = buttonText;
+   btnLabel.title = summaryText;
+  }
+  if (topSummary) {
+   topSummary.textContent = summaryText;
+   topSummary.title = summaryText;
+  }
+ }
+
+ function renderTriggerSocialPagesList() {
+  const listEl = document.getElementById('triggers-asmr-pages-list');
+  if (!listEl) return;
+
+  if (!_triggersSocialPages.length) {
+   listEl.innerHTML = `
+    <div class="px-3.5 py-4 text-xs text-slate-400 leading-relaxed">
+     No connected Facebook, Instagram, or YouTube pages detected yet. Connect accounts in <span class="text-slate-200 font-medium">Create Post → Connected Accounts</span>, then click <span class="text-slate-200 font-medium">Refresh</span>.
+    </div>`;
+   updateTriggersPagesSummaryUI();
+   return;
+  }
+
+  listEl.innerHTML = _triggersSocialPages.map((page, idx) => {
+   const key = getSocialPageKey(page);
+   const checked = _triggersSelectedPageKeys.has(key);
+   const plat = String(page.platform || 'facebook').toLowerCase();
+   const meta = PLATFORM_META[plat] || { label: plat, short: plat.toUpperCase(), icon: 'fas fa-share-alt', colorClass: 'text-slate-300' };
+   const nameSafe = escHtml(page.account_name || `${meta.label} Page`);
+   const keyAttr = escHtml(key);
+   const cbId = `triggers-social-page-cb-${idx}`;
+   return `
+    <label for="${cbId}" class="flex items-center gap-2.5 px-3 py-2.5 hover:bg-slate-900/90 transition-colors cursor-pointer select-none">
+     <input id="${cbId}" type="checkbox" data-page-key="${keyAttr}" ${checked ? 'checked' : ''} onchange="toggleTriggerSocialPage(this.getAttribute('data-page-key'), this.checked)" class="w-3.5 h-3.5 rounded border-slate-600 bg-slate-900 text-gb-cyan focus:ring-gb-cyan focus:ring-offset-0 shrink-0 cursor-pointer accent-cyan-400">
+     <i class="${meta.icon} ${meta.colorClass} text-sm w-4 text-center shrink-0" aria-hidden="true"></i>
+     <span class="min-w-0 flex-1">
+      <span class="block text-xs text-slate-100 font-medium truncate">${nameSafe}</span>
+      <span class="block text-[10px] text-slate-400">${escHtml(meta.label)}</span>
+     </span>
+    </label>
+   `;
+  }).join('');
+
+  updateTriggersPagesSummaryUI();
+ }
+
+ function syncTriggersSocialPages(rawPages) {
+  const incoming = Array.isArray(rawPages) ? rawPages : [];
+  const normalized = [];
+  const seen = new Set();
+  incoming.forEach(item => {
+   if (!item || typeof item !== 'object') return;
+   const plat = String(item.platform || 'facebook').trim().toLowerCase();
+   if (!PLATFORM_META[plat]) return;
+   const accountId = String(item.account_id || '').trim();
+   const accountName = String(item.account_name || '').trim() || `${PLATFORM_META[plat].label} Account`;
+   const rec = {
+    platform: plat,
+    account_id: accountId,
+    account_name: accountName,
+    is_default_glennbot: Boolean(item.is_default_glennbot),
+   };
+   const key = getSocialPageKey(rec);
+   if (seen.has(key)) return;
+   seen.add(key);
+   normalized.push(rec);
+  });
+
+  _triggersSocialPages = normalized;
+  const liveKeys = new Set(normalized.map(getSocialPageKey));
+
+  // Prune any previously ticked accounts that have since been disconnected
+  Array.from(_triggersSelectedPageKeys).forEach(k => {
+   if (!liveKeys.has(k)) _triggersSelectedPageKeys.delete(k);
+  });
+
+  // On initial load (when nothing is selected yet), pre-tick default GlennBot Automations or first connected page
+  if (!_triggersPagesInitialized && normalized.length > 0 && _triggersSelectedPageKeys.size === 0) {
+   const defPage = normalized.find(p => p.is_default_glennbot) || normalized[0];
+   if (defPage) _triggersSelectedPageKeys.add(getSocialPageKey(defPage));
+   _triggersPagesInitialized = true;
+  } else if (normalized.length > 0 && _triggersPagesInitialized && _triggersSelectedPageKeys.size === 0 && !document.getElementById('triggers-asmr-pages-menu')?.classList.contains('hidden')) {
+   // Respect explicit user Clear while menu is open
+  }
+
+  renderTriggerSocialPagesList();
+ }
+
+ function toggleTriggerSocialPage(pageKey, isChecked) {
+  const key = String(pageKey || '').trim();
+  if (!key) return;
+  if (isChecked) {
+   _triggersSelectedPageKeys.add(key);
+  } else {
+   _triggersSelectedPageKeys.delete(key);
+  }
+  updateTriggersPagesSummaryUI();
+ }
+
+ function selectAllTriggerSocialPages() {
+  _triggersSocialPages.forEach(p => _triggersSelectedPageKeys.add(getSocialPageKey(p)));
+  _triggersPagesInitialized = true;
+  renderTriggerSocialPagesList();
+ }
+
+ function clearAllTriggerSocialPages() {
+  _triggersSelectedPageKeys.clear();
+  _triggersPagesInitialized = true;
+  renderTriggerSocialPagesList();
+ }
+
+ document.addEventListener('click', function (ev) {
+  const wrap = document.getElementById('triggers-asmr-pages-dropdown');
+  const menu = document.getElementById('triggers-asmr-pages-menu');
+  if (!wrap || !menu || menu.classList.contains('hidden')) return;
+  if (!wrap.contains(ev.target)) {
+   setTriggersPagesMenuOpen(false);
+  }
+ });
+
+ document.addEventListener('keydown', function (ev) {
+  if (ev.key === 'Escape') {
+   setTriggersPagesMenuOpen(false);
+  }
+ });
 
  function renderRecentTriggerRuns(runs) {
   const listEl = document.getElementById('triggers-recent-runs-list');
@@ -136,30 +339,10 @@
    }
   }
 
-  const pageSelect = document.getElementById('triggers-asmr-fb-page');
-  const pageSummary = document.getElementById('triggers-fb-page-summary');
-  const pages = Array.isArray(data.facebook_pages) ? data.facebook_pages : [];
-  if (pageSelect) {
-   const prevVal = pageSelect.value;
-   if (pages.length) {
-    pageSelect.innerHTML = pages.map(p => {
-     const label = escHtml(p.account_name || 'Facebook Page');
-     const val = escHtml(p.account_id || p.account_name || 'GlennBot Automations');
-     const sel = p.is_default_glennbot ? 'selected' : '';
-     return `<option value="${val}" data-page-name="${label}" class="bg-slate-900 text-white" ${sel}>${label}</option>`;
-    }).join('');
-    if (prevVal && Array.from(pageSelect.options).some(o => o.value === prevVal)) {
-     pageSelect.value = prevVal;
-    }
-    const selOpt = pageSelect.options[pageSelect.selectedIndex];
-    if (pageSummary && selOpt) {
-     pageSummary.textContent = selOpt.getAttribute('data-page-name') || selOpt.textContent || 'GlennBot Automations';
-    }
-   } else {
-    pageSelect.innerHTML = '<option value="" data-page-name="GlennBot Automations" class="bg-slate-900 text-white" selected>GlennBot Automations</option>';
-    if (pageSummary) pageSummary.textContent = 'GlennBot Automations';
-   }
-  }
+  const livePages = Array.isArray(data.social_pages)
+   ? data.social_pages
+   : (Array.isArray(data.facebook_pages) ? data.facebook_pages : []);
+  syncTriggersSocialPages(livePages);
 
   if (data.default_prompt) {
    _triggersDefaultPrompt = String(data.default_prompt);
@@ -249,7 +432,6 @@
    return;
   }
   const cleanMode = mode === 'post_later' ? 'post_later' : 'post_now';
-  const pageSelect = document.getElementById('triggers-asmr-fb-page');
   const modelSelect = document.getElementById('triggers-asmr-model');
   const resSelect = document.getElementById('triggers-asmr-resolution');
   const durInput = document.getElementById('triggers-asmr-duration');
@@ -258,9 +440,21 @@
   const timeInput = document.getElementById('triggers-asmr-time');
   const tzSelect = document.getElementById('triggers-asmr-timezone');
 
-  const selectedOpt = pageSelect && pageSelect.options[pageSelect.selectedIndex];
-  const accountId = pageSelect ? String(pageSelect.value || '').trim() : '';
-  const targetPageName = (selectedOpt && selectedOpt.getAttribute('data-page-name')) || 'GlennBot Automations';
+  const selectedPages = getSelectedTriggerSocialPages();
+  if (!selectedPages.length) {
+   showTriggersFeedback('error', 'Please tick at least one Social Media Page (Facebook, Instagram, or YouTube) before triggering.');
+   setTimeout(() => setTriggersPagesMenuOpen(true), 0);
+   return;
+  }
+  setTriggersPagesMenuOpen(false);
+
+  const primaryPage = selectedPages[0];
+  const targetAccountsPayload = selectedPages.map(p => ({
+   platform: p.platform,
+   account_id: p.account_id || '',
+   account_name: p.account_name || '',
+  }));
+
   const promptVal = promptEl ? String(promptEl.value || '').trim() : '';
   if (!promptVal) {
    showTriggersFeedback('error', 'Please enter a Text-to-Video prompt before triggering.');
@@ -288,8 +482,10 @@
   try {
    const payload = {
     mode: cleanMode,
-    target_page_name: targetPageName,
-    account_id: accountId === targetPageName ? '' : accountId,
+    target_accounts: targetAccountsPayload,
+    target_page_name: primaryPage.account_name || 'GlennBot Automations',
+    account_id: primaryPage.account_id || '',
+    platform: primaryPage.platform || 'facebook',
     model: modelSelect ? modelSelect.value : 'minimax-h3',
     resolution: resSelect ? resSelect.value : '480p',
     duration_seconds: durInput ? Number(durInput.value || 10) : 10,
@@ -352,4 +548,8 @@
  window.resetAsmrDefaultPrompt = resetAsmrDefaultPrompt;
  window.runAsmrVideoTrigger = runAsmrVideoTrigger;
  window.openAsmrWorkflowInAutomations = openAsmrWorkflowInAutomations;
+ window.toggleTriggersPagesMenu = toggleTriggersPagesMenu;
+ window.toggleTriggerSocialPage = toggleTriggerSocialPage;
+ window.selectAllTriggerSocialPages = selectAllTriggerSocialPages;
+ window.clearAllTriggerSocialPages = clearAllTriggerSocialPages;
 })();

@@ -71,8 +71,8 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
             "Magic Hour Wait For Render",
             "Save Temp Video to Files Modal",
             "IF Post Now or Post Later?",
-            "Publish Reel to GlennBot Automations FB Page",
-            "IF Facebook Publish Succeeded?",
+            "Publish Reel to Selected Social Pages",
+            "IF Social Publish Succeeded?",
             "Delete Temp Video from Files Modal",
             "Schedule in Create Post Queue",
         ):
@@ -85,7 +85,7 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
         self.assertTrue(analysis["events"].get("trigger.asmr_video"), "Webhook path must auto-detect trigger.asmr_video")
         self.assertEqual(_canonical_automation_slot({"workflow_json": wf}), "glennbot_asmr_magichour_autopost")
 
-        # Verify credential injection preserves POST /api/v1/files/import-url and DELETE /api/v1/files/{id}
+        # Verify credential injection preserves POST /api/v1/files/import-url, DELETE /api/v1/files/{id}, and target_accounts
         # AND heals previously clobbered GET copies cleanly
         broken_copy = json.loads(json.dumps(wf))
         for nd in broken_copy["nodes"]:
@@ -95,6 +95,8 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
         nodes_by_name = {n["name"]: n for n in healed["nodes"]}
         self.assertEqual(nodes_by_name["Save Temp Video to Files Modal"]["parameters"]["method"], "POST")
         self.assertEqual(nodes_by_name["Delete Temp Video from Files Modal"]["parameters"]["method"], "DELETE")
+        self.assertIn("target_accounts", nodes_by_name["Publish Reel to Selected Social Pages"]["parameters"].get("jsonBody", ""))
+        self.assertIn("target_accounts", nodes_by_name["Schedule in Create Post Queue"]["parameters"].get("jsonBody", ""))
 
     def test_03_strict_admin_only_rbac_for_triggers(self):
         from routers.settings_rbac_routes import _internal_api_admin_rbac_middleware
@@ -239,7 +241,7 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
             del_again = fr._delete_vault_file_internal(fid)
             self.assertEqual(del_again["status"], "not_found")
 
-    def test_06_e2e_pure_json_workflow_post_now_and_temp_cleanup(self):
+    def test_06_e2e_pure_json_workflow_post_now_multi_platform_and_temp_cleanup(self):
         from routers import automations_routes as ar
         from routers import files_routes as fr
         from routers import triggers_magichour_routes as tmr
@@ -255,9 +257,20 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
         ai_reply_json = json.dumps({
             "concept": "Slicing translucent obsidian crystal jelly cubes",
             "video_title": "Crisp Obsidian Crystal Jelly ASMR",
-            "caption": "Sound ON for pure macro crystal crunch!\nWait for the final slice.\n\n#ASMR #OddlySatisfying #GlennBotAutomations",
+            "caption": "Sound ON for pure macro crystal crunch!\nWait for the final slice.\n\n#ASMR #OddlySatisfying #Shorts",
             "video_prompt": "Selected Unique ASMR Concept: Slicing translucent obsidian crystal jelly cubes. " + tmr.DEFAULT_ASMR_TEXT_TO_VIDEO_PROMPT,
         })
+
+        connected_mock = [
+            {"platform": "facebook", "account_id": "fb_glennbot_01", "account_name": "GlennBot Automations"},
+            {"platform": "instagram", "account_id": "ig_glennbot_02", "account_name": "@glennbot.asmr"},
+            {"platform": "youtube", "account_id": "yt_glennbot_03", "account_name": "GlennBot ASMR Channel"},
+        ]
+        selected_targets = [
+            {"platform": "facebook", "account_id": "fb_glennbot_01", "account_name": "GlennBot Automations"},
+            {"platform": "instagram", "account_id": "ig_glennbot_02", "account_name": "@glennbot.asmr"},
+            {"platform": "youtube", "account_id": "yt_glennbot_03", "account_name": "GlennBot ASMR Channel"},
+        ]
 
         with patch.object(ar, "_execute_glennbot_ask_ai_core", return_value={"status": "success", "reply": ai_reply_json, "model": "gemini-test"}), \
              patch.object(tmr, "magic_hour_create_text_to_video_sync", return_value={"status": "success", "project_id": "mh_now_1", "id": "mh_now_1"}), \
@@ -266,7 +279,7 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
              patch.object(fr.HTTP_SESSION, "get", return_value=mock_dl_resp), \
              patch.object(fr, "is_gdrive_authorized", return_value=False), \
              patch.object(fr, "_save_files_vault_store", return_value=True), \
-             patch.object(ar, "refresh_connected_accounts_cache", return_value=[{"platform": "facebook", "account_id": "fb_glennbot_01", "account_name": "GlennBot Automations"}]), \
+             patch.object(ar, "refresh_connected_accounts_cache", return_value=connected_mock), \
              patch("routers.scheduler_routes._transfer_vault_file_to_zernio_media_item", return_value={"url": "https://media.zernio.com/asmr_now.mp4", "type": "video", "storage": "zernio"}), \
              patch("services.zernio_service.post_via_zernio", return_value=True) as m_pub, \
              patch.object(ar, "_dispatch_outbound_n8n_webhook_async", return_value=None), \
@@ -276,9 +289,9 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
                 "trigger.asmr_video",
                 {
                     "mode": "post_now",
-                    "target_page_name": "GlennBot Automations",
-                    "model": "ltx-2.5",
-                    "resolution": "720p",
+                    "target_accounts": selected_targets,
+                    "model": "minimax-h3",
+                    "resolution": "480p",
                     "duration_seconds": 10,
                     "prompt": tmr.DEFAULT_ASMR_TEXT_TO_VIDEO_PROMPT,
                 },
@@ -286,17 +299,20 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
             )
             self.assertEqual(res["status"], "success", msg=f"Trace: {res.get('trace')}")
             step_names = [s["node_name"] for s in res["trace"]]
-            self.assertIn("Publish Reel to GlennBot Automations FB Page", step_names)
+            self.assertIn("Publish Reel to Selected Social Pages", step_names)
             self.assertIn("Delete Temp Video from Files Modal", step_names)
             self.assertNotIn("Schedule in Create Post Queue", step_names)
-            m_pub.assert_called_once()
-            pub_args = m_pub.call_args.args
-            self.assertEqual(pub_args[1], "facebook")
-            self.assertEqual(pub_args[2], "fb_glennbot_01")
-            self.assertEqual(pub_args[3], "reels")
-            self.assertIn("Crisp Obsidian Crystal Jelly ASMR", pub_args[4])
+            self.assertEqual(m_pub.call_count, 3)
+            called_targets = [(c.args[1], c.args[2]) for c in m_pub.call_args_list]
+            self.assertEqual(
+                called_targets,
+                [("facebook", "fb_glennbot_01"), ("instagram", "ig_glennbot_02"), ("youtube", "yt_glennbot_03")],
+            )
+            # YouTube call must pass title separately in kwargs or arg 5
+            yt_call = m_pub.call_args_list[2]
+            self.assertEqual(yt_call.kwargs.get("title"), "Crisp Obsidian Crystal Jelly ASMR")
 
-            # Confirm temp file is ALREADY deleted from Files Modal store
+            # Confirm temp file is ALREADY deleted from Files Modal store after all 3 succeeded
             save_step = next(s for s in res["trace"] if s["node_name"] == "Save Temp Video to Files Modal")
             saved_out = json.loads(save_step["output_preview"]) if save_step["output_preview"].endswith("}") else {}
             saved_fid = saved_out.get("file_id")
@@ -304,7 +320,7 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
                 remaining_ids = {f.get("file_id") for f in (fr.FILES_VAULT_STORE.get("files") or [])}
                 self.assertNotIn(saved_fid, remaining_ids)
 
-    def test_07_e2e_pure_json_workflow_post_now_keeps_temp_file_on_publish_failure(self):
+    def test_07_e2e_pure_json_workflow_post_now_keeps_temp_file_on_partial_publish_failure(self):
         from routers import automations_routes as ar
         from routers import files_routes as fr
         from routers import triggers_magichour_routes as tmr
@@ -317,6 +333,12 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
         mock_dl_resp.headers = {"Content-Type": "video/mp4"}
         mock_dl_resp.iter_content.return_value = [b"\x00\x00\x00\x18ftypmp42e2e_fail_bytes"]
 
+        connected_mock = [
+            {"platform": "facebook", "account_id": "fb_glennbot_01", "account_name": "GlennBot Automations"},
+            {"platform": "instagram", "account_id": "ig_glennbot_02", "account_name": "@glennbot.asmr"},
+        ]
+
+        # Facebook succeeds (True), Instagram fails (False) -> published MUST be False & temp video KEPT!
         with patch.object(ar, "_execute_glennbot_ask_ai_core", return_value={"status": "success", "reply": "plain text fallback", "model": "gemini-test"}), \
              patch.object(tmr, "magic_hour_create_text_to_video_sync", return_value={"status": "success", "project_id": "mh_fail_1", "id": "mh_fail_1"}), \
              patch.object(tmr, "magic_hour_wait_for_video_sync", return_value={"status": "success", "project_id": "mh_fail_1", "render_status": "complete", "complete": True, "download_url": "https://cdn.magichour.ai/renders/e2e_fail.mp4", "polls": 1}), \
@@ -324,15 +346,15 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
              patch.object(fr.HTTP_SESSION, "get", return_value=mock_dl_resp), \
              patch.object(fr, "is_gdrive_authorized", return_value=False), \
              patch.object(fr, "_save_files_vault_store", return_value=True), \
-             patch.object(ar, "refresh_connected_accounts_cache", return_value=[{"platform": "facebook", "account_id": "fb_glennbot_01", "account_name": "GlennBot Automations"}]), \
+             patch.object(ar, "refresh_connected_accounts_cache", return_value=connected_mock), \
              patch("routers.scheduler_routes._transfer_vault_file_to_zernio_media_item", return_value={"url": "https://media.zernio.com/asmr_fail.mp4", "type": "video", "storage": "zernio"}), \
-             patch("services.zernio_service.post_via_zernio", return_value=False), \
+             patch("services.zernio_service.post_via_zernio", side_effect=[True, False]), \
              patch.object(ar, "_dispatch_outbound_n8n_webhook_async", return_value=None), \
              patch.object(ar, "_save_automations_canvas_state", return_value=True):
             res = ar._execute_n8n_workflow_json_natively(
                 wf_json,
                 "trigger.asmr_video",
-                {"mode": "post_now", "target_page_name": "GlennBot Automations"},
+                {"mode": "post_now", "target_accounts": connected_mock},
                 is_test_run=False,
             )
             step_names = [s["node_name"] for s in res["trace"]]
@@ -344,7 +366,7 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
             for kf in kept_files:
                 fr._delete_vault_file_internal(kf["file_id"])
 
-    def test_08_e2e_pure_json_workflow_post_later_keeps_temp_until_published(self):
+    def test_08_e2e_pure_json_workflow_post_later_multi_platform_defers_temp_delete_until_last_target(self):
         from core import database as db
         from routers import automations_routes as ar
         from routers import files_routes as fr
@@ -358,11 +380,16 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
         mock_dl_resp.headers = {"Content-Type": "video/mp4"}
         mock_dl_resp.iter_content.return_value = [b"\x00\x00\x00\x18ftypmp42e2e_later_bytes"]
 
-        scheduled_captured = {}
+        scheduled_record_ids = []
 
         def _fake_bg_schedule(record_id, *args, **kwargs):
-            scheduled_captured["record_id"] = record_id
-            scheduled_captured["args"] = args
+            scheduled_record_ids.append(record_id)
+
+        connected_mock = [
+            {"platform": "facebook", "account_id": "fb_glennbot_01", "account_name": "GlennBot Automations"},
+            {"platform": "instagram", "account_id": "ig_glennbot_02", "account_name": "@glennbot.asmr"},
+            {"platform": "youtube", "account_id": "yt_glennbot_03", "account_name": "GlennBot ASMR Channel"},
+        ]
 
         with patch.object(ar, "_execute_glennbot_ask_ai_core", return_value={"status": "success", "reply": '{"concept":"Honeycomb slice","video_title":"Golden Honeycomb ASMR","caption":"Pure crunch! #ASMR","video_prompt":"Selected Unique ASMR Concept: Honeycomb slice. ' + tmr.DEFAULT_ASMR_TEXT_TO_VIDEO_PROMPT.replace("\n", " ") + '"}', "model": "gemini-test"}), \
              patch.object(tmr, "magic_hour_create_text_to_video_sync", return_value={"status": "success", "project_id": "mh_later_1", "id": "mh_later_1"}), \
@@ -371,7 +398,7 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
              patch.object(fr.HTTP_SESSION, "get", return_value=mock_dl_resp), \
              patch.object(fr, "is_gdrive_authorized", return_value=False), \
              patch.object(fr, "_save_files_vault_store", return_value=True), \
-             patch.object(ar, "refresh_connected_accounts_cache", return_value=[{"platform": "facebook", "account_id": "fb_glennbot_01", "account_name": "GlennBot Automations"}]), \
+             patch.object(ar, "refresh_connected_accounts_cache", return_value=connected_mock), \
              patch.object(ar, "_process_schedule_payload_background", side_effect=_fake_bg_schedule), \
              patch.object(ar, "_dispatch_outbound_n8n_webhook_async", return_value=None), \
              patch.object(ar, "_save_automations_canvas_state", return_value=True), \
@@ -384,7 +411,7 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
                     "date": "2026-12-26",
                     "time": "19:30",
                     "timezone": "America/New_York",
-                    "target_page_name": "GlennBot Automations",
+                    "target_accounts": connected_mock,
                 },
                 is_test_run=False,
             )
@@ -393,26 +420,67 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
             self.assertIn("Schedule in Create Post Queue", step_names)
             self.assertNotIn("Delete Temp Video from Files Modal", step_names)
 
-            # Give daemon thread a tiny tick if needed
             import time as _t
-            for _ in range(20):
-                if "record_id" in scheduled_captured:
+            for _ in range(30):
+                if len(scheduled_record_ids) >= 3:
                     break
                 _t.sleep(0.02)
-            rec_id = scheduled_captured.get("record_id")
-            self.assertTrue(rec_id, "Scheduled post record_id should be queued")
-            temp_fid = db.get_scheduled_post_auto_delete_file(rec_id)
-            self.assertTrue(temp_fid, "Scheduled post must register auto_delete_file_id")
+            self.assertEqual(len(scheduled_record_ids), 3, "All 3 social platforms should be queued")
+            temp_fids = [db.get_scheduled_post_auto_delete_file(rid) for rid in scheduled_record_ids]
+            self.assertTrue(all(temp_fids) and len(set(temp_fids)) == 1, "All 3 queued posts must share the same temp file_id")
+            temp_fid = temp_fids[0]
 
-            # While waiting, temp file MUST still exist in Files Modal!
-            vault_ids_before = {f.get("file_id") for f in (fr.FILES_VAULT_STORE.get("files") or [])}
-            self.assertIn(temp_fid, vault_ids_before)
+            # While waiting, temp file MUST exist
+            self.assertIn(temp_fid, {f.get("file_id") for f in (fr.FILES_VAULT_STORE.get("files") or [])})
 
-            # Once Create Post scheduler marks record_id as published, temp file MUST auto-delete!
-            db.update_post_status(rec_id, "published", "Published to Facebook")
-            vault_ids_after = {f.get("file_id") for f in (fr.FILES_VAULT_STORE.get("files") or [])}
-            self.assertNotIn(temp_fid, vault_ids_after)
-            self.assertEqual(db.get_scheduled_post_auto_delete_file(rec_id), "")
+            # Publish #1 (Facebook) -> temp file MUST STILL EXIST (2 targets left!)
+            db.update_post_status(scheduled_record_ids[0], "published", "Published to Facebook")
+            self.assertIn(temp_fid, {f.get("file_id") for f in (fr.FILES_VAULT_STORE.get("files") or [])})
+
+            # Publish #2 (Instagram) -> temp file MUST STILL EXIST (1 target left!)
+            db.update_post_status(scheduled_record_ids[1], "published", "Published to Instagram")
+            self.assertIn(temp_fid, {f.get("file_id") for f in (fr.FILES_VAULT_STORE.get("files") or [])})
+
+            # Publish #3 (YouTube - LAST target) -> temp file MUST NOW AUTO-DELETE!
+            db.update_post_status(scheduled_record_ids[2], "published", "Published to YouTube")
+            self.assertNotIn(temp_fid, {f.get("file_id") for f in (fr.FILES_VAULT_STORE.get("files") or [])})
+            self.assertEqual(db.get_scheduled_post_auto_delete_file(scheduled_record_ids[2]), "")
+
+    def test_09_dynamic_social_pages_list_and_empty_target_validation(self):
+        from routers import triggers_magichour_routes as tmr
+
+        # 1. Dynamic connected accounts: only Facebook, Instagram, YouTube appear; tiktok/twitter excluded
+        mock_accounts_v1 = [
+            {"platform": "tiktok", "account_id": "tt_1", "account_name": "TikTok Ignored"},
+            {"platform": "youtube", "account_id": "yt_1", "account_name": "GlennBot YouTube"},
+            {"platform": "instagram", "account_id": "ig_1", "account_name": "@glennbot_ig"},
+            {"platform": "facebook", "account_id": "fb_2", "account_name": "Savvy Finds"},
+            {"platform": "facebook", "account_id": "fb_1", "account_name": "GlennBot Automations"},
+        ]
+        with patch("services.zernio_service.refresh_connected_accounts_cache", return_value=mock_accounts_v1):
+            pages_v1 = tmr._list_connected_social_pages_sync(force=True)
+        self.assertEqual([p["platform"] for p in pages_v1], ["facebook", "facebook", "instagram", "youtube"])
+        self.assertEqual(pages_v1[0]["account_name"], "GlennBot Automations")
+        self.assertTrue(pages_v1[0]["is_default_glennbot"])
+        self.assertNotIn("tiktok", {p["platform"] for p in pages_v1})
+
+        # 2. When an account is disconnected and a new IG page is connected, list updates dynamically
+        mock_accounts_v2 = [
+            {"platform": "instagram", "account_id": "ig_2", "account_name": "@new_asmr_ig"},
+            {"platform": "facebook", "account_id": "fb_1", "account_name": "GlennBot Automations"},
+        ]
+        with patch("services.zernio_service.refresh_connected_accounts_cache", return_value=mock_accounts_v2):
+            pages_v2 = tmr._list_connected_social_pages_sync(force=True)
+        self.assertEqual([(p["platform"], p["account_id"]) for p in pages_v2], [("facebook", "fb_1"), ("instagram", "ig_2")])
+
+        # 3. Empty target_accounts=[] MUST be rejected with HTTP 400
+        with patch("routers.settings_rbac_routes._get_authenticated_dashboard_session", return_value={
+            "role": "admin", "is_admin": True, "email": "glennardtasico@gmail.com", "user_id": "admin"
+        }), patch.dict(os.environ, {"MAGIC_HOUR_API_KEY": "test_key_123"}):
+            resp = asyncio.run(tmr.api_run_asmr_video_trigger(
+                _make_mock_request("/api/triggers/asmr-video/run", "POST", {"mode": "post_now", "target_accounts": []})
+            ))
+            self.assertEqual(resp.status_code, 400)
 
 
 if __name__ == "__main__":

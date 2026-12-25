@@ -502,6 +502,21 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
       seeded_or_healed = True
     except Exception:
      pass
+   # Auto-upgrade bundled ASMR workflow in DB once when adding multi-platform target_accounts support
+   if slot == "glennbot_asmr_magichour_autopost" and isinstance(w_item.get("workflow_json"), dict):
+    try:
+     cur_asmr_str = json.dumps(w_item["workflow_json"], ensure_ascii=False)
+     if "target_accounts" not in cur_asmr_str:
+      asmr_bundled_upgrade = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ASMR_MagicHour_Facebook_AutoPost_Workflow.json")
+      if os.path.isfile(asmr_bundled_upgrade):
+       with open(asmr_bundled_upgrade, "r", encoding="utf-8") as uaf:
+        upgraded_asmr = json.load(uaf)
+       if isinstance(upgraded_asmr, dict) and isinstance(upgraded_asmr.get("nodes"), list):
+        w_item["workflow_json"] = _auto_inject_credentials_into_workflow_json(upgraded_asmr, f"{default_public_base}/api/v1")
+        w_item["name"] = str(upgraded_asmr.get("name") or w_item.get("name") or "ASMR Video Factory — Magic Hour AI Multi-Platform Auto-Post")
+        seeded_or_healed = True
+    except Exception:
+     pass
    deduped_wf_list.append(w_item)
   # Auto-seed the pure-JSON ASMR Magic Hour workflow once if bundled in repository root and not yet present
   if "glennbot_asmr_magichour_autopost" not in seen_slots:
@@ -4175,6 +4190,27 @@ async def api_v1_publish_or_schedule_post(request: Request):
   return JSONResponse({"status": "error", "message": "Invalid JSON body."}, status_code=400)
  return await run_in_threadpool(lambda: _v1_publish_or_schedule_post_sync(body))
 def _v1_publish_or_schedule_post_sync(body: Dict[str, Any]):
+ raw_target_accounts = body.get("target_accounts")
+ explicit_targets: List[Dict[str, str]] = []
+ if isinstance(raw_target_accounts, list):
+  seen_tk: Set[str] = set()
+  for t_item in raw_target_accounts:
+   if not isinstance(t_item, dict):
+    continue
+   t_plat = str(t_item.get("platform") or "").strip().lower()
+   t_aid = str(t_item.get("account_id") or t_item.get("page_id") or t_item.get("id") or "").strip()
+   t_name = str(t_item.get("account_name") or t_item.get("page_name") or t_item.get("name") or "").strip()
+   if not t_plat:
+    continue
+   tk = f"{t_plat}::{t_aid or t_name.lower()}"
+   if tk in seen_tk:
+    continue
+   seen_tk.add(tk)
+   explicit_targets.append({
+    "platform": t_plat,
+    "account_id": t_aid,
+    "account_name": t_name,
+   })
  raw_platforms = body.get("platforms") or body.get("platform") or []
  if isinstance(raw_platforms, str):
   platforms_list = [p.strip().lower() for p in raw_platforms.split(",") if p.strip()]
@@ -4182,8 +4218,10 @@ def _v1_publish_or_schedule_post_sync(body: Dict[str, Any]):
   platforms_list = [str(p).strip().lower() for p in raw_platforms if str(p).strip()]
  else:
   platforms_list = []
- if not platforms_list:
-  return JSONResponse({"status": "error", "message": "Please provide 'platform' (e.g. 'facebook') or 'platforms' (['facebook', 'instagram'])."}, status_code=400)
+ if not platforms_list and explicit_targets:
+  platforms_list = list(dict.fromkeys(t["platform"] for t in explicit_targets))
+ if not platforms_list and not explicit_targets:
+  return JSONResponse({"status": "error", "message": "Please provide 'target_accounts', 'platform' (e.g. 'facebook'), or 'platforms' (['facebook', 'instagram', 'youtube'])."}, status_code=400)
  caption = str(body.get("caption") or body.get("message") or body.get("content") or "").strip()
  title = str(body.get("title") or "").strip()
  media_url = str(body.get("media_url") or body.get("video_url") or "").strip()
@@ -4271,27 +4309,62 @@ def _v1_publish_or_schedule_post_sync(body: Dict[str, Any]):
  target_page_name = str(body.get("target_page_name") or body.get("page_name") or body.get("account_name") or "").strip()
  queued_records = []
  all_sync_published = True if sync_publish else False
- for plat in platforms_list:
-  plat_accs = [
-  a for a in connected_items
-  if str(a.get("platform") or "").lower() == plat
-  ]
-  if explicit_acc_id:
-   matching_accs = [a for a in plat_accs if str(a.get("account_id")) == explicit_acc_id]
-  elif target_page_name:
-   t_low = target_page_name.lower()
-   exact_m = [a for a in plat_accs if str(a.get("account_name") or "").strip().lower() == t_low]
-   sub_m = [a for a in plat_accs if t_low in str(a.get("account_name") or "").strip().lower()]
-   matching_accs = exact_m or sub_m or plat_accs[:1]
-  else:
-   matching_accs = plat_accs
-  if not matching_accs:
-   matching_accs = [{
-   "platform": plat,
-   "account_id": explicit_acc_id or "",
-   "account_name": target_page_name or plat.capitalize()
-   }]
-  for acc in matching_accs:
+ resolved_dispatch_targets: List[Dict[str, str]] = []
+ if explicit_targets:
+  for t_req in explicit_targets:
+   t_plat = t_req["platform"]
+   t_aid = t_req["account_id"]
+   t_name = t_req["account_name"]
+   plat_accs = [a for a in connected_items if str(a.get("platform") or "").lower() == t_plat]
+   matched_acc = None
+   if t_aid:
+    matched_acc = next((a for a in plat_accs if str(a.get("account_id") or "") == t_aid), None)
+   if not matched_acc and t_name:
+    t_low = t_name.lower()
+    matched_acc = next((a for a in plat_accs if str(a.get("account_name") or "").strip().lower() == t_low), None) or next(
+     (a for a in plat_accs if t_low in str(a.get("account_name") or "").strip().lower()), None
+    )
+   if matched_acc:
+    resolved_dispatch_targets.append({
+     "platform": t_plat,
+     "account_id": str(matched_acc.get("account_id") or t_aid),
+     "account_name": str(matched_acc.get("account_name") or t_name or t_plat.capitalize()),
+    })
+   else:
+    resolved_dispatch_targets.append({
+     "platform": t_plat,
+     "account_id": t_aid,
+     "account_name": t_name or t_plat.capitalize(),
+    })
+ else:
+  for plat in platforms_list:
+   plat_accs = [
+   a for a in connected_items
+   if str(a.get("platform") or "").lower() == plat
+   ]
+   if explicit_acc_id:
+    matching_accs = [a for a in plat_accs if str(a.get("account_id")) == explicit_acc_id]
+   elif target_page_name:
+    t_low = target_page_name.lower()
+    exact_m = [a for a in plat_accs if str(a.get("account_name") or "").strip().lower() == t_low]
+    sub_m = [a for a in plat_accs if t_low in str(a.get("account_name") or "").strip().lower()]
+    matching_accs = exact_m or sub_m or plat_accs[:1]
+   else:
+    matching_accs = plat_accs
+   if not matching_accs:
+    matching_accs = [{
+    "platform": plat,
+    "account_id": explicit_acc_id or "",
+    "account_name": target_page_name or plat.capitalize()
+    }]
+   for acc in matching_accs:
+    resolved_dispatch_targets.append({
+     "platform": plat,
+     "account_id": str(acc.get("account_id") or ""),
+     "account_name": str(acc.get("account_name") or target_page_name or plat.capitalize()),
+    })
+ for acc in resolved_dispatch_targets:
+   plat = str(acc.get("platform") or "").lower()
    record_id = f"post_{uuid.uuid4().hex[:12]}"
    page_id_val = str(acc.get("account_id") or "")
    acc_name_val = str(acc.get("account_name") or target_page_name or plat.capitalize())

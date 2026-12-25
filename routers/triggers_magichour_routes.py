@@ -489,25 +489,42 @@ def _find_asmr_workflow_status_sync() -> Dict[str, Any]:
     }
 
 
-def _list_connected_facebook_pages_sync() -> List[Dict[str, Any]]:
+SUPPORTED_TRIGGER_SOCIAL_PLATFORMS = ("facebook", "instagram", "youtube")
+_PLATFORM_SORT_ORDER = {"facebook": 0, "instagram": 1, "youtube": 2}
+
+
+def _list_connected_social_pages_sync(force: bool = False) -> List[Dict[str, Any]]:
     try:
         from services.zernio_service import refresh_connected_accounts_cache
-        items = refresh_connected_accounts_cache(force=False) or []
+        items = refresh_connected_accounts_cache(force=force) or []
     except Exception:
         items = []
     pages: List[Dict[str, Any]] = []
+    seen_keys = set()
     for item in items:
         if not isinstance(item, dict):
             continue
-        if str(item.get("platform") or "").strip().lower() != "facebook":
+        plat = str(item.get("platform") or "").strip().lower()
+        if plat not in SUPPORTED_TRIGGER_SOCIAL_PLATFORMS:
             continue
+        aid = str(item.get("account_id") or item.get("id") or "").strip()
+        aname = str(item.get("account_name") or item.get("name") or f"{plat.capitalize()} Account").strip()
+        dedup_k = f"{plat}::{aid or aname.lower()}"
+        if dedup_k in seen_keys:
+            continue
+        seen_keys.add(dedup_k)
         pages.append({
-            "account_id": str(item.get("account_id") or item.get("id") or ""),
-            "account_name": str(item.get("account_name") or item.get("name") or "Facebook Page"),
-            "is_default_glennbot": "glennbot automations" in str(item.get("account_name") or "").lower(),
+            "platform": plat,
+            "account_id": aid,
+            "account_name": aname,
+            "is_default_glennbot": (plat == "facebook" and "glennbot automations" in aname.lower()),
         })
-    pages.sort(key=lambda p: (not p["is_default_glennbot"], p["account_name"].lower()))
+    pages.sort(key=lambda p: (not p["is_default_glennbot"], _PLATFORM_SORT_ORDER.get(p["platform"], 9), p["account_name"].lower()))
     return pages
+
+
+def _list_connected_facebook_pages_sync(force: bool = False) -> List[Dict[str, Any]]:
+    return [p for p in _list_connected_social_pages_sync(force=force) if p.get("platform") == "facebook"]
 
 
 def _get_recent_asmr_executions_sync(limit: int = 12) -> List[Dict[str, Any]]:
@@ -570,14 +587,17 @@ async def api_get_triggers_config(request: Request, check_credits: bool = True):
             "credits": None,
         }
         wf_status = _find_asmr_workflow_status_sync()
-        fb_pages = _list_connected_facebook_pages_sync()
+        social_pages = _list_connected_social_pages_sync(force=bool(check_credits))
+        fb_pages = [p for p in social_pages if p.get("platform") == "facebook"]
         recent_execs = _get_recent_asmr_executions_sync(limit=10)
         return {
             "status": "success",
             "admin_email": TRIGGERS_ADMIN_EMAIL,
             "magic_hour": mh_account,
             "asmr_workflow": wf_status,
+            "social_pages": social_pages,
             "facebook_pages": fb_pages,
+            "supported_platforms": list(SUPPORTED_TRIGGER_SOCIAL_PLATFORMS),
             "default_target_page": "GlennBot Automations",
             "default_prompt": DEFAULT_ASMR_TEXT_TO_VIDEO_PROMPT,
             "model_options": MAGIC_HOUR_MODEL_OPTIONS,
@@ -636,8 +656,49 @@ async def api_run_asmr_video_trigger(request: Request):
     if not prompt_val:
         prompt_val = DEFAULT_ASMR_TEXT_TO_VIDEO_PROMPT
 
-    target_page_name = str(body.get("target_page_name") or body.get("account_name") or "GlennBot Automations").strip() or "GlennBot Automations"
+    raw_target_accounts = body.get("target_accounts")
+    target_accounts: List[Dict[str, str]] = []
+    if isinstance(raw_target_accounts, list):
+        seen_tk = set()
+        for t_item in raw_target_accounts:
+            if not isinstance(t_item, dict):
+                continue
+            t_plat = str(t_item.get("platform") or "").strip().lower()
+            if t_plat not in SUPPORTED_TRIGGER_SOCIAL_PLATFORMS:
+                continue
+            t_aid = str(t_item.get("account_id") or t_item.get("page_id") or t_item.get("id") or "").strip()
+            t_name = str(t_item.get("account_name") or t_item.get("page_name") or t_item.get("name") or "").strip() or t_plat.capitalize()
+            tk = f"{t_plat}::{t_aid or t_name.lower()}"
+            if tk in seen_tk:
+                continue
+            seen_tk.add(tk)
+            target_accounts.append({
+                "platform": t_plat,
+                "account_id": t_aid,
+                "account_name": t_name,
+            })
+
+    target_page_name = str(body.get("target_page_name") or body.get("account_name") or "").strip()
     target_account_id = str(body.get("account_id") or body.get("page_id") or "").strip()
+    if not target_accounts:
+        if isinstance(raw_target_accounts, list) and len(raw_target_accounts) == 0 and not target_page_name:
+            return JSONResponse(
+                {"status": "error", "message": "Please select at least one Social Media Page (Facebook, Instagram, or YouTube) before triggering."},
+                status_code=400,
+            )
+        fallback_name = target_page_name or "GlennBot Automations"
+        target_accounts = [{
+            "platform": "facebook",
+            "account_id": target_account_id,
+            "account_name": fallback_name,
+        }]
+
+    primary_target = target_accounts[0]
+    target_page_name = primary_target["account_name"]
+    target_account_id = primary_target["account_id"]
+    platforms_list = list(dict.fromkeys(t["platform"] for t in target_accounts))
+    target_summary = ", ".join(f"{t['account_name']} ({t['platform'].capitalize()})" for t in target_accounts)
+
     model_val = str(body.get("model") or "minimax-h3").strip() or "minimax-h3"
     resolution_val = str(body.get("resolution") or "480p").strip() or "480p"
     try:
@@ -664,7 +725,7 @@ async def api_run_asmr_video_trigger(request: Request):
                     "status": "error",
                     "workflow_paused": True,
                     "message": (
-                        "The 'ASMR Video Factory — Magic Hour AI to Facebook Auto-Post' workflow is currently Paused or not loaded "
+                        "The 'ASMR Video Factory — Magic Hour AI Multi-Platform Auto-Post' workflow is currently Paused or not loaded "
                         "in Automations Modal. Activate it in Automations first (Pure JSON workflow required)."
                     ),
                     "asmr_workflow": wf_status,
@@ -682,9 +743,12 @@ async def api_run_asmr_video_trigger(request: Request):
             "date": date_val if mode == "post_later" else "",
             "time": time_val[:5] if mode == "post_later" else "",
             "timezone": tz_val,
+            "target_accounts": target_accounts,
+            "platforms": platforms_list,
+            "target_summary": target_summary,
             "target_page_name": target_page_name,
             "account_id": target_account_id,
-            "platform": "facebook",
+            "platform": primary_target["platform"],
             "post_type": "reels",
             "prompt": prompt_val,
             "model": model_val,
@@ -702,7 +766,8 @@ async def api_run_asmr_video_trigger(request: Request):
                     "event_type": "trigger.asmr_video",
                     "workflow_name": wf_status.get("workflow_name"),
                     "mode": mode,
-                    "target_page_name": target_page_name,
+                    "target_page_name": target_summary,
+                    "target_accounts": target_accounts,
                     "scheduled_label": f"{date_val} {time_val[:5]} ({tz_val})" if mode == "post_later" else "Immediate (Post Now)",
                     "status": "running",
                     "started_at": now_manila.strftime("%b %d, %H:%M:%S GMT+8"),
@@ -723,11 +788,13 @@ async def api_run_asmr_video_trigger(request: Request):
                 "mode": mode,
                 "workflow_id": wf_status.get("workflow_id") or "",
                 "workflow_name": wf_status.get("workflow_name"),
+                "target_accounts": target_accounts,
                 "target_page_name": target_page_name,
+                "target_summary": target_summary,
                 "scheduled_label": f"{date_val} {time_val[:5]} ({tz_val})" if mode == "post_later" else "Immediate (Post Now)",
                 "message": (
-                    f"Triggered Pure-JSON ASMR workflow ({'Post Now' if mode == 'post_now' else f'Post Later: {date_val} {time_val[:5]} {tz_val}'})! "
-                    "Track live node-by-node progress in Automations → Executions."
+                    f"Triggered Pure-JSON ASMR workflow ({'Post Now' if mode == 'post_now' else f'Post Later: {date_val} {time_val[:5]} {tz_val}'}) "
+                    f"for {len(target_accounts)} social page(s)! Track live node-by-node progress in Automations → Executions."
                 ),
             },
         )

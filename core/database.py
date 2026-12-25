@@ -978,11 +978,17 @@ def _trigger_auto_delete_temp_file_for_published_post(record_id: str) -> None:
  if not rec:
   return
  _load_scheduled_post_auto_delete_map()
+ still_referenced = False
  with _SCHEDULED_POST_AUTO_DELETE_LOCK:
   fid = str(_SCHEDULED_POST_AUTO_DELETE_MAP.pop(rec, "") or "").strip()
+  if fid:
+   still_referenced = any(str(v or "").strip() == fid for v in _SCHEDULED_POST_AUTO_DELETE_MAP.values())
  if not fid:
   return
  _persist_scheduled_post_auto_delete_map()
+ if still_referenced:
+  print(f"[⏳ AUTO-DELETE DEFERRED] Keeping Files Modal temp video '{fid}' after '{rec}' published because other scheduled platform targets still need it.")
+  return
  try:
   from routers.files_routes import _delete_vault_file_internal
   res = _delete_vault_file_internal(fid)
