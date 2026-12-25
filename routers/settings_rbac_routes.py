@@ -1037,6 +1037,19 @@ async def _internal_api_admin_rbac_middleware(request: Request, call_next):
    status_code=403,
    content={"status": "error", "message": "Restricted Access: Calls (VAPI) is strictly reserved for the Administrator (glennardtasico@gmail.com)."}
    )
+ # 2D. Draft Automations Triggers Hub — Administrator (glennardtasico@gmail.com) ONLY
+ if path == "/api/triggers" or path.startswith("/api/triggers/"):
+  if not sess:
+   return JSONResponse(
+   status_code=401,
+   content={"status": "error", "message": "Authentication required. Triggers is strictly reserved for the Administrator (glennardtasico@gmail.com)."}
+   )
+  sess_email_low = str(sess.get("email") or "").strip().lower()
+  if not sess.get("is_admin") or (sess_email_low and sess_email_low != "glennardtasico@gmail.com"):
+   return JSONResponse(
+   status_code=403,
+   content={"status": "error", "message": "Restricted Access: Triggers is strictly reserved for the Administrator (glennardtasico@gmail.com)."}
+   )
  # 3. Automations Canvas Write/Delete — Administrator ONLY (Read-Only mode for all non-admins;
  #    /api/automations/workflows/execute enforces Admin/X-API-Key RBAC inside its route handler so
  #    public Portfolio SYS-03 email.batch triggers can execute Admin's active SYS-03 workflow safely)

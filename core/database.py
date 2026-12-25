@@ -2,6 +2,7 @@ import re
 import sys
 import time
 import hashlib
+import threading
 import unicodedata
 from datetime import datetime, timedelta
 from typing import List, Optional, Dict, Any
@@ -917,6 +918,82 @@ def _resolve_service_callable(func_name: str):
    return fn
  return None
 # --- HELPER FUNCTIONS FOR DATABASE RECORDS ---
+_SCHEDULED_POST_AUTO_DELETE_LOCK = threading.RLock()
+_SCHEDULED_POST_AUTO_DELETE_MAP: Dict[str, str] = {}
+_SCHEDULED_POST_AUTO_DELETE_KV_KEY = "scheduled_post_auto_delete_files_v1"
+_SCHEDULED_POST_AUTO_DELETE_LOADED = False
+
+
+def _load_scheduled_post_auto_delete_map() -> Dict[str, str]:
+ global _SCHEDULED_POST_AUTO_DELETE_LOADED
+ with _SCHEDULED_POST_AUTO_DELETE_LOCK:
+  if not _SCHEDULED_POST_AUTO_DELETE_LOADED:
+   try:
+    saved = db_load_kv_state(_SCHEDULED_POST_AUTO_DELETE_KV_KEY)
+    if isinstance(saved, dict):
+     raw_items = saved.get("items") if isinstance(saved.get("items"), dict) else saved
+     for k, v in raw_items.items():
+      rk = str(k or "").strip()
+      fv = str(v or "").strip()
+      if rk and fv:
+       _SCHEDULED_POST_AUTO_DELETE_MAP[rk] = fv
+   except Exception:
+    pass
+   _SCHEDULED_POST_AUTO_DELETE_LOADED = True
+  return dict(_SCHEDULED_POST_AUTO_DELETE_MAP)
+
+
+def _persist_scheduled_post_auto_delete_map() -> None:
+ try:
+  with _SCHEDULED_POST_AUTO_DELETE_LOCK:
+   snapshot = dict(_SCHEDULED_POST_AUTO_DELETE_MAP)
+  db_save_kv_state(_SCHEDULED_POST_AUTO_DELETE_KV_KEY, {"items": snapshot})
+ except Exception:
+  pass
+
+
+def register_scheduled_post_auto_delete_file(record_id: str, file_id: str) -> None:
+ """Registers a Files Modal file_id to be automatically deleted once record_id reaches status='published'."""
+ rec = str(record_id or "").strip()
+ fid = str(file_id or "").strip()
+ if not rec or not fid:
+  return
+ _load_scheduled_post_auto_delete_map()
+ with _SCHEDULED_POST_AUTO_DELETE_LOCK:
+  _SCHEDULED_POST_AUTO_DELETE_MAP[rec] = fid
+ _persist_scheduled_post_auto_delete_map()
+
+
+def get_scheduled_post_auto_delete_file(record_id: str) -> str:
+ rec = str(record_id or "").strip()
+ if not rec:
+  return ""
+ _load_scheduled_post_auto_delete_map()
+ with _SCHEDULED_POST_AUTO_DELETE_LOCK:
+  return str(_SCHEDULED_POST_AUTO_DELETE_MAP.get(rec) or "").strip()
+
+
+def _trigger_auto_delete_temp_file_for_published_post(record_id: str) -> None:
+ rec = str(record_id or "").strip()
+ if not rec:
+  return
+ _load_scheduled_post_auto_delete_map()
+ with _SCHEDULED_POST_AUTO_DELETE_LOCK:
+  fid = str(_SCHEDULED_POST_AUTO_DELETE_MAP.pop(rec, "") or "").strip()
+ if not fid:
+  return
+ _persist_scheduled_post_auto_delete_map()
+ try:
+  from routers.files_routes import _delete_vault_file_internal
+  res = _delete_vault_file_internal(fid)
+  if isinstance(res, dict) and res.get("status") == "success":
+   print(f"[🧹 AUTO-DELETE TEMP VIDEO] Removed Files Modal file '{fid}' after scheduled post '{rec}' published!")
+  else:
+   print(f"[⚠️ AUTO-DELETE TEMP VIDEO] Could not remove '{fid}' for post '{rec}': {res}")
+ except Exception as exc:
+  print(f"[⚠️ AUTO-DELETE TEMP VIDEO ERROR] ({rec} -> {fid}): {exc}")
+
+
 def update_post_status(
 record_id: str,
 status: str,
@@ -945,6 +1022,8 @@ permalink_url: Optional[str] = None
    )
  except Exception as e:
   print(f"[⚠️ DB STATUS UPDATE ERROR]: {e}")
+ if str(status or "").strip().lower() == "published":
+  _trigger_auto_delete_temp_file_for_published_post(record_id)
 def extract_external_post_id(row_dict: Dict[str, Any]) -> str:
  ext_id = (row_dict.get("external_post_id") or "").strip()
  if ext_id and ext_id != "OK":

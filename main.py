@@ -265,6 +265,7 @@ from routers.calendar_booking_routes import router as calendar_booking_router
 from routers.ai_routes import router as ai_router
 from routers.portfolio_email_routes import router as portfolio_email_router
 from routers.vapi_routes import router as vapi_router
+from routers.triggers_magichour_routes import router as triggers_magichour_router
 # Re-export APScheduler target callables explicitly on module `main`
 __all__ = [
 "app",
@@ -352,7 +353,7 @@ _INDEX_HTML_CACHE = {"mtime": 0.0, "content": ""}
 _ALL_DASHBOARD_VIEWS = [
  "scheduler", "calendar", "queue", "messages", "comments", "analytics",
  "email", "calls", "contacts", "files", "spreadsheet", "automations",
- "postgresql", "logs",
+ "triggers", "postgresql", "logs",
 ]
 _ALL_DASHBOARD_MODALS = [
  "auth_api_n8n", "post_social_calendar", "meetings_email_crm_sms",
@@ -361,7 +362,7 @@ _ALL_DASHBOARD_SCRIPTS = [
  "timezone_utils", "app_core", "app_calendar_queue", "app_comments_inbox",
  "app_post_media", "app_accounts_analytics", "app_email", "app_contacts_crm",
  "app_internal_api_n8n", "app_spreadsheet_formulas", "app_files_sheets_sms",
- "app_automations", "app_vapi_calls",
+ "app_automations", "app_vapi_calls", "app_triggers",
 ]
 
 
@@ -493,6 +494,7 @@ app.include_router(calendar_booking_router)
 app.include_router(ai_router)
 app.include_router(portfolio_email_router)
 app.include_router(vapi_router)
+app.include_router(triggers_magichour_router)
 # Ensure APScheduler and continuous background poller start non-blockingly once server binds
 def _backfill_all_kv_states_to_db_once() -> None:
  """

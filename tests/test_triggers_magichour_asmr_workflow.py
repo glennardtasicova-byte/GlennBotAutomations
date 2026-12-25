@@ -1,0 +1,395 @@
+import asyncio
+import json
+import os
+import sys
+import unittest
+from unittest.mock import MagicMock, patch
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
+from starlette.requests import Request as StarletteRequest
+
+
+def _make_mock_request(path: str, method: str = "GET", body_dict=None):
+    raw_body = json.dumps(body_dict).encode("utf-8") if body_dict is not None else b""
+
+    async def _receive():
+        return {"type": "http.request", "body": raw_body, "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+    }
+    return StarletteRequest(scope, _receive)
+
+
+class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
+    def test_01_zero_hardcoded_magic_hour_keys_and_env_placeholder(self):
+        env_ex_path = os.path.join(ROOT_DIR, ".env.example")
+        with open(env_ex_path, "r", encoding="utf-8") as f:
+            env_ex = f.read()
+        self.assertIn("MAGIC_HOUR_API_KEY=", env_ex)
+        self.assertNotIn("mhk_live_", env_ex)
+
+        scan_exts = (".py", ".js", ".html", ".json")
+        skip_dirs = {".git", "node_modules", "__pycache__", ".playwright-cli", "dist"}
+        for dirpath, dirnames, filenames in os.walk(ROOT_DIR):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            for fn in filenames:
+                if not fn.endswith(scan_exts):
+                    continue
+                fpath = os.path.join(dirpath, fn)
+                if os.path.abspath(fpath) == os.path.abspath(__file__):
+                    continue
+                with open(fpath, "r", encoding="utf-8", errors="ignore") as fp:
+                    content = fp.read()
+                self.assertNotRegex(
+                    content,
+                    r"mhk_live_[A-Za-z0-9]{20,}",
+                    msg=f"Hardcoded Magic Hour live API key found in {fpath}!",
+                )
+
+    def test_02_asmr_workflow_json_structure_and_routing(self):
+        wf_path = os.path.join(ROOT_DIR, "ASMR_MagicHour_Facebook_AutoPost_Workflow.json")
+        self.assertTrue(os.path.isfile(wf_path), "ASMR_MagicHour_Facebook_AutoPost_Workflow.json must exist")
+        with open(wf_path, "r", encoding="utf-8") as f:
+            wf = json.load(f)
+        self.assertIsInstance(wf.get("nodes"), list)
+        self.assertGreaterEqual(len(wf["nodes"]), 12)
+        node_names = {n["name"] for n in wf["nodes"]}
+        for required_node in (
+            "Webhook Trigger (ASMR Video Trigger)",
+            "Normalize Trigger Input",
+            "AI Concept, Title & Caption Generator",
+            "Parse AI Creative Output",
+            "Magic Hour Generate ASMR Video",
+            "Magic Hour Wait For Render",
+            "Save Temp Video to Files Modal",
+            "IF Post Now or Post Later?",
+            "Publish Reel to GlennBot Automations FB Page",
+            "IF Facebook Publish Succeeded?",
+            "Delete Temp Video from Files Modal",
+            "Schedule in Create Post Queue",
+        ):
+            self.assertIn(required_node, node_names)
+
+        from routers.internal_api_routes import _analyze_n8n_workflow_json
+        from routers.automations_routes import _canonical_automation_slot
+
+        analysis = _analyze_n8n_workflow_json(wf)
+        self.assertTrue(analysis["events"].get("trigger.asmr_video"), "Webhook path must auto-detect trigger.asmr_video")
+        self.assertEqual(_canonical_automation_slot({"workflow_json": wf}), "glennbot_asmr_magichour_autopost")
+
+    def test_03_strict_admin_only_rbac_for_triggers(self):
+        from routers.settings_rbac_routes import _internal_api_admin_rbac_middleware
+        from routers.triggers_magichour_routes import api_get_triggers_config, api_run_asmr_video_trigger
+
+        async def _ok_next(_req):
+            return {"passed": True}
+
+        # 1. Unauthenticated -> 401 (both middleware & route)
+        with patch("routers.settings_rbac_routes._get_authenticated_dashboard_session", return_value=None):
+            mw_unauth = asyncio.run(_internal_api_admin_rbac_middleware(_make_mock_request("/api/triggers/config"), _ok_next))
+            self.assertEqual(mw_unauth.status_code, 401)
+            rt_unauth = asyncio.run(api_run_asmr_video_trigger(_make_mock_request("/api/triggers/asmr-video/run", "POST", {"mode": "post_now"})))
+            self.assertEqual(rt_unauth.status_code, 401)
+
+        # 2. Non-admin client -> 403
+        with patch("routers.settings_rbac_routes._get_authenticated_dashboard_session", return_value={
+            "role": "client", "is_admin": False, "email": "visitor@example.com", "user_id": "client"
+        }):
+            mw_client = asyncio.run(_internal_api_admin_rbac_middleware(_make_mock_request("/api/triggers/config"), _ok_next))
+            self.assertEqual(mw_client.status_code, 403)
+            rt_client = asyncio.run(api_run_asmr_video_trigger(_make_mock_request("/api/triggers/asmr-video/run", "POST", {"mode": "post_now"})))
+            self.assertEqual(rt_client.status_code, 403)
+
+        # 3. Different admin email -> 403
+        with patch("routers.settings_rbac_routes._get_authenticated_dashboard_session", return_value={
+            "role": "admin", "is_admin": True, "email": "other-admin@example.com", "user_id": "other"
+        }):
+            mw_other = asyncio.run(_internal_api_admin_rbac_middleware(_make_mock_request("/api/triggers/config"), _ok_next))
+            self.assertEqual(mw_other.status_code, 403)
+            rt_other = asyncio.run(api_get_triggers_config(_make_mock_request("/api/triggers/config"), check_credits=False))
+            self.assertEqual(rt_other.status_code, 403)
+
+        # 4. Exact Admin glennardtasico@gmail.com -> passes middleware & returns 200 config with verbatim prompt
+        with patch("routers.settings_rbac_routes._get_authenticated_dashboard_session", return_value={
+            "role": "admin", "is_admin": True, "email": "glennardtasico@gmail.com", "user_id": "admin"
+        }):
+            mw_adm = asyncio.run(_internal_api_admin_rbac_middleware(_make_mock_request("/api/triggers/config"), _ok_next))
+            self.assertEqual(mw_adm, {"passed": True})
+            body = asyncio.run(api_get_triggers_config(_make_mock_request("/api/triggers/config"), check_credits=False))
+            self.assertIsInstance(body, dict)
+            self.assertEqual(body["status"], "success")
+            self.assertEqual(body["admin_email"], "glennardtasico@gmail.com")
+            self.assertEqual(body["default_target_page"], "GlennBot Automations")
+            self.assertIn("cutting kinetic sand, crushing colorful crystals", body["default_prompt"])
+            self.assertIn("Vertical 9:16 format, approximately 10 seconds.", body["default_prompt"])
+
+    def test_04_magic_hour_proxy_and_polling(self):
+        from routers import triggers_magichour_routes as tmr
+
+        mock_acc_resp = MagicMock(status_code=200, content=b'{"credits": 1250}')
+        mock_acc_resp.json.return_value = {"credits": 1250}
+
+        mock_create_resp = MagicMock(status_code=200, content=b'{"id": "mh_proj_123", "credits_charged": 25}')
+        mock_create_resp.json.return_value = {"id": "mh_proj_123", "credits_charged": 25}
+
+        mock_poll_1 = MagicMock(status_code=200, content=b'{"id": "mh_proj_123", "status": "rendering"}')
+        mock_poll_1.json.return_value = {"id": "mh_proj_123", "status": "rendering"}
+
+        mock_poll_2 = MagicMock(status_code=200, content=b'{"id": "mh_proj_123", "status": "complete"}')
+        mock_poll_2.json.return_value = {
+            "id": "mh_proj_123",
+            "status": "complete",
+            "downloads": [{"url": "https://cdn.magichour.ai/renders/asmr_test.mp4", "expires_at": "2026-12-26T00:00:00Z"}],
+        }
+
+        with patch.dict(os.environ, {"MAGIC_HOUR_API_KEY": "test_ephemeral_key_001"}):
+            with patch.object(tmr.HTTP_SESSION, "get", side_effect=[mock_acc_resp, mock_poll_1, mock_poll_2]) as m_get, \
+                 patch.object(tmr.HTTP_SESSION, "post", return_value=mock_create_resp) as m_post, \
+                 patch("routers.triggers_magichour_routes.time.sleep", return_value=None):
+                acc = tmr.magic_hour_get_account_sync()
+                self.assertEqual(acc["status"], "success")
+                self.assertEqual(acc["credits"], 1250)
+
+                created = tmr.magic_hour_create_text_to_video_sync({"model": "ltx-2.5", "resolution": "720p", "end_seconds": 10})
+                self.assertEqual(created["status"], "success")
+                self.assertEqual(created["project_id"], "mh_proj_123")
+                sent_json = m_post.call_args.kwargs["json"]
+                self.assertEqual(sent_json["aspect_ratio"], "9:16")
+                self.assertEqual(sent_json["audio"], True)
+                self.assertEqual(sent_json["end_seconds"], 10.0)
+
+                waited = tmr.magic_hour_wait_for_video_sync({"project_id": "mh_proj_123", "poll_interval_seconds": 1})
+                self.assertEqual(waited["status"], "success")
+                self.assertEqual(waited["complete"], True)
+                self.assertEqual(waited["polls"], 2)
+                self.assertEqual(waited["download_url"], "https://cdn.magichour.ai/renders/asmr_test.mp4")
+                self.assertEqual(m_get.call_count, 3)
+
+    def test_05_files_import_url_ssrf_guard_and_no_auth_header_forwarding(self):
+        from routers import files_routes as fr
+
+        for bad_url in (
+            "http://example.com/video.mp4",
+            "https://localhost/secret.mp4",
+            "https://127.0.0.1/secret.mp4",
+            "https://169.254.169.254/latest/meta-data/",
+            "ftp://example.com/a.mp4",
+        ):
+            with self.assertRaises(ValueError):
+                fr._validate_safe_remote_media_url(bad_url)
+
+        mock_dl_resp = MagicMock(status_code=200, url="https://cdn.magichour.ai/renders/clip.mp4")
+        mock_dl_resp.headers = {"Content-Type": "video/mp4"}
+        mock_dl_resp.iter_content.return_value = [b"\x00\x00\x00\x18ftypmp42asmr_video_bytes"]
+
+        with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), \
+             patch.object(fr.HTTP_SESSION, "get", return_value=mock_dl_resp) as m_dl, \
+             patch.object(fr, "is_gdrive_authorized", return_value=False), \
+             patch.object(fr, "_save_files_vault_store", return_value=True):
+            imp = fr._import_remote_url_to_files_vault_sync(
+                url="https://cdn.magichour.ai/renders/clip.mp4",
+                filename="test_asmr_clip.mp4",
+                auto_delete_after_publish=True,
+            )
+            self.assertEqual(imp["status"], "success")
+            fid = imp["file_id"]
+            self.assertTrue(fid)
+            self.assertTrue(imp["auto_delete_after_publish"])
+            sent_headers = m_dl.call_args.kwargs.get("headers") or {}
+            self.assertNotIn("Authorization", sent_headers)
+            self.assertNotIn("authorization", {k.lower() for k in sent_headers.keys()})
+
+            # Verify delete removes it cleanly
+            del_res = fr._delete_vault_file_internal(fid)
+            self.assertEqual(del_res["status"], "success")
+            self.assertTrue(del_res["deleted"])
+            # Second delete returns not_found
+            del_again = fr._delete_vault_file_internal(fid)
+            self.assertEqual(del_again["status"], "not_found")
+
+    def test_06_e2e_pure_json_workflow_post_now_and_temp_cleanup(self):
+        from routers import automations_routes as ar
+        from routers import files_routes as fr
+        from routers import triggers_magichour_routes as tmr
+
+        wf_path = os.path.join(ROOT_DIR, "ASMR_MagicHour_Facebook_AutoPost_Workflow.json")
+        with open(wf_path, "r", encoding="utf-8") as f:
+            wf_json = json.load(f)
+
+        mock_dl_resp = MagicMock(status_code=200, url="https://cdn.magichour.ai/renders/e2e_now.mp4")
+        mock_dl_resp.headers = {"Content-Type": "video/mp4"}
+        mock_dl_resp.iter_content.return_value = [b"\x00\x00\x00\x18ftypmp42e2e_now_bytes"]
+
+        ai_reply_json = json.dumps({
+            "concept": "Slicing translucent obsidian crystal jelly cubes",
+            "video_title": "Crisp Obsidian Crystal Jelly ASMR",
+            "caption": "Sound ON for pure macro crystal crunch!\nWait for the final slice.\n\n#ASMR #OddlySatisfying #GlennBotAutomations",
+            "video_prompt": "Selected Unique ASMR Concept: Slicing translucent obsidian crystal jelly cubes. " + tmr.DEFAULT_ASMR_TEXT_TO_VIDEO_PROMPT,
+        })
+
+        with patch.object(ar, "_execute_glennbot_ask_ai_core", return_value={"status": "success", "reply": ai_reply_json, "model": "gemini-test"}), \
+             patch.object(tmr, "magic_hour_create_text_to_video_sync", return_value={"status": "success", "project_id": "mh_now_1", "id": "mh_now_1"}), \
+             patch.object(tmr, "magic_hour_wait_for_video_sync", return_value={"status": "success", "project_id": "mh_now_1", "render_status": "complete", "complete": True, "download_url": "https://cdn.magichour.ai/renders/e2e_now.mp4", "polls": 2}), \
+             patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), \
+             patch.object(fr.HTTP_SESSION, "get", return_value=mock_dl_resp), \
+             patch.object(fr, "is_gdrive_authorized", return_value=False), \
+             patch.object(fr, "_save_files_vault_store", return_value=True), \
+             patch.object(ar, "refresh_connected_accounts_cache", return_value=[{"platform": "facebook", "account_id": "fb_glennbot_01", "account_name": "GlennBot Automations"}]), \
+             patch("routers.scheduler_routes._transfer_vault_file_to_zernio_media_item", return_value={"url": "https://media.zernio.com/asmr_now.mp4", "type": "video", "storage": "zernio"}), \
+             patch("services.zernio_service.post_via_zernio", return_value=True) as m_pub, \
+             patch.object(ar, "_dispatch_outbound_n8n_webhook_async", return_value=None), \
+             patch.object(ar, "_save_automations_canvas_state", return_value=True):
+            res = ar._execute_n8n_workflow_json_natively(
+                wf_json,
+                "trigger.asmr_video",
+                {
+                    "mode": "post_now",
+                    "target_page_name": "GlennBot Automations",
+                    "model": "ltx-2.5",
+                    "resolution": "720p",
+                    "duration_seconds": 10,
+                    "prompt": tmr.DEFAULT_ASMR_TEXT_TO_VIDEO_PROMPT,
+                },
+                is_test_run=False,
+            )
+            self.assertEqual(res["status"], "success", msg=f"Trace: {res.get('trace')}")
+            step_names = [s["node_name"] for s in res["trace"]]
+            self.assertIn("Publish Reel to GlennBot Automations FB Page", step_names)
+            self.assertIn("Delete Temp Video from Files Modal", step_names)
+            self.assertNotIn("Schedule in Create Post Queue", step_names)
+            m_pub.assert_called_once()
+            pub_args = m_pub.call_args.args
+            self.assertEqual(pub_args[1], "facebook")
+            self.assertEqual(pub_args[2], "fb_glennbot_01")
+            self.assertEqual(pub_args[3], "reels")
+            self.assertIn("Crisp Obsidian Crystal Jelly ASMR", pub_args[4])
+
+            # Confirm temp file is ALREADY deleted from Files Modal store
+            save_step = next(s for s in res["trace"] if s["node_name"] == "Save Temp Video to Files Modal")
+            saved_out = json.loads(save_step["output_preview"]) if save_step["output_preview"].endswith("}") else {}
+            saved_fid = saved_out.get("file_id")
+            if saved_fid:
+                remaining_ids = {f.get("file_id") for f in (fr.FILES_VAULT_STORE.get("files") or [])}
+                self.assertNotIn(saved_fid, remaining_ids)
+
+    def test_07_e2e_pure_json_workflow_post_now_keeps_temp_file_on_publish_failure(self):
+        from routers import automations_routes as ar
+        from routers import files_routes as fr
+        from routers import triggers_magichour_routes as tmr
+
+        wf_path = os.path.join(ROOT_DIR, "ASMR_MagicHour_Facebook_AutoPost_Workflow.json")
+        with open(wf_path, "r", encoding="utf-8") as f:
+            wf_json = json.load(f)
+
+        mock_dl_resp = MagicMock(status_code=200, url="https://cdn.magichour.ai/renders/e2e_fail.mp4")
+        mock_dl_resp.headers = {"Content-Type": "video/mp4"}
+        mock_dl_resp.iter_content.return_value = [b"\x00\x00\x00\x18ftypmp42e2e_fail_bytes"]
+
+        with patch.object(ar, "_execute_glennbot_ask_ai_core", return_value={"status": "success", "reply": "plain text fallback", "model": "gemini-test"}), \
+             patch.object(tmr, "magic_hour_create_text_to_video_sync", return_value={"status": "success", "project_id": "mh_fail_1", "id": "mh_fail_1"}), \
+             patch.object(tmr, "magic_hour_wait_for_video_sync", return_value={"status": "success", "project_id": "mh_fail_1", "render_status": "complete", "complete": True, "download_url": "https://cdn.magichour.ai/renders/e2e_fail.mp4", "polls": 1}), \
+             patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), \
+             patch.object(fr.HTTP_SESSION, "get", return_value=mock_dl_resp), \
+             patch.object(fr, "is_gdrive_authorized", return_value=False), \
+             patch.object(fr, "_save_files_vault_store", return_value=True), \
+             patch.object(ar, "refresh_connected_accounts_cache", return_value=[{"platform": "facebook", "account_id": "fb_glennbot_01", "account_name": "GlennBot Automations"}]), \
+             patch("routers.scheduler_routes._transfer_vault_file_to_zernio_media_item", return_value={"url": "https://media.zernio.com/asmr_fail.mp4", "type": "video", "storage": "zernio"}), \
+             patch("services.zernio_service.post_via_zernio", return_value=False), \
+             patch.object(ar, "_dispatch_outbound_n8n_webhook_async", return_value=None), \
+             patch.object(ar, "_save_automations_canvas_state", return_value=True):
+            res = ar._execute_n8n_workflow_json_natively(
+                wf_json,
+                "trigger.asmr_video",
+                {"mode": "post_now", "target_page_name": "GlennBot Automations"},
+                is_test_run=False,
+            )
+            step_names = [s["node_name"] for s in res["trace"]]
+            self.assertNotIn("Delete Temp Video from Files Modal", step_names)
+            self.assertIn("Respond Publish Failed (Temp Kept)", step_names)
+            # Clean up kept file after asserting it survived
+            kept_files = [f for f in (fr.FILES_VAULT_STORE.get("files") or []) if "ASMR Magic Hour Temp Video" in str(f.get("notes") or "")]
+            self.assertGreaterEqual(len(kept_files), 1)
+            for kf in kept_files:
+                fr._delete_vault_file_internal(kf["file_id"])
+
+    def test_08_e2e_pure_json_workflow_post_later_keeps_temp_until_published(self):
+        from core import database as db
+        from routers import automations_routes as ar
+        from routers import files_routes as fr
+        from routers import triggers_magichour_routes as tmr
+
+        wf_path = os.path.join(ROOT_DIR, "ASMR_MagicHour_Facebook_AutoPost_Workflow.json")
+        with open(wf_path, "r", encoding="utf-8") as f:
+            wf_json = json.load(f)
+
+        mock_dl_resp = MagicMock(status_code=200, url="https://cdn.magichour.ai/renders/e2e_later.mp4")
+        mock_dl_resp.headers = {"Content-Type": "video/mp4"}
+        mock_dl_resp.iter_content.return_value = [b"\x00\x00\x00\x18ftypmp42e2e_later_bytes"]
+
+        scheduled_captured = {}
+
+        def _fake_bg_schedule(record_id, *args, **kwargs):
+            scheduled_captured["record_id"] = record_id
+            scheduled_captured["args"] = args
+
+        with patch.object(ar, "_execute_glennbot_ask_ai_core", return_value={"status": "success", "reply": '{"concept":"Honeycomb slice","video_title":"Golden Honeycomb ASMR","caption":"Pure crunch! #ASMR","video_prompt":"Selected Unique ASMR Concept: Honeycomb slice. ' + tmr.DEFAULT_ASMR_TEXT_TO_VIDEO_PROMPT.replace("\n", " ") + '"}', "model": "gemini-test"}), \
+             patch.object(tmr, "magic_hour_create_text_to_video_sync", return_value={"status": "success", "project_id": "mh_later_1", "id": "mh_later_1"}), \
+             patch.object(tmr, "magic_hour_wait_for_video_sync", return_value={"status": "success", "project_id": "mh_later_1", "render_status": "complete", "complete": True, "download_url": "https://cdn.magichour.ai/renders/e2e_later.mp4", "polls": 1}), \
+             patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), \
+             patch.object(fr.HTTP_SESSION, "get", return_value=mock_dl_resp), \
+             patch.object(fr, "is_gdrive_authorized", return_value=False), \
+             patch.object(fr, "_save_files_vault_store", return_value=True), \
+             patch.object(ar, "refresh_connected_accounts_cache", return_value=[{"platform": "facebook", "account_id": "fb_glennbot_01", "account_name": "GlennBot Automations"}]), \
+             patch.object(ar, "_process_schedule_payload_background", side_effect=_fake_bg_schedule), \
+             patch.object(ar, "_dispatch_outbound_n8n_webhook_async", return_value=None), \
+             patch.object(ar, "_save_automations_canvas_state", return_value=True), \
+             patch.object(db, "db_save_kv_state", return_value=True):
+            res = ar._execute_n8n_workflow_json_natively(
+                wf_json,
+                "trigger.asmr_video",
+                {
+                    "mode": "post_later",
+                    "date": "2026-12-26",
+                    "time": "19:30",
+                    "timezone": "America/New_York",
+                    "target_page_name": "GlennBot Automations",
+                },
+                is_test_run=False,
+            )
+            self.assertEqual(res["status"], "success", msg=f"Trace: {res.get('trace')}")
+            step_names = [s["node_name"] for s in res["trace"]]
+            self.assertIn("Schedule in Create Post Queue", step_names)
+            self.assertNotIn("Delete Temp Video from Files Modal", step_names)
+
+            # Give daemon thread a tiny tick if needed
+            import time as _t
+            for _ in range(20):
+                if "record_id" in scheduled_captured:
+                    break
+                _t.sleep(0.02)
+            rec_id = scheduled_captured.get("record_id")
+            self.assertTrue(rec_id, "Scheduled post record_id should be queued")
+            temp_fid = db.get_scheduled_post_auto_delete_file(rec_id)
+            self.assertTrue(temp_fid, "Scheduled post must register auto_delete_file_id")
+
+            # While waiting, temp file MUST still exist in Files Modal!
+            vault_ids_before = {f.get("file_id") for f in (fr.FILES_VAULT_STORE.get("files") or [])}
+            self.assertIn(temp_fid, vault_ids_before)
+
+            # Once Create Post scheduler marks record_id as published, temp file MUST auto-delete!
+            db.update_post_status(rec_id, "published", "Published to Facebook")
+            vault_ids_after = {f.get("file_id") for f in (fr.FILES_VAULT_STORE.get("files") or [])}
+            self.assertNotIn(temp_fid, vault_ids_after)
+            self.assertEqual(db.get_scheduled_post_auto_delete_file(rec_id), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

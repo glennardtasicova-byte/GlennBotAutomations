@@ -3597,6 +3597,9 @@
    const pgView = document.getElementById('view-postgresql');
    const callsTabBtn = document.getElementById('tab-btn-calls');
    const callsView = document.getElementById('view-calls');
+   const triggersTabBtn = document.getElementById('tab-btn-triggers');
+   const triggersView = document.getElementById('view-triggers');
+   const isStrictTriggersAdminUser = Boolean(isAdmin && (!userObj.email || String(userObj.email).trim().toLowerCase() === 'glennardtasico@gmail.com'));
    const gdriveAdminActions = document.getElementById('gdrive-admin-oauth-actions');
    const roleBadge = document.getElementById('header-auth-role-badge');
    if (isAdmin) {
@@ -3620,6 +3623,15 @@
      callsTabBtn.classList.remove('hidden');
      callsTabBtn.style.display = '';
     }
+    if (triggersTabBtn) {
+     if (isStrictTriggersAdminUser) {
+      triggersTabBtn.classList.remove('hidden');
+      triggersTabBtn.style.display = '';
+     } else {
+      triggersTabBtn.classList.add('hidden');
+      triggersTabBtn.style.display = 'none';
+     }
+    }
     if (logsTabBtn) {
      logsTabBtn.classList.remove('hidden');
      logsTabBtn.style.display = '';
@@ -3633,7 +3645,7 @@
      roleBadge.innerHTML = `<i class="fas fa-user-shield text-emerald-400"></i><span>ADMIN • ${escapeHTML(userObj.email || 'glennardtasico@gmail.com')}</span>`;
     }
    } else {
-    // Non-admin (DASHBOARD_USER or Registered Account): Hide Internal API (n8n), PostgreSQL, Logs, and Admin Google Drive OAuth controls
+    // Non-admin (DASHBOARD_USER or Registered Account): Hide Internal API (n8n), PostgreSQL, Triggers, Logs, and Admin Google Drive OAuth controls
     if (headerInternalBtn) {
      headerInternalBtn.classList.add('!hidden');
      headerInternalBtn.style.display = 'none';
@@ -3660,6 +3672,13 @@
     if (callsView) {
      callsView.classList.add('hidden');
     }
+    if (triggersTabBtn) {
+     triggersTabBtn.classList.add('hidden');
+     triggersTabBtn.style.display = 'none';
+    }
+    if (triggersView) {
+     triggersView.classList.add('hidden');
+    }
     if (logsTabBtn) {
      logsTabBtn.classList.add('hidden');
      logsTabBtn.style.display = 'none';
@@ -3675,7 +3694,7 @@
     if (internalModal && !internalModal.classList.contains('hidden')) {
      internalModal.classList.add('hidden');
     }
-    if (typeof activeTab !== 'undefined' && (activeTab === 'logs' || activeTab === 'postgresql' || activeTab === 'calls') && typeof switchTab === 'function') {
+    if (typeof activeTab !== 'undefined' && (activeTab === 'logs' || activeTab === 'postgresql' || activeTab === 'calls' || activeTab === 'triggers') && typeof switchTab === 'function') {
      switchTab('scheduler');
     }
     if (roleBadge) {

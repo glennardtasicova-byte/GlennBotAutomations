@@ -1744,3 +1744,221 @@ async def api_v1_get_file_by_id(file_id: str, request: Request):
  "status": "success",
  "file": refreshed
  }
+
+
+def _validate_safe_remote_media_url(raw_url: str) -> str:
+ """Validates a remote media URL against SSRF (requires https, blocks localhost/private/link-local/metadata IPs)."""
+ import ipaddress
+ import socket
+ clean_u = str(raw_url or "").strip()
+ if not clean_u:
+  raise ValueError("Missing required 'url' for file import.")
+ parsed = urllib.parse.urlparse(clean_u)
+ scheme = (parsed.scheme or "").lower()
+ if scheme != "https":
+  raise ValueError("Only HTTPS URLs are permitted for remote file import.")
+ host = (parsed.hostname or "").strip().lower()
+ if not host:
+  raise ValueError("Invalid URL hostname.")
+ if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "metadata.google.internal", "169.254.169.254") or host.endswith(".local") or host.endswith(".internal"):
+  raise ValueError("Blocked non-public hostname.")
+ try:
+  addr_info = socket.getaddrinfo(host, parsed.port or 443, proto=socket.IPPROTO_TCP)
+ except Exception as exc:
+  raise ValueError(f"Could not resolve media host '{host}': {exc}")
+ for item in addr_info:
+  ip_str = item[4][0]
+  try:
+   ip_obj = ipaddress.ip_address(ip_str)
+   if (
+    ip_obj.is_private
+    or ip_obj.is_loopback
+    or ip_obj.is_link_local
+    or ip_obj.is_multicast
+    or ip_obj.is_reserved
+    or ip_obj.is_unspecified
+   ):
+    raise ValueError(f"Blocked non-public IP destination for host '{host}'.")
+  except ValueError as ve:
+   if "Blocked" in str(ve):
+    raise
+ return clean_u
+
+
+def _import_remote_url_to_files_vault_sync(
+ url: str,
+ filename: str = "",
+ content_type: str = "",
+ notes: str = "",
+ auto_delete_after_publish: bool = False,
+ owner_scope: str = "",
+ max_bytes: int = 250 * 1024 * 1024,
+) -> Dict[str, Any]:
+ """
+ Downloads a remote media file (e.g., Magic Hour pre-signed MP4 URL — strictly WITHOUT forwarding any
+ third-party Authorization header) and saves it into the GlennBot Files Modal (Google Drive + local vault).
+ """
+ safe_url = _validate_safe_remote_media_url(url)
+ resp = HTTP_SESSION.get(
+  safe_url,
+  headers={"User-Agent": "GlennBot-Media-Importer/1.0"},
+  stream=True,
+  timeout=(15, 180),
+  allow_redirects=True,
+ )
+ if resp.status_code != 200:
+  raise RuntimeError(f"Failed to download remote media URL (HTTP {resp.status_code}).")
+ final_url = str(getattr(resp, "url", "") or safe_url)
+ if final_url and final_url != safe_url:
+  _validate_safe_remote_media_url(final_url)
+ chunks: List[bytes] = []
+ total_read = 0
+ for chunk in resp.iter_content(chunk_size=512 * 1024):
+  if not chunk:
+   continue
+  total_read += len(chunk)
+  if total_read > max_bytes:
+   raise ValueError(f"Remote media exceeds max allowed size ({max_bytes // (1024 * 1024)} MB).")
+  chunks.append(chunk)
+ file_bytes = b"".join(chunks)
+ if not file_bytes:
+  raise ValueError("Downloaded remote file was empty (0 bytes).")
+ resp_ct = str(resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+ resolved_ct = (content_type or resp_ct or "video/mp4").strip().lower()
+ clean_fname = os.path.basename(str(filename or "").strip())
+ if not clean_fname:
+  path_part = urllib.parse.urlparse(safe_url).path or ""
+  clean_fname = os.path.basename(path_part) or ""
+ if not clean_fname or "." not in clean_fname:
+  ext_guess = ".mp4" if "mp4" in resolved_ct or "video" in resolved_ct else (mimetypes.guess_extension(resolved_ct) or ".mp4")
+  clean_fname = f"asmr_magichour_{datetime.now(manila_tz).strftime('%Y%m%d_%H%M%S')}{ext_guess}"
+ clean_fname = re.sub(r"[^A-Za-z0-9._-]+", "_", clean_fname).strip("_") or f"asmr_video_{uuid.uuid4().hex[:8]}.mp4"
+ tag_note = str(notes or "").strip()
+ if auto_delete_after_publish and "auto-delete" not in tag_note.lower():
+  tag_note = (f"{tag_note} | " if tag_note else "") + "Temporary ASMR Video (Auto-delete after Facebook publish)"
+ saved_res = save_uploaded_bytes_to_files_vault(
+  file_bytes=file_bytes,
+  filename=clean_fname,
+  content_type=resolved_ct,
+  notes=tag_note,
+  async_gdrive=False,
+  owner_scope=str(owner_scope or "").strip(),
+ )
+ record = saved_res.get("record") if isinstance(saved_res, dict) and isinstance(saved_res.get("record"), dict) else (saved_res if isinstance(saved_res, dict) else {})
+ if auto_delete_after_publish and isinstance(record, dict):
+  fid = str(record.get("file_id") or "")
+  with FILES_VAULT_LOCK:
+   for item in (FILES_VAULT_STORE.get("files") or []):
+    if str(item.get("file_id") or "") == fid:
+     item["auto_delete_after_publish"] = True
+     break
+  _save_files_vault_store()
+  record["auto_delete_after_publish"] = True
+ refreshed = _refresh_vault_file_entry_urls(record)
+ base_origin = get_dynamic_base_url(prefer_public=True).rstrip("/")
+ rel_stream = str(refreshed.get("download_url") or f"/api/files/{refreshed.get('file_id')}/stream")
+ public_stream_url = rel_stream if rel_stream.startswith("http") else f"{base_origin}{rel_stream}"
+ return {
+  "status": "success",
+  "file_id": refreshed.get("file_id"),
+  "filename": refreshed.get("filename"),
+  "content_type": refreshed.get("content_type"),
+  "size_bytes": refreshed.get("size_bytes"),
+  "size_formatted": refreshed.get("size_formatted"),
+  "storage_provider": refreshed.get("storage_provider"),
+  "media_url": public_stream_url,
+  "download_url": refreshed.get("download_url"),
+  "auto_delete_after_publish": bool(auto_delete_after_publish),
+  "file": refreshed,
+ }
+
+
+def _delete_vault_file_internal(file_id: str) -> Dict[str, Any]:
+ """Internal helper used by DELETE /api/v1/files/{file_id} and post-publish scheduled auto-cleanup."""
+ clean_id = str(file_id or "").strip()
+ if not clean_id:
+  return {"status": "error", "message": "Missing file_id."}
+ store = _load_files_vault_store(force_cloud=False)
+ existing_files: List[Dict[str, Any]] = list(store.get("files") or [])
+ target = next((f for f in existing_files if str(f.get("file_id") or "") == clean_id), None)
+ if not target:
+  return {"status": "not_found", "deleted": False, "file_id": clean_id, "message": f"File ID '{clean_id}' not found in Files Vault."}
+ gdrive_fid = str(target.get("gdrive_file_id") or "").strip()
+ gd_fname = str(target.get("gdrive_file_name") or target.get("filename") or "").strip()
+ if gdrive_fid:
+  try:
+   delete_media_from_gdrive(gdrive_fid, gd_fname)
+  except Exception as e:
+   print(f"[⚠️ FILES VAULT INTERNAL GDRIVE DELETE WARNING]: {e}")
+ _delete_local_vault_file_bytes(clean_id)
+ remaining = [f for f in existing_files if str(f.get("file_id") or "") != clean_id]
+ with FILES_VAULT_LOCK:
+  FILES_VAULT_STORE["files"] = remaining
+ _save_files_vault_store()
+ return {
+  "status": "success",
+  "deleted": True,
+  "deleted_file_id": clean_id,
+  "filename": str(target.get("filename") or ""),
+  "message": f"Deleted '{target.get('filename')}' ({clean_id}) from Files Modal.",
+ }
+
+
+@router.post("/api/v1/files/import-url")
+async def api_v1_import_file_from_url(request: Request):
+ """
+ Internal API v1 endpoint for n8n / Automations workflows to download a remote HTTPS media file
+ (such as a Magic Hour AI generated ASMR MP4) and save it temporarily into the Files Modal.
+ """
+ key_obj = await run_in_threadpool(lambda: _verify_internal_api_key(request))
+ if not key_obj:
+  sess = _get_authenticated_dashboard_session(request)
+  if not (sess and sess.get("is_admin")):
+   return _unauthorized_v1_response()
+ try:
+  body = await request.json()
+ except Exception:
+  return JSONResponse({"status": "error", "message": "Invalid JSON body."}, status_code=400)
+ if not isinstance(body, dict):
+  return JSONResponse({"status": "error", "message": "JSON object expected."}, status_code=400)
+ url_val = str(body.get("url") or body.get("media_url") or body.get("download_url") or body.get("video_url") or "").strip()
+ fname_val = str(body.get("filename") or body.get("name") or "").strip()
+ ct_val = str(body.get("content_type") or "").strip()
+ notes_val = str(body.get("notes") or "").strip()
+ auto_del = bool(body.get("auto_delete_after_publish", False))
+ try:
+  result = await run_in_threadpool(
+   lambda: _import_remote_url_to_files_vault_sync(
+    url=url_val,
+    filename=fname_val,
+    content_type=ct_val,
+    notes=notes_val,
+    auto_delete_after_publish=auto_del,
+    owner_scope="",
+   )
+  )
+  return result
+ except ValueError as ve:
+  return JSONResponse({"status": "error", "message": str(ve)}, status_code=400)
+ except Exception as exc:
+  return JSONResponse({"status": "error", "message": str(exc)}, status_code=502)
+
+
+@router.delete("/api/v1/files/{file_id}")
+async def api_v1_delete_file_by_id(file_id: str, request: Request):
+ """
+ Internal API v1 endpoint for n8n / Automations workflows to delete a temporary file
+ from the Files Modal (and Google Drive) once it has been published.
+ """
+ key_obj = await run_in_threadpool(lambda: _verify_internal_api_key(request))
+ if not key_obj:
+  sess = _get_authenticated_dashboard_session(request)
+  if not (sess and sess.get("is_admin")):
+   return _unauthorized_v1_response()
+ res = await run_in_threadpool(lambda: _delete_vault_file_internal(file_id))
+ if res.get("status") == "not_found":
+  return JSONResponse(res, status_code=404)
+ if res.get("status") != "success":
+  return JSONResponse(res, status_code=400)
+ return res
+

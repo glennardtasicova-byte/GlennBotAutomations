@@ -1525,6 +1525,17 @@
   }
   // --- TAB NAVIGATION ---
   function switchTab(tabName, skipAutoFetch = false) {
+   const isStrictAdminForTriggers = Boolean(
+    window.gbCurrentAuthUser
+    && window.gbCurrentAuthUser.is_admin
+    && (!window.gbCurrentAuthUser.email || String(window.gbCurrentAuthUser.email).trim().toLowerCase() === 'glennardtasico@gmail.com')
+   );
+   if (tabName === 'triggers' && !isStrictAdminForTriggers) {
+    if (typeof showToast === 'function') {
+     showToast('🔒 Administrator access (glennardtasico@gmail.com) required for Triggers.');
+    }
+    tabName = 'scheduler';
+   }
    if ((tabName === 'logs' || tabName === 'postgresql' || tabName === 'calls') && !(window.gbCurrentAuthUser && window.gbCurrentAuthUser.is_admin)) {
     if (typeof showToast === 'function') {
      showToast(tabName === 'postgresql'
@@ -1537,7 +1548,7 @@
    }
    activeTab = tabName;
    hidePostTooltip();
-   const tabs = ['scheduler', 'calendar', 'queue', 'messages', 'comments', 'analytics', 'email', 'calls', 'contacts', 'files', 'spreadsheet', 'automations', 'postgresql', 'logs'];
+   const tabs = ['scheduler', 'calendar', 'queue', 'messages', 'comments', 'analytics', 'email', 'calls', 'contacts', 'files', 'spreadsheet', 'automations', 'triggers', 'postgresql', 'logs'];
    tabs.forEach(t => {
     const viewEl = document.getElementById(`view-${t}`);
     const btnEl = document.getElementById(`tab-btn-${t}`);
@@ -1575,6 +1586,10 @@
     initSpreadsheetView();
    } else if (tabName === 'automations') {
     initAutomationsCanvasView();
+   } else if (tabName === 'triggers') {
+    if (typeof initTriggersView === 'function') {
+     initTriggersView();
+    }
    } else if (tabName === 'postgresql') {
     initPostgreSqlInspectorView();
    } else if (tabName === 'logs') {

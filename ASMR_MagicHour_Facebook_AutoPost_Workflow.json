@@ -1,0 +1,481 @@
+{
+  "name": "ASMR Video Factory — Magic Hour AI to Facebook Auto-Post",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "trigger-asmr-video",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-asmr-webhook-trigger",
+      "name": "Webhook Trigger (ASMR Video Trigger)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 320],
+      "webhookId": "glennbot-trigger-asmr-video-v1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json || {};\nconst body = (raw.body && typeof raw.body === 'object') ? raw.body : raw;\nconst data = (body.data && typeof body.data === 'object') ? body.data : body;\n\nconst DEFAULT_PROMPT = `Create a random, ultra-realistic, visually satisfying ASMR video lasting approximately 10 seconds.\n\nRandomly choose a unique subject, object, material, and satisfying action. Examples include cutting kinetic sand, crushing colorful crystals, slicing soft soap, pouring glossy liquid, squishing slime, breaking delicate objects, or manipulating unusual textures.\n\n**Visual Style:** Extreme macro close-up, photorealistic details, cinematic studio lighting, vibrant yet natural colors, sharp focus, and beautifully detailed textures.\n\n**ASMR Experience:** Focus on realistic, crisp, satisfying sounds synchronized perfectly with every movement. Include subtle crunching, squishing, slicing, crackling, dripping, popping, or scraping sounds depending on the selected activity.\n\n**Camera:** Static macro camera, smooth natural movements, shallow depth of field, no unnecessary camera transitions.\n\n**Timing:** Start the action immediately. Keep the entire activity engaging and satisfying from beginning to end. Finish with a visually pleasing final moment.\n\n**Audio:** Pure ASMR sound effects only. No music, no narration, no talking, and no background noise.\n\n**Restrictions:** No text, no captions, no logos, no watermarks, no people speaking, and no unnecessary scenes.\n\nMake every generation unique by randomly selecting a different ASMR concept. Vertical 9:16 format, approximately 10 seconds.`;\n\nconst mode = String(data.mode || (data.publish_now === false ? 'post_later' : 'post_now')).trim().toLowerCase() === 'post_later' ? 'post_later' : 'post_now';\nconst basePrompt = String(data.prompt || DEFAULT_PROMPT).trim() || DEFAULT_PROMPT;\nconst targetPageName = String(data.target_page_name || data.account_name || 'GlennBot Automations').trim() || 'GlennBot Automations';\nconst accountId = String(data.account_id || data.page_id || '').trim();\nconst dateVal = String(data.date || '').trim();\nconst timeVal = String(data.time || '').trim();\nconst timezoneVal = String(data.timezone || 'Asia/Manila').trim() || 'Asia/Manila';\nconst modelVal = String(data.model || 'ltx-2.5').trim() || 'ltx-2.5';\nconst resolutionVal = String(data.resolution || '720p').trim() || '720p';\nconst durationSeconds = Math.max(3, Math.min(Number(data.duration_seconds || 10) || 10, 20));\nconst seed = Math.floor(Math.random() * 900000) + 100000;\n\nconst aiCreativePrompt = `You are a viral Facebook Reels creative director for the page \"${targetPageName}\".\nRandom Seed: #${seed}\n\nYour job:\n1. Invent ONE completely unique, ultra-satisfying tactile ASMR micro-concept (never repeat clichés; be creative with textures like obsidian glass fruit, honeycomb wax, pastel kinetic sand cubes, crystalline amethyst chalk, glossy caramel lava, iridescent jelly pearls, frosted ceramic shells, velvet foam blocks, etc.).\n2. Write a short, punchy Facebook Reel Video Title (max 65 chars, engaging, no quotes).\n3. Write an irresistible Facebook Reel Caption (2 short punchy lines + 5 relevant hashtags like #ASMR #OddlySatisfying #MacroASMR #RelaxingSounds #GlennBotAutomations).\n4. Produce the final Magic Hour Text-to-Video prompt by embedding your chosen unique ASMR concept cleanly into the exact visual/ASMR/camera/timing/audio/restrictions specification below.\n\nBASE SPECIFICATION:\n${basePrompt}\n\nReturn STRICT RAW JSON ONLY (no markdown fences, no commentary) with keys:\n{\"concept\": \"...\", \"video_title\": \"...\", \"caption\": \"...\", \"video_prompt\": \"...\"}`;\n\nreturn [{\n  json: {\n    trigger_run_id: String(data.trigger_run_id || ('asmr_' + seed)),\n    mode,\n    publish_now: mode === 'post_now',\n    date: dateVal,\n    time: timeVal,\n    timezone: timezoneVal,\n    target_page_name: targetPageName,\n    account_id: accountId,\n    model: modelVal,\n    resolution: resolutionVal,\n    duration_seconds: durationSeconds,\n    aspect_ratio: '9:16',\n    audio: true,\n    base_prompt: basePrompt,\n    ai_creative_prompt: aiCreativePrompt\n  }\n}];"
+      },
+      "id": "node-asmr-normalize",
+      "name": "Normalize Trigger Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/ai/ask",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ prompt: $json.ai_creative_prompt, tone: 'engaging', language: 'english', post_type: 'reels', platforms: ['facebook'], use_search: false }) }}",
+        "options": {}
+      },
+      "id": "node-asmr-ai-creative",
+      "name": "AI Concept, Title & Caption Generator",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [720, 320]
+    },
+    {
+      "parameters": {
+        "jsCode": "const norm = $('Normalize Trigger Input').first().json || {};\nconst aiOut = $input.first().json || {};\nconst rawReply = String(aiOut.reply || aiOut.caption || aiOut.text || '').trim();\n\nlet parsed = null;\ntry {\n  const cleaned = rawReply.replace(/^```(?:json)?\\s*/i, '').replace(/\\s*```$/i, '').trim();\n  const start = cleaned.indexOf('{');\n  const end = cleaned.lastIndexOf('}');\n  if (start !== -1 && end > start) {\n    parsed = JSON.parse(cleaned.slice(start, end + 1));\n  }\n} catch (e) {\n  parsed = null;\n}\n\nconst fallbackConcepts = [\n  'Slicing translucent pastel glass jelly cubes with a razor-sharp ceramic knife',\n  'Crushing sparkling amethyst crystal clusters into shimmering crystalline sand',\n  'Carving layered iridescent kinetic sand waves on a warm matte obsidian slab',\n  'Pouring glossy liquid gold honey slowly over crisp hexagonal honeycomb wax',\n  'Slicing velvety pastel soap ribbons that curl in crisp synchronized layers'\n];\nconst fallbackConcept = fallbackConcepts[Math.floor(Math.random() * fallbackConcepts.length)];\nconst concept = String((parsed && parsed.concept) || fallbackConcept).trim();\nconst videoTitle = String((parsed && (parsed.video_title || parsed.title)) || ('Ultra-Satisfying Macro ASMR: ' + concept.slice(0, 42))).trim().slice(0, 80);\nconst caption = String((parsed && parsed.caption) || ('Turn your sound ON for pure crisp macro ASMR satisfaction. ✨🎧\\nWait for the final texture moment!\\n\\n#ASMR #OddlySatisfying #MacroASMR #RelaxingSounds #GlennBotAutomations')).trim();\nlet videoPrompt = String((parsed && parsed.video_prompt) || '').trim();\nif (!videoPrompt || videoPrompt.length < 80) {\n  videoPrompt = `Selected Unique ASMR Concept: ${concept}.\\n\\n${norm.base_prompt}`;\n}\n\nconst slug = concept.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 32) || 'asmr_clip';\nconst stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);\nconst filename = `asmr_${slug}_${stamp}.mp4`;\n\nreturn [{\n  json: {\n    ...norm,\n    concept,\n    video_title: videoTitle,\n    caption,\n    video_prompt: videoPrompt,\n    filename\n  }\n}];"
+      },
+      "id": "node-asmr-parse-creative",
+      "name": "Parse AI Creative Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [980, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/magichour/text-to-video",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $json.video_title, prompt: $json.video_prompt, model: $json.model, resolution: $json.resolution, aspect_ratio: $json.aspect_ratio, end_seconds: $json.duration_seconds, audio: true }) }}",
+        "options": {}
+      },
+      "id": "node-asmr-magichour-create",
+      "name": "Magic Hour Generate ASMR Video",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1240, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/magichour/wait-video",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ project_id: $json.project_id || $json.id, poll_interval_seconds: 5, max_wait_seconds: 420 }) }}",
+        "options": {}
+      },
+      "id": "node-asmr-magichour-wait",
+      "name": "Magic Hour Wait For Render",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1500, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/files/import-url",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ url: $json.download_url, filename: $('Parse AI Creative Output').item.json.filename, content_type: 'video/mp4', notes: 'ASMR Magic Hour Temp Video — ' + $('Parse AI Creative Output').item.json.video_title, auto_delete_after_publish: true }) }}",
+        "options": {}
+      },
+      "id": "node-asmr-save-files-modal",
+      "name": "Save Temp Video to Files Modal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1760, 320]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cond-asmr-mode-post-now",
+              "leftValue": "={{ $('Parse AI Creative Output').item.json.mode }}",
+              "rightValue": "post_now",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-asmr-if-mode",
+      "name": "IF Post Now or Post Later?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2020, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/posts/publish",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ platform: 'facebook', target_page_name: $('Parse AI Creative Output').item.json.target_page_name, account_id: $('Parse AI Creative Output').item.json.account_id, post_type: 'reels', title: $('Parse AI Creative Output').item.json.video_title, caption: $('Parse AI Creative Output').item.json.caption, file_id: $('Save Temp Video to Files Modal').item.json.file_id, publish_now: true, sync_publish: true }) }}",
+        "options": {}
+      },
+      "id": "node-asmr-publish-now",
+      "name": "Publish Reel to GlennBot Automations FB Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2300, 190],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cond-asmr-publish-ok",
+              "leftValue": "={{ $json.published }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-asmr-if-published",
+      "name": "IF Facebook Publish Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2560, 190]
+    },
+    {
+      "parameters": {
+        "method": "DELETE",
+        "url": "=https://glennbot.2.29.196.54.sslip.io/api/v1/files/{{ $('Save Temp Video to Files Modal').item.json.file_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-asmr-delete-temp-file",
+      "name": "Delete Temp Video from Files Modal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2840, 120]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'success', mode: 'post_now', published: true, temp_file_deleted: true, file_id: $('Save Temp Video to Files Modal').item.json.file_id, video_title: $('Parse AI Creative Output').item.json.video_title, target_page: $('Parse AI Creative Output').item.json.target_page_name }) }}",
+        "options": {}
+      },
+      "id": "node-asmr-respond-published",
+      "name": "Respond Published & Cleaned",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [3100, 120]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'error', mode: 'post_now', published: false, temp_file_deleted: false, file_id: $('Save Temp Video to Files Modal').item.json.file_id, message: 'Facebook publish failed; temporary video was safely kept in Files Modal.' }) }}",
+        "options": {}
+      },
+      "id": "node-asmr-respond-publish-failed",
+      "name": "Respond Publish Failed (Temp Kept)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2840, 270]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://glennbot.2.29.196.54.sslip.io/api/v1/posts/schedule",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "gb_live_YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ platform: 'facebook', target_page_name: $('Parse AI Creative Output').item.json.target_page_name, account_id: $('Parse AI Creative Output').item.json.account_id, post_type: 'reels', title: $('Parse AI Creative Output').item.json.video_title, caption: $('Parse AI Creative Output').item.json.caption, file_id: $('Save Temp Video to Files Modal').item.json.file_id, auto_delete_file_id: $('Save Temp Video to Files Modal').item.json.file_id, date: $('Parse AI Creative Output').item.json.date, time: $('Parse AI Creative Output').item.json.time, timezone: $('Parse AI Creative Output').item.json.timezone, publish_now: false }) }}",
+        "options": {}
+      },
+      "id": "node-asmr-schedule-later",
+      "name": "Schedule in Create Post Queue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2300, 460]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'success', mode: 'post_later', scheduled: true, auto_delete_after_publish: true, file_id: $('Save Temp Video to Files Modal').item.json.file_id, video_title: $('Parse AI Creative Output').item.json.video_title, date: $('Parse AI Creative Output').item.json.date, time: $('Parse AI Creative Output').item.json.time, timezone: $('Parse AI Creative Output').item.json.timezone, target_page: $('Parse AI Creative Output').item.json.target_page_name }) }}",
+        "options": {}
+      },
+      "id": "node-asmr-respond-scheduled",
+      "name": "Respond Scheduled (Auto-Delete On Publish)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2560, 460]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger (ASMR Video Trigger)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Trigger Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Trigger Input": {
+      "main": [
+        [
+          {
+            "node": "AI Concept, Title & Caption Generator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Concept, Title & Caption Generator": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Creative Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Creative Output": {
+      "main": [
+        [
+          {
+            "node": "Magic Hour Generate ASMR Video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Magic Hour Generate ASMR Video": {
+      "main": [
+        [
+          {
+            "node": "Magic Hour Wait For Render",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Magic Hour Wait For Render": {
+      "main": [
+        [
+          {
+            "node": "Save Temp Video to Files Modal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Temp Video to Files Modal": {
+      "main": [
+        [
+          {
+            "node": "IF Post Now or Post Later?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Post Now or Post Later?": {
+      "main": [
+        [
+          {
+            "node": "Publish Reel to GlennBot Automations FB Page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Schedule in Create Post Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish Reel to GlennBot Automations FB Page": {
+      "main": [
+        [
+          {
+            "node": "IF Facebook Publish Succeeded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Facebook Publish Succeeded?": {
+      "main": [
+        [
+          {
+            "node": "Delete Temp Video from Files Modal",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Publish Failed (Temp Kept)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete Temp Video from Files Modal": {
+      "main": [
+        [
+          {
+            "node": "Respond Published & Cleaned",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule in Create Post Queue": {
+      "main": [
+        [
+          {
+            "node": "Respond Scheduled (Auto-Delete On Publish)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "glennbot_canonical_slot": "glennbot_asmr_magichour_autopost",
+    "glennbot_trigger_event": "trigger.asmr_video"
+  }
+}

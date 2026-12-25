@@ -153,6 +153,7 @@ def _redact_public_execution_text(text: Any) -> str:
  if not s:
   return ""
  s = re.sub(r"gb_live_[A-Za-z0-9_\-]+", "gb_live_••••••••", s)
+ s = re.sub(r"mhk_live_[A-Za-z0-9_\-]+", "mhk_live_••••••••", s)
  s = re.sub(r"Bearer\s+[A-Za-z0-9._\-]+", "Bearer ••••••••", s, flags=re.IGNORECASE)
  s = re.sub(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", "[redacted-email]", s)
  s = re.sub(r"\+?\d[\d\s\-()]{8,}\d", "[redacted-phone]", s)
@@ -168,6 +169,8 @@ def _infer_execution_canonical_slot(exec_rec: Dict[str, Any]) -> str:
   if slot_from_name:
    return slot_from_name
  evt = str(exec_rec.get("event_type") or "").strip().lower()
+ if "asmr" in evt or "magichour" in evt:
+  return "glennbot_asmr_magichour_autopost"
  if "vapi" in evt or "appointment" in evt or "calendar" in evt:
   return "glennbot_vapi_calendar_booking"
  if "payment" in evt or "paypal" in evt:
@@ -372,6 +375,15 @@ def _canonical_automation_slot(wf_obj_or_name: Any) -> str:
  ):
   return "glennbot_vapi_calendar_booking"
  if (
+ raw_id == "auto_wf_glennbot_asmr_magichour_autopost"
+ or bool(wf_ev_map.get("trigger.asmr_video", False))
+ or "trigger-asmr-video" in wf_json_str
+ or "trigger.asmr_video" in wf_json_str
+ or "/magichour/text-to-video" in wf_json_str
+ or ("asmr" in norm and ("magic hour" in norm or "magichour" in norm or "facebook" in norm or "video" in norm))
+ ):
+  return "glennbot_asmr_magichour_autopost"
+ if (
  raw_id == "auto_wf_glennbot_voice_default"
  or "auto reply to voice" in norm
  or "voice call" in norm
@@ -490,6 +502,29 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
     except Exception:
      pass
    deduped_wf_list.append(w_item)
+  # Auto-seed the pure-JSON ASMR Magic Hour workflow once if bundled in repository root and not yet present
+  if "glennbot_asmr_magichour_autopost" not in seen_slots:
+   try:
+    asmr_bundled_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ASMR_MagicHour_Facebook_AutoPost_Workflow.json")
+    if os.path.isfile(asmr_bundled_path):
+     with open(asmr_bundled_path, "r", encoding="utf-8") as af:
+      asmr_wf_json = json.load(af)
+     if isinstance(asmr_wf_json, dict) and isinstance(asmr_wf_json.get("nodes"), list):
+      asmr_wf_json = _auto_inject_credentials_into_workflow_json(asmr_wf_json, f"{default_public_base}/api/v1")
+      asmr_evts = _default_n8n_events_dict(False)
+      asmr_evts["trigger.asmr_video"] = True
+      deduped_wf_list.append({
+       "id": "auto_wf_glennbot_asmr_magichour_autopost",
+       "name": str(asmr_wf_json.get("name") or "ASMR Video Factory — Magic Hour AI to Facebook Auto-Post"),
+       "active": True,
+       "events": asmr_evts,
+       "workflow_json": asmr_wf_json,
+       "updated_at": datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p"),
+      })
+      seen_slots.add("glennbot_asmr_magichour_autopost")
+      seeded_or_healed = True
+   except Exception as seed_exc:
+    print(f"[AutomationsCanvas] ASMR bundled workflow seed warning: {seed_exc}")
   wf_list = deduped_wf_list
   AUTOMATIONS_CANVAS_STATE["workflows"] = wf_list
   AUTOMATIONS_CANVAS_STATE["execution_history"] = exec_hist
@@ -3047,6 +3082,74 @@ is_test_run: bool = False
       err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
       step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process Calendar FastPath){err_hint}"
       node_outputs[curr_name] = out_json
+     elif method_str == "GET" and api_route_clean == "/api/v1/magichour/account":
+      from routers.triggers_magichour_routes import magic_hour_get_account_sync
+      out_json = magic_hour_get_account_sync()
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      step_detail = f"GET {api_route_clean} (credits={out_json.get('credits')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process MagicHour FastPath)"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/magichour/text-to-video":
+      from routers.triggers_magichour_routes import magic_hour_create_text_to_video_sync
+      out_json = magic_hour_create_text_to_video_sync(body_dict)
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"POST {api_route_clean} (project_id={out_json.get('project_id') or ''}) -> HTTP {200 if step_status == 'success' else 400} (In-Process MagicHour FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "GET" and api_route_clean.startswith("/api/v1/magichour/video-projects/"):
+      from routers.triggers_magichour_routes import magic_hour_get_video_project_sync
+      mh_pid = api_route_clean.split("/api/v1/magichour/video-projects/", 1)[1].strip("/")
+      out_json = magic_hour_get_video_project_sync(mh_pid)
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      step_detail = f"GET {api_route_clean} ({out_json.get('render_status')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process MagicHour FastPath)"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/magichour/wait-video":
+      from routers.triggers_magichour_routes import magic_hour_wait_for_video_sync
+      out_json = magic_hour_wait_for_video_sync(body_dict)
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"POST {api_route_clean} (render={out_json.get('render_status')}, polls={out_json.get('polls', 0)}) -> HTTP {200 if step_status == 'success' else 502} (In-Process MagicHour FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/files/import-url":
+      from routers.files_routes import _import_remote_url_to_files_vault_sync
+      try:
+       out_json = _import_remote_url_to_files_vault_sync(
+        url=str(body_dict.get("url") or body_dict.get("media_url") or body_dict.get("download_url") or body_dict.get("video_url") or "").strip(),
+        filename=str(body_dict.get("filename") or body_dict.get("name") or "").strip(),
+        content_type=str(body_dict.get("content_type") or "").strip(),
+        notes=str(body_dict.get("notes") or "").strip(),
+        auto_delete_after_publish=bool(body_dict.get("auto_delete_after_publish", False)),
+        owner_scope="",
+       )
+       step_status = "success" if out_json.get("status") == "success" else "error"
+      except Exception as imp_exc:
+       out_json = {"status": "error", "message": str(imp_exc)}
+       step_status = "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"POST {api_route_clean} (file_id={out_json.get('file_id') or ''}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Files FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "DELETE" and api_route_clean.startswith("/api/v1/files/"):
+      from routers.files_routes import _delete_vault_file_internal
+      del_fid = api_route_clean.split("/api/v1/files/", 1)[1].strip("/")
+      out_json = _delete_vault_file_internal(del_fid)
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"DELETE {api_route_clean} -> HTTP {200 if step_status == 'success' else 404} (In-Process Files FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean in ("/api/v1/posts/publish", "/api/v1/posts/schedule"):
+      post_res = _v1_publish_or_schedule_post_sync(body_dict)
+      if isinstance(post_res, dict):
+       out_json = post_res
+       step_status = "success" if out_json.get("status") == "success" else "error"
+      else:
+       raw_b = getattr(post_res, "body", b"")
+       try:
+        out_json = json.loads(raw_b.decode("utf-8", errors="replace")) if raw_b else {"status": "error"}
+       except Exception:
+        out_json = {"status": "error", "message": "Post scheduling failed."}
+       step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"POST {api_route_clean} (published={out_json.get('published')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Posts FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
      elif target_url.startswith("http"):
       def _do_http_req(u: str):
        if method_str == "GET":
@@ -3327,6 +3430,17 @@ wait_for_completion: bool = False
     continue
    if event_type == "vapi.tool_call" and not is_vapi_tool_wf and not evts.get("vapi.tool_call", False):
     continue
+   is_asmr_trigger_wf = (
+   wf_slot_now == "glennbot_asmr_magichour_autopost"
+   or bool(evts.get("trigger.asmr_video", False))
+   or "trigger-asmr-video" in raw_wf_low
+   or "trigger.asmr_video" in raw_wf_low
+   or "/magichour/text-to-video" in raw_wf_low
+   )
+   if is_asmr_trigger_wf and event_type not in ("trigger.asmr_video", "n8n.test"):
+    continue
+   if event_type == "trigger.asmr_video" and not is_asmr_trigger_wf and not evts.get("trigger.asmr_video", False):
+    continue
    if is_voice_wf and not is_any_vapi_wf and event_type not in ("voice.received", "n8n.test"):
     continue
    if event_type == "voice.received" and (is_any_vapi_wf or (not is_voice_wf and not evts.get("voice.received", False))):
@@ -3334,6 +3448,7 @@ wait_for_completion: bool = False
    is_comment_wf = (
    not has_explicit_evts
    and not is_any_vapi_wf
+   and not is_asmr_trigger_wf
    and event_type == "comment.received"
    and any(k in raw_wf_low for k in ("comment", "author_name", "author_id", "savvy finds"))
    )
@@ -3345,6 +3460,7 @@ wait_for_completion: bool = False
    or (event_type == "voice.received" and is_voice_wf and not is_any_vapi_wf)
    or (event_type == "vapi.live_audit_tool_call" and is_vapi_live_audit_wf)
    or (event_type == "vapi.tool_call" and is_vapi_tool_wf)
+   or (event_type == "trigger.asmr_video" and is_asmr_trigger_wf)
    or (is_sms_evt and evts.get("message.received", False))
    or is_comment_wf
    ):
@@ -4111,24 +4227,28 @@ def _v1_publish_or_schedule_post_sync(body: Dict[str, Any]):
    post_type = "text"
  date_val = str(body.get("date") or "").strip()
  time_val = str(body.get("time") or "").strip()
+ tz_val = str(body.get("timezone") or "Asia/Manila").strip() or "Asia/Manila"
  publish_now = bool(body.get("publish_now", not (date_val and time_val)))
+ sync_publish = bool(body.get("sync_publish", body.get("wait_for_publish", False))) and publish_now
+ auto_delete_file_id = str(body.get("auto_delete_file_id") or body.get("temp_file_id") or "").strip()
  manila_tz = pytz.timezone("Asia/Manila")
  now_manila = datetime.now(manila_tz)
  if not publish_now and date_val and time_val:
   try:
-   scheduled_time = manila_tz.localize(datetime.strptime(f"{date_val} {time_val}", "%Y-%m-%d %H:%M"))
+   from routers.scheduler_routes import _resolve_scheduled_datetime_manila
+   scheduled_time = _resolve_scheduled_datetime_manila(date_val, time_val, tz_val)
   except Exception as e:
-   return JSONResponse({"status": "error", "message": f"Invalid date/time format (expected YYYY-MM-DD and HH:MM): {e}"}, status_code=400)
+   return JSONResponse({"status": "error", "message": f"Invalid date/time/timezone format (expected YYYY-MM-DD and HH:MM): {e}"}, status_code=400)
  else:
   scheduled_time = now_manila + timedelta(seconds=6)
- # Download remote media if URLs are provided
+ # Download remote media if URLs are provided (skip if vault_media_file_id is already supplied)
  media_bytes = None
  media_filename = ""
  thumb_bytes = None
  thumb_filename = ""
  image_buffers: List[Dict[str, Any]] = []
  try:
-  if post_type in ("reels", "video169") and media_url:
+  if post_type in ("reels", "video169") and media_url and not vault_media_file_id:
    r_vid = HTTP_SESSION.get(media_url, timeout=45)
    if r_vid.status_code == 200:
     media_bytes = r_vid.content
@@ -4147,28 +4267,42 @@ def _v1_publish_or_schedule_post_sync(body: Dict[str, Any]):
   return JSONResponse({"status": "error", "message": f"Failed to download media URL provided by n8n: {e}"}, status_code=400)
  connected_items = refresh_connected_accounts_cache(force=False)
  explicit_acc_id = str(body.get("account_id") or body.get("page_id") or "").strip()
+ target_page_name = str(body.get("target_page_name") or body.get("page_name") or body.get("account_name") or "").strip()
  queued_records = []
+ all_sync_published = True if sync_publish else False
  for plat in platforms_list:
-  matching_accs = [
+  plat_accs = [
   a for a in connected_items
   if str(a.get("platform") or "").lower() == plat
-  and (not explicit_acc_id or str(a.get("account_id")) == explicit_acc_id)
   ]
+  if explicit_acc_id:
+   matching_accs = [a for a in plat_accs if str(a.get("account_id")) == explicit_acc_id]
+  elif target_page_name:
+   t_low = target_page_name.lower()
+   exact_m = [a for a in plat_accs if str(a.get("account_name") or "").strip().lower() == t_low]
+   sub_m = [a for a in plat_accs if t_low in str(a.get("account_name") or "").strip().lower()]
+   matching_accs = exact_m or sub_m or plat_accs[:1]
+  else:
+   matching_accs = plat_accs
   if not matching_accs:
    matching_accs = [{
    "platform": plat,
    "account_id": explicit_acc_id or "",
-   "account_name": str(body.get("account_name") or plat.capitalize())
+   "account_name": target_page_name or plat.capitalize()
    }]
   for acc in matching_accs:
    record_id = f"post_{uuid.uuid4().hex[:12]}"
    page_id_val = str(acc.get("account_id") or "")
-   acc_name_val = str(acc.get("account_name") or plat.capitalize())
-   display_caption = (
-   f"{title}\n{caption}".strip()
-   if (plat == "youtube" and title and caption and title != caption)
-   else (title or caption)
-   )
+   acc_name_val = str(acc.get("account_name") or target_page_name or plat.capitalize())
+   if plat == "youtube":
+    effective_post_caption = caption
+    display_caption = f"{title}\n{caption}".strip() if (title and caption and title != caption) else (title or caption)
+   else:
+    if title and caption and not caption.lower().startswith(title.lower()):
+     effective_post_caption = f"{title}\n\n{caption}".strip()
+    else:
+     effective_post_caption = caption or title
+    display_caption = effective_post_caption
    try:
     with db_engine.begin() as conn:
      conn.execute(
@@ -4190,40 +4324,130 @@ def _v1_publish_or_schedule_post_sync(body: Dict[str, Any]):
      )
    except Exception as db_e:
     print(f"[InternalAPI] Post insert warning: {db_e}")
-   threading.Thread(
-   target=_process_schedule_payload_background,
-   args=(
-   record_id,
-   plat,
-   post_type,
-   page_id_val,
-   acc_name_val,
-   title,
-   caption,
-   scheduled_time,
-   media_bytes,
-   media_filename,
-   thumb_bytes,
-   thumb_filename,
-   image_buffers,
-   vault_media_file_id,
-   vault_thumb_file_id,
-   vault_media_file_ids
-   ),
-   daemon=True
-   ).start()
-   queued_records.append({
-   "record_id": record_id,
-   "platform": plat,
-   "account_id": page_id_val,
-   "account_name": acc_name_val,
-   "post_type": post_type,
-   "scheduled_for_manila": scheduled_time.strftime("%Y-%m-%d %I:%M:%S %p"),
-   "publish_now": publish_now
-   })
+   if auto_delete_file_id and not sync_publish:
+    try:
+     from core.database import register_scheduled_post_auto_delete_file
+     register_scheduled_post_auto_delete_file(record_id, auto_delete_file_id)
+    except Exception:
+     pass
+   if sync_publish:
+    published_ok = False
+    publish_err = ""
+    try:
+     from routers.scheduler_routes import _transfer_vault_file_to_zernio_media_item
+     from services.zernio_service import post_via_zernio, upload_bytes_to_zernio_presign
+     sync_media_items: List[Dict[str, Any]] = []
+     sync_preview = ""
+     if post_type in ("reels", "video169"):
+      if vault_media_file_id:
+       v_it = _transfer_vault_file_to_zernio_media_item(
+        file_id=vault_media_file_id,
+        platform=plat,
+        account_id=page_id_val,
+        is_thumb=False,
+        record_id=record_id,
+        defer_to_runtime=False,
+       )
+       if v_it:
+        sync_media_items.append(v_it)
+        sync_preview = str(v_it.get("preview_url") or v_it.get("url") or "")
+      elif media_bytes and media_filename:
+       z_v = upload_bytes_to_zernio_presign(
+        media_bytes,
+        media_filename,
+        media_type="video",
+        is_thumb=False,
+        platform=plat,
+        account_id=page_id_val,
+       )
+       if z_v:
+        sync_media_items.append(z_v)
+        sync_preview = str(z_v.get("url") or "")
+     if sync_preview:
+      try:
+       with db_engine.begin() as conn:
+        conn.execute(
+         text("UPDATE glennbot_scheduled_posts SET media_preview_url = :p WHERE id = :id"),
+         {"p": sync_preview, "id": record_id},
+        )
+      except Exception:
+       pass
+     published_ok = bool(post_via_zernio(record_id, plat, page_id_val, post_type, effective_post_caption, sync_media_items, title=title))
+     if not published_ok:
+      publish_err = f"Failed to publish to {plat} ({acc_name_val})."
+    except Exception as pub_exc:
+     published_ok = False
+     publish_err = str(pub_exc)
+     try:
+      from core.database import update_post_status
+      update_post_status(record_id, "failed", f"Publish error: {publish_err}")
+     except Exception:
+      pass
+    if not published_ok:
+     all_sync_published = False
+    queued_records.append({
+    "record_id": record_id,
+    "platform": plat,
+    "account_id": page_id_val,
+    "account_name": acc_name_val,
+    "post_type": post_type,
+    "scheduled_for_manila": scheduled_time.strftime("%Y-%m-%d %I:%M:%S %p"),
+    "timezone": tz_val,
+    "publish_now": True,
+    "published": published_ok,
+    "error": publish_err,
+    })
+   else:
+    threading.Thread(
+    target=_process_schedule_payload_background,
+    args=(
+    record_id,
+    plat,
+    post_type,
+    page_id_val,
+    acc_name_val,
+    title,
+    effective_post_caption,
+    scheduled_time,
+    media_bytes,
+    media_filename,
+    thumb_bytes,
+    thumb_filename,
+    image_buffers,
+    vault_media_file_id,
+    vault_thumb_file_id,
+    vault_media_file_ids
+    ),
+    daemon=True
+    ).start()
+    queued_records.append({
+    "record_id": record_id,
+    "platform": plat,
+    "account_id": page_id_val,
+    "account_name": acc_name_val,
+    "post_type": post_type,
+    "scheduled_for_manila": scheduled_time.strftime("%Y-%m-%d %I:%M:%S %p"),
+    "timezone": tz_val,
+    "publish_now": publish_now,
+    "auto_delete_file_id": auto_delete_file_id,
+    })
  _dispatch_outbound_n8n_webhook_async("post.scheduled", {"queued_posts": queued_records})
+ if sync_publish:
+  return {
+  "status": "success" if all_sync_published else "error",
+  "published": bool(all_sync_published),
+  "message": (
+   f"Published {len(queued_records)} post(s) immediately via GlennBot Internal API!"
+   if all_sync_published
+   else (queued_records[0].get("error") if queued_records else "Failed to publish post.")
+  ),
+  "queued_posts": queued_records
+  }
  return {
  "status": "success",
+ "published": False,
+ "scheduled": True,
+ "auto_delete_file_id": auto_delete_file_id,
  "message": f"Queued {len(queued_records)} post(s) via GlennBot Internal API!",
  "queued_posts": queued_records
  }
@@ -6155,6 +6379,7 @@ live_base_url: str = "https://glennbot.2.29.196.54.sslip.io"
  raw_str
  )
  masked_str = re.sub(r"gb_live_[a-fA-F0-9]{16,64}", "gb_live_YOUR_GLENNBOT_API_KEY", raw_str)
+ masked_str = re.sub(r"mhk_live_[A-Za-z0-9_\-]{12,128}", "mhk_live_YOUR_MAGIC_HOUR_API_KEY", masked_str)
  try:
   wf_copy = json.loads(masked_str)
  except Exception:
@@ -6181,7 +6406,8 @@ request: Optional[Request] = None
  "glennbot_voice_auto_reply": "voice",
  "glennbot_portfolio_batch_email": "sys03",
  "glennbot_portfolio_paid_customer": "sys04",
- "glennbot_vapi_calendar_booking": "sys05"
+ "glennbot_vapi_calendar_booking": "sys05",
+ "glennbot_asmr_magichour_autopost": "asmr"
  }
  short_slot = short_slot_map.get(target_canonical, "dm")
  live_base_url = get_dynamic_base_url(request=request, prefer_public=True).rstrip("/")
@@ -6214,6 +6440,7 @@ request: Optional[Request] = None
    "glennbot_portfolio_batch_email": "Portfolio_SYS03_Compose_Batch_Email_Workflow.json",
    "glennbot_portfolio_paid_customer": "Portfolio_SYS04_PayPal_Paid_Customer_Workflow.json",
    "glennbot_vapi_calendar_booking": "VAPI_Calendar_Appointment_Booking_Workflow.json",
+   "glennbot_asmr_magichour_autopost": "ASMR_MagicHour_Facebook_AutoPost_Workflow.json",
   }
   bundled_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), bundled_files.get(target_canonical, ""))
   if bundled_files.get(target_canonical) and os.path.isfile(bundled_path):
