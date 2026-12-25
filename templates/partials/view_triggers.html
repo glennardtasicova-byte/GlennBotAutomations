@@ -1,5 +1,5 @@
 <!-- VIEW: TRIGGERS (ADMIN-ONLY DRAFT AUTOMATIONS STAGING — glennardtasico@gmail.com) -->
-<section id="view-triggers" class="hidden flex-1 min-h-0 flex flex-col glass-panel rounded-2xl overflow-hidden border border-slate-800 bg-slate-950/85">
+<section id="view-triggers" class="hidden flex-1 min-w-0 w-full min-h-0 flex flex-col glass-panel rounded-2xl overflow-hidden border border-slate-800 bg-slate-950/85">
  <!-- TOP BAR -->
  <div class="flex-none px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-4 bg-slate-950/90">
   <div class="min-w-0">
@@ -73,19 +73,21 @@
       <div>
        <label for="triggers-asmr-model" class="block text-xs font-medium text-slate-300 mb-1.5">Magic Hour Model</label>
        <select id="triggers-asmr-model" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
-        <option value="ltx-2.5" class="bg-slate-900 text-white" selected>LTX 2.5 (Fast · Audio)</option>
-        <option value="kling-3.0" class="bg-slate-900 text-white">Kling 3.0 (High Realism)</option>
-        <option value="veo-3.1" class="bg-slate-900 text-white">Veo 3.1 (Cinematic)</option>
-        <option value="seedance-2.5" class="bg-slate-900 text-white">Seedance 2.5 (Texture)</option>
+        <option value="minimax-h3" class="bg-slate-900 text-white" selected>MiniMax H3 (Recommended · Free · Audio)</option>
+        <option value="ltx-2.5" class="bg-slate-900 text-white">LTX-2.5 (Fastest · Free · Audio)</option>
+        <option value="wan-2.2" class="bg-slate-900 text-white">Wan 2.2 (Free Tier)</option>
+        <option value="kling-3.0" class="bg-slate-900 text-white">Kling 3.0 (Paid Plan · Audio)</option>
+        <option value="veo-3.1" class="bg-slate-900 text-white">Veo 3.1 (Paid Plan · Audio)</option>
+        <option value="seedance-2.5" class="bg-slate-900 text-white">Seedance 2.5 (Paid Plan · Audio)</option>
         <option value="default" class="bg-slate-900 text-white">Magic Hour Default</option>
        </select>
       </div>
       <div>
        <label for="triggers-asmr-resolution" class="block text-xs font-medium text-slate-300 mb-1.5">Resolution</label>
        <select id="triggers-asmr-resolution" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
-        <option value="720p" class="bg-slate-900 text-white" selected>720p (Balanced)</option>
-        <option value="480p" class="bg-slate-900 text-white">480p (Lowest Credits)</option>
-        <option value="1080p" class="bg-slate-900 text-white">1080p (Full HD)</option>
+        <option value="480p" class="bg-slate-900 text-white" selected>480p (Free Tier · 24 cr/s)</option>
+        <option value="720p" class="bg-slate-900 text-white">720p (Paid Plan)</option>
+        <option value="1080p" class="bg-slate-900 text-white">1080p (Paid Plan)</option>
        </select>
       </div>
       <div>

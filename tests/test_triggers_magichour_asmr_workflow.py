@@ -158,10 +158,12 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
                 self.assertEqual(acc["status"], "success")
                 self.assertEqual(acc["credits"], 1250)
 
-                created = tmr.magic_hour_create_text_to_video_sync({"model": "ltx-2.5", "resolution": "720p", "end_seconds": 10})
+                created = tmr.magic_hour_create_text_to_video_sync({})
                 self.assertEqual(created["status"], "success")
                 self.assertEqual(created["project_id"], "mh_proj_123")
                 sent_json = m_post.call_args.kwargs["json"]
+                self.assertEqual(sent_json["model"], "minimax-h3")
+                self.assertEqual(sent_json["resolution"], "480p")
                 self.assertEqual(sent_json["aspect_ratio"], "9:16")
                 self.assertEqual(sent_json["audio"], True)
                 self.assertEqual(sent_json["end_seconds"], 10.0)
@@ -172,6 +174,17 @@ class TestTriggersMagicHourAsmrWorkflow(unittest.TestCase):
                 self.assertEqual(waited["polls"], 2)
                 self.assertEqual(waited["download_url"], "https://cdn.magichour.ai/renders/asmr_test.mp4")
                 self.assertEqual(m_get.call_count, 3)
+
+            # Verify automatic Free Tier fallback when 720p returns HTTP 402 subscription tier error
+            mock_402 = MagicMock(status_code=402, content=b'{"message": "Resolution 720p is not available for your subscription tier"}')
+            mock_402.json.return_value = {"message": "Resolution 720p is not available for your subscription tier"}
+            with patch.object(tmr.HTTP_SESSION, "post", side_effect=[mock_402, mock_create_resp]) as m_post_fb:
+                fb_res = tmr.magic_hour_create_text_to_video_sync({"model": "minimax-h3", "resolution": "720p", "end_seconds": 10})
+                self.assertEqual(fb_res["status"], "success")
+                self.assertEqual(fb_res["resolution"], "480p")
+                self.assertEqual(fb_res["resolution_fallback_from"], "720p")
+                self.assertEqual(m_post_fb.call_count, 2)
+                self.assertEqual(m_post_fb.call_args_list[1].kwargs["json"]["resolution"], "480p")
 
     def test_05_files_import_url_ssrf_guard_and_no_auth_header_forwarding(self):
         from routers import files_routes as fr

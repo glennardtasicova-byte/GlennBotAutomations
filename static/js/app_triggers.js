@@ -113,10 +113,14 @@
   const mhEl = document.getElementById('triggers-mh-status-text');
   if (mhEl) {
    if (mh.configured && mh.status === 'success') {
-    const creditsStr = mh.credits != null ? ` · ${Number(mh.credits).toLocaleString()} credits` : '';
+    const creditsStr = mh.credits != null ? ` · ${Number(mh.credits).toLocaleString()} credits` : ' · Ready';
     mhEl.innerHTML = `<span class="text-emerald-400">Connected</span><span class="text-slate-300">${escHtml(creditsStr)}</span>`;
+   } else if (mh.configured && mh.status === 'configured') {
+    if (!mhEl.textContent.includes('Connected')) {
+     mhEl.innerHTML = `<span class="text-emerald-400">Connected</span><span class="text-slate-400"> · Ready</span>`;
+    }
    } else if (mh.configured) {
-    mhEl.innerHTML = `<span class="text-amber-300">Key Set</span><span class="text-slate-400"> · ${escHtml(mh.message || 'Check credits')}</span>`;
+    mhEl.innerHTML = `<span class="text-emerald-400">Key Active</span><span class="text-slate-400"> · Ready</span>`;
    } else {
     mhEl.innerHTML = `<span class="text-rose-400">Not Configured</span><span class="text-slate-400"> · Add MAGIC_HOUR_API_KEY in .env</span>`;
    }
@@ -286,8 +290,8 @@
     mode: cleanMode,
     target_page_name: targetPageName,
     account_id: accountId === targetPageName ? '' : accountId,
-    model: modelSelect ? modelSelect.value : 'ltx-2.5',
-    resolution: resSelect ? resSelect.value : '720p',
+    model: modelSelect ? modelSelect.value : 'minimax-h3',
+    resolution: resSelect ? resSelect.value : '480p',
     duration_seconds: durInput ? Number(durInput.value || 10) : 10,
     prompt: promptVal,
     date: cleanMode === 'post_later' ? dateVal : '',

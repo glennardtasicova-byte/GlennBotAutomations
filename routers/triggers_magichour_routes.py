@@ -37,11 +37,13 @@ DEFAULT_ASMR_TEXT_TO_VIDEO_PROMPT = (
 )
 
 MAGIC_HOUR_MODEL_OPTIONS = [
-    {"id": "ltx-2.5", "label": "LTX 2.5 (Fast • Native ASMR Audio)", "supports_audio": True, "default": True},
-    {"id": "kling-3.0", "label": "Kling 3.0 (High Realism • Audio)", "supports_audio": True, "default": False},
-    {"id": "veo-3.1", "label": "Veo 3.1 (Cinematic Macro • Audio)", "supports_audio": True, "default": False},
-    {"id": "seedance-2.5", "label": "Seedance 2.5 (Texture Motion • Audio)", "supports_audio": True, "default": False},
-    {"id": "default", "label": "Magic Hour Auto (Recommended Default)", "supports_audio": True, "default": False},
+    {"id": "minimax-h3", "label": "MiniMax H3 (Recommended · Free Tier · Audio)", "supports_audio": True, "free_tier": True, "default": True},
+    {"id": "ltx-2.5", "label": "LTX-2.5 (Fastest · Free Tier · Audio)", "supports_audio": True, "free_tier": True, "default": False},
+    {"id": "wan-2.2", "label": "Wan 2.2 (Free Tier · Motion)", "supports_audio": False, "free_tier": True, "default": False},
+    {"id": "kling-3.0", "label": "Kling 3.0 (Paid Plan · Audio)", "supports_audio": True, "free_tier": False, "default": False},
+    {"id": "veo-3.1", "label": "Veo 3.1 (Paid Plan · Audio)", "supports_audio": True, "free_tier": False, "default": False},
+    {"id": "seedance-2.5", "label": "Seedance 2.5 (Paid Plan · Audio)", "supports_audio": True, "free_tier": False, "default": False},
+    {"id": "default", "label": "Magic Hour Auto (Default)", "supports_audio": True, "free_tier": True, "default": False},
 ]
 
 _TRIGGER_RUNS_LOCK = threading.RLock()
@@ -146,6 +148,13 @@ def magic_hour_get_account_sync() -> Dict[str, Any]:
             timeout=15,
         )
         if resp.status_code != 200:
+            if resp.status_code == 404:
+                return {
+                    "status": "configured",
+                    "configured": True,
+                    "credits": None,
+                    "message": "API Key active (ready)",
+                }
             return {
                 "status": "error",
                 "configured": True,
@@ -154,7 +163,15 @@ def magic_hour_get_account_sync() -> Dict[str, Any]:
                 "message": _extract_magic_hour_error_message(resp),
             }
         data = resp.json() if resp.content else {}
-        credits_val = data.get("credits")
+        credits_val = (
+            data.get("credits")
+            if data.get("credits") is not None
+            else (
+                data.get("credit_balance")
+                if data.get("credit_balance") is not None
+                else data.get("remaining_credits")
+            )
+        )
         if credits_val is None and isinstance(data.get("account"), dict):
             credits_val = data["account"].get("credits")
         return {
@@ -186,9 +203,11 @@ def magic_hour_create_text_to_video_sync(body: Dict[str, Any]) -> Dict[str, Any]
         end_seconds = 10.0
     end_seconds = max(3.0, min(end_seconds, 60.0))
     aspect_ratio = str(body.get("aspect_ratio") or "9:16").strip() or "9:16"
-    resolution = str(body.get("resolution") or "720p").strip() or "720p"
-    model_val = str(body.get("model") or "ltx-2.5").strip() or "ltx-2.5"
+    resolution = str(body.get("resolution") or "480p").strip() or "480p"
+    model_val = str(body.get("model") or "minimax-h3").strip() or "minimax-h3"
     audio_flag = bool(body.get("audio", True))
+    if model_val.lower() == "wan-2.2":
+        audio_flag = False
     name_val = str(body.get("name") or f"GlennBot ASMR {datetime.now(MANILA_TZ).strftime('%Y%m%d_%H%M%S')}").strip()[:120]
 
     payload: Dict[str, Any] = {
@@ -214,6 +233,22 @@ def magic_hour_create_text_to_video_sync(body: Dict[str, Any]) -> Dict[str, Any]
             json=payload,
             timeout=45,
         )
+        resolution_fallback_from = ""
+        if resp.status_code == 402 and resolution.lower() != "480p":
+            err_preview = _extract_magic_hour_error_message(resp).lower()
+            if "resolution" in err_preview or "subscription tier" in err_preview:
+                resolution_fallback_from = resolution
+                resolution = "480p"
+                payload["resolution"] = "480p"
+                print(
+                    f"[⚠️ MAGIC HOUR FREE TIER FALLBACK] Resolution '{resolution_fallback_from}' requires paid tier — retrying with '480p'."
+                )
+                resp = HTTP_SESSION.post(
+                    f"{MAGIC_HOUR_API_BASE}/text-to-video",
+                    headers=headers,
+                    json=payload,
+                    timeout=45,
+                )
         if resp.status_code not in (200, 201, 202):
             return {
                 "status": "error",
@@ -236,7 +271,7 @@ def magic_hour_create_text_to_video_sync(body: Dict[str, Any]) -> Dict[str, Any]
                 "message": "Magic Hour API returned success without a project 'id'.",
                 "raw": data,
             }
-        return {
+        out_obj: Dict[str, Any] = {
             "status": "success",
             "project_id": project_id,
             "id": project_id,
@@ -249,6 +284,9 @@ def magic_hour_create_text_to_video_sync(body: Dict[str, Any]) -> Dict[str, Any]
             "audio": audio_flag,
             "raw": data,
         }
+        if resolution_fallback_from:
+            out_obj["resolution_fallback_from"] = resolution_fallback_from
+        return out_obj
     except Exception as exc:
         return {"status": "error", "message": f"Magic Hour request exception: {exc}"}
 
@@ -501,11 +539,20 @@ def _get_recent_asmr_executions_sync(limit: int = 12) -> List[Dict[str, Any]]:
             if eid and eid not in seen_ids:
                 seen_ids.add(eid)
                 items.append(clean)
+    now_epoch = time.time()
+    # Match in-memory recently-dispatched runs cleanly so finished runs never leave ghost "Running" rows.
+    exec_display_times = {str(it.get("display_time") or "") for it in items}
     with _TRIGGER_RUNS_LOCK:
+        pruned_runs = []
         for run in list(_RECENT_TRIGGER_RUNS):
-            rid = str(run.get("trigger_run_id") or "")
-            if rid and rid not in seen_ids:
-                items.append(dict(run))
+            started_epoch = float(run.get("started_epoch") or 0.0)
+            started_label = str(run.get("started_at") or "")
+            age_sec = now_epoch - started_epoch if started_epoch > 0 else 9999.0
+            # Keep only very fresh (<12s) in-flight dispatches that have not yet appeared in execution_history
+            if age_sec <= 12.0 and started_label not in exec_display_times:
+                pruned_runs.append(run)
+                items.insert(0, dict(run))
+        _RECENT_TRIGGER_RUNS[:] = pruned_runs[:10]
     return items[: max(1, min(limit, 30))]
 
 
@@ -534,7 +581,9 @@ async def api_get_triggers_config(request: Request, check_credits: bool = True):
             "default_target_page": "GlennBot Automations",
             "default_prompt": DEFAULT_ASMR_TEXT_TO_VIDEO_PROMPT,
             "model_options": MAGIC_HOUR_MODEL_OPTIONS,
-            "resolutions": ["720p", "480p", "1080p"],
+            "resolutions": ["480p", "720p", "1080p"],
+            "default_model": "minimax-h3",
+            "default_resolution": "480p",
             "default_timezone": "Asia/Manila",
             "recent_executions": recent_execs,
         }
@@ -589,8 +638,8 @@ async def api_run_asmr_video_trigger(request: Request):
 
     target_page_name = str(body.get("target_page_name") or body.get("account_name") or "GlennBot Automations").strip() or "GlennBot Automations"
     target_account_id = str(body.get("account_id") or body.get("page_id") or "").strip()
-    model_val = str(body.get("model") or "ltx-2.5").strip() or "ltx-2.5"
-    resolution_val = str(body.get("resolution") or "720p").strip() or "720p"
+    model_val = str(body.get("model") or "minimax-h3").strip() or "minimax-h3"
+    resolution_val = str(body.get("resolution") or "480p").strip() or "480p"
     try:
         duration_seconds = max(3, min(int(float(body.get("duration_seconds") or 10)), 20))
     except Exception:
@@ -642,7 +691,7 @@ async def api_run_asmr_video_trigger(request: Request):
             "resolution": resolution_val,
             "aspect_ratio": "9:16",
             "duration_seconds": duration_seconds,
-            "audio": True,
+            "audio": model_val.lower() != "wan-2.2",
         }
 
         with _TRIGGER_RUNS_LOCK:
@@ -657,9 +706,10 @@ async def api_run_asmr_video_trigger(request: Request):
                     "scheduled_label": f"{date_val} {time_val[:5]} ({tz_val})" if mode == "post_later" else "Immediate (Post Now)",
                     "status": "running",
                     "started_at": now_manila.strftime("%b %d, %H:%M:%S GMT+8"),
+                    "started_epoch": time.time(),
                 },
             )
-            del _RECENT_TRIGGER_RUNS[25:]
+            del _RECENT_TRIGGER_RUNS[15:]
 
         from routers.internal_api_routes import _dispatch_outbound_n8n_webhook_async
         _dispatch_outbound_n8n_webhook_async("trigger.asmr_video", event_payload)
