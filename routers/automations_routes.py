@@ -8538,6 +8538,10 @@ theme: str = "dark"
 # --- PUBLIC READ-ONLY SPREADSHEET VIEWER (SYS-02 Conversations.xlsx & SYS-03 Compose.xlsx) ---
 # ==============================================================================
 _PUBLIC_SPREADSHEET_REMOTE_CACHE: Dict[str, Any] = {"fetched_at": 0.0, "workbooks": []}
+_PUBLIC_SPREADSHEET_RESPONSE_CACHE: Dict[str, Dict[str, Any]] = {}
+_PUBLIC_SPREADSHEET_REMOTE_SLOT_CACHE: Dict[str, Dict[str, Any]] = {}
+_PUBLIC_SPREADSHEET_CACHE_TTL_SECONDS = 4.0
+_PUBLIC_SPREADSHEET_REMOTE_TTL_SECONDS = 30.0
 
 _PUBLIC_PORTFOLIO_SPREADSHEET_SLOTS: Dict[str, Dict[str, Any]] = {
  "sys02": {
@@ -8591,59 +8595,74 @@ def _normalize_public_spreadsheet_slot(raw_slot: str = "sys02") -> str:
   return "sys03"
  return "sys02"
 
-def _build_readonly_sheet_grid(sheet_obj: Dict[str, Any], label_map: Dict[str, str]) -> Dict[str, Any]:
- from routers.spreadsheet_routes import _split_cell_coord, _col_idx_to_letter, _evaluate_spreadsheet_formula
- s_name = str(sheet_obj.get("name") or "Sheet1").strip()
- raw_cells = dict(sheet_obj.get("cells") or {})
- rows_map: Dict[int, Dict[int, str]] = {}
- max_col_idx = 0
- max_row_num = 0
- for coord, raw_val in raw_cells.items():
-  if raw_val is None or str(raw_val).strip() == "":
-   continue
-  parsed = _split_cell_coord(coord)
-  if not parsed:
-   continue
-  _, col_idx, row_num = parsed
-  if row_num > 500 or col_idx >= 26:
-   continue
-  try:
-   val_str = str(_evaluate_spreadsheet_formula(str(raw_val), raw_cells))
-  except Exception:
-   val_str = str(raw_val)
-  rows_map.setdefault(row_num, {})[col_idx] = val_str
-  if col_idx > max_col_idx:
-   max_col_idx = col_idx
-  if row_num > max_row_num:
-   max_row_num = row_num
- col_count = min(26, max(1, max_col_idx + 1)) if rows_map else 0
- columns = [_col_idx_to_letter(i) for i in range(col_count)]
- grid_rows: List[Dict[str, Any]] = []
- for r_num in sorted(rows_map.keys()):
-  col_vals = rows_map[r_num]
-  grid_rows.append({
-   "row_number": r_num,
-   "cells": [col_vals.get(c_i, "") for c_i in range(col_count)],
-  })
- return {
-  "name": s_name,
-  "label": label_map.get(s_name, s_name),
-  "columns": columns,
-  "rows": grid_rows,
-  "row_count": len(grid_rows),
-  "max_row": max_row_num,
- }
+def _is_private_client_spreadsheet_workbook(wb_obj: Any) -> bool:
+ if not isinstance(wb_obj, dict):
+  return False
+ t_low = str(wb_obj.get("title") or "").strip().lower()
+ return ("v2" in t_low and "appointment" in t_low) or "live client" in t_low or "live_audit" in t_low
+
+def _build_readonly_sheet_grid(
+ sheet_obj: Dict[str, Any],
+ label_map: Dict[str, str],
+ slot: str = "sys02",
+ max_cell_chars: Optional[int] = None,
+) -> Dict[str, Any]:
+ from services.spreadsheet_viewer_utils import (
+  DEFAULT_MAX_CELL_PREVIEW_CHARS,
+  optimize_readonly_sheet_grid,
+ )
+ eff_limit = DEFAULT_MAX_CELL_PREVIEW_CHARS if max_cell_chars is None else max_cell_chars
+ return optimize_readonly_sheet_grid(
+  sheet_obj=sheet_obj,
+  label_map=label_map,
+  slot=slot,
+  max_cell_chars=eff_limit,
+ )
+
+def _fetch_remote_public_slot_fallback(norm_slot: str, refresh: bool = False) -> Optional[Dict[str, Any]]:
+ """
+ Dev/preview fallback when the local container has no local spreadsheets store.
+ Queries the public read-only endpoint and caches the raw result briefly so
+ both the compacted grid and on-demand cell inspector work seamlessly.
+ """
+ now_ts = time.time()
+ cached = _PUBLIC_SPREADSHEET_REMOTE_SLOT_CACHE.get(norm_slot)
+ if (
+  not refresh
+  and isinstance(cached, dict)
+  and (now_ts - float(cached.get("fetched_at") or 0.0)) <= _PUBLIC_SPREADSHEET_REMOTE_TTL_SECONDS
+  and isinstance(cached.get("payload"), dict)
+ ):
+  return cached["payload"]
+ try:
+  r_pub = requests.get(
+   f"https://glennbot.2.29.196.54.sslip.io/api/automations/public-spreadsheet?slot={norm_slot}",
+   timeout=15,
+   verify=False,
+  )
+  if r_pub.status_code == 200:
+   d_pub = r_pub.json() or {}
+   if isinstance(d_pub, dict) and d_pub.get("status") == "success":
+    _PUBLIC_SPREADSHEET_REMOTE_SLOT_CACHE[norm_slot] = {
+     "fetched_at": now_ts,
+     "payload": d_pub,
+    }
+    return d_pub
+ except Exception:
+  pass
+ return cached.get("payload") if isinstance(cached, dict) else None
 
 def _resolve_public_portfolio_spreadsheet_sync(
  slot: str = "sys02",
- refresh: bool = False
+ refresh: bool = False,
+ compact: bool = True,
 ) -> Dict[str, Any]:
  from routers.spreadsheet_routes import _load_spreadsheets_store, _find_workbook_by_query
- def _is_private_client_workbook(wb_obj: Any) -> bool:
-  if not isinstance(wb_obj, dict):
-   return False
-  t_low = str(wb_obj.get("title") or "").strip().lower()
-  return ("v2" in t_low and "appointment" in t_low) or "live client" in t_low or "live_audit" in t_low
+ from services.spreadsheet_viewer_utils import (
+  DEFAULT_MAX_CELL_PREVIEW_CHARS,
+  compact_prebuilt_sheet_grid,
+  compute_spreadsheet_payload_hash,
+ )
 
  raw_slot_low = str(slot or "").strip().lower()
  if "v2" in raw_slot_low or "live_audit" in raw_slot_low or "live-audit" in raw_slot_low:
@@ -8655,14 +8674,41 @@ def _resolve_public_portfolio_spreadsheet_sync(
   }
 
  norm_slot = _normalize_public_spreadsheet_slot(slot)
+ cache_key = f"{norm_slot}:{'compact' if compact else 'full'}"
+ now_ts = time.time()
+ if not refresh:
+  cached_entry = _PUBLIC_SPREADSHEET_RESPONSE_CACHE.get(cache_key)
+  if (
+   isinstance(cached_entry, dict)
+   and (now_ts - float(cached_entry.get("cached_at") or 0.0)) <= _PUBLIC_SPREADSHEET_CACHE_TTL_SECONDS
+   and isinstance(cached_entry.get("data"), dict)
+  ):
+   return cached_entry["data"]
+
  slot_cfg = _PUBLIC_PORTFOLIO_SPREADSHEET_SLOTS[norm_slot]
  wb_query = slot_cfg["workbook_query"]
  store = _load_spreadsheets_store(force_cloud=bool(refresh))
- workbooks = [w for w in (store.get("workbooks") or []) if not _is_private_client_workbook(w)]
+ workbooks = [w for w in (store.get("workbooks") or []) if not _is_private_client_spreadsheet_workbook(w)]
  matched_wb = _find_workbook_by_query(workbooks, wb_query)
- # Fallback for dev/preview containers where Google Drive credentials are not in local .env:
+
+ # Fallback for dev/preview containers where Google Drive/DB credentials are not in local .env:
  if not matched_wb:
-  now_ts = time.time()
+  rem_pub = _fetch_remote_public_slot_fallback(norm_slot, refresh=bool(refresh))
+  if isinstance(rem_pub, dict) and rem_pub.get("status") == "success":
+   out_pub = dict(rem_pub)
+   if compact:
+    out_pub["sheets"] = [
+     compact_prebuilt_sheet_grid(s, slot=norm_slot, max_cell_chars=DEFAULT_MAX_CELL_PREVIEW_CHARS)
+     for s in (rem_pub.get("sheets") or [])
+     if isinstance(s, dict)
+    ]
+    out_pub["compact"] = True
+   else:
+    out_pub["compact"] = False
+   out_pub["data_hash"] = compute_spreadsheet_payload_hash(out_pub)
+   _PUBLIC_SPREADSHEET_RESPONSE_CACHE[cache_key] = {"cached_at": time.time(), "data": out_pub}
+   return out_pub
+
   if refresh or (now_ts - float(_PUBLIC_SPREADSHEET_REMOTE_CACHE.get("fetched_at") or 0.0)) > 15.0 or not _PUBLIC_SPREADSHEET_REMOTE_CACHE.get("workbooks"):
    try:
     r_rem = requests.get("https://glennbot.2.29.196.54.sslip.io/api/spreadsheets", timeout=10, verify=False)
@@ -8674,27 +8720,31 @@ def _resolve_public_portfolio_spreadsheet_sync(
       _PUBLIC_SPREADSHEET_REMOTE_CACHE["fetched_at"] = now_ts
    except Exception:
     pass
-  rem_safe = [w for w in (_PUBLIC_SPREADSHEET_REMOTE_CACHE.get("workbooks") or []) if not _is_private_client_workbook(w)]
+  rem_safe = [w for w in (_PUBLIC_SPREADSHEET_REMOTE_CACHE.get("workbooks") or []) if not _is_private_client_spreadsheet_workbook(w)]
   matched_wb = _find_workbook_by_query(rem_safe, wb_query)
- if not matched_wb or _is_private_client_workbook(matched_wb):
+
+ if not matched_wb or _is_private_client_spreadsheet_workbook(matched_wb):
   return {
    "status": "error",
    "read_only": True,
    "slot": norm_slot,
    "message": f"Spreadsheet '{wb_query}' is not available right now.",
   }
+
  gdrive_fid = str(matched_wb.get("gdrive_file_id") or "").strip()
  gdrive_preview_url = f"https://docs.google.com/spreadsheets/d/{gdrive_fid}/preview" if gdrive_fid else ""
  gdrive_readonly_view_url = f"https://docs.google.com/spreadsheets/d/{gdrive_fid}/view?usp=sharing" if gdrive_fid else ""
  label_map = slot_cfg.get("sheet_labels") or {}
+ cell_limit = DEFAULT_MAX_CELL_PREVIEW_CHARS if compact else 0
  sheets_out = [
-  _build_readonly_sheet_grid(s, label_map)
+  _build_readonly_sheet_grid(s, label_map, slot=norm_slot, max_cell_chars=cell_limit)
   for s in (matched_wb.get("sheets") or [])
   if isinstance(s, dict)
  ]
- return {
+ res_payload = {
   "status": "success",
   "read_only": True,
+  "compact": bool(compact),
   "slot": norm_slot,
   "title": str(matched_wb.get("title") or wb_query),
   "display_name": slot_cfg["display_name"],
@@ -8705,19 +8755,170 @@ def _resolve_public_portfolio_spreadsheet_sync(
   "gdrive_readonly_view_url": gdrive_readonly_view_url,
   "sheets": sheets_out,
  }
+ res_payload["data_hash"] = compute_spreadsheet_payload_hash(res_payload)
+ _PUBLIC_SPREADSHEET_RESPONSE_CACHE[cache_key] = {"cached_at": time.time(), "data": res_payload}
+ return res_payload
+
+def _resolve_public_spreadsheet_cell_sync(
+ slot: str = "sys02",
+ sheet: str = "Sheet1",
+ row: int = 1,
+ col: int = 1,
+ mode: str = "tail",
+ limit: int = 30000,
+ offset: int = 0,
+) -> Dict[str, Any]:
+ """
+ On-demand single-cell reader for the Read-Only Spreadsheet Viewer so huge cells
+ (e.g. 2.88M-char DM conversation threads in SYS-02 Sheet2) load smoothly in safe
+ chunks without ever bloating the main grid payload or freezing the browser.
+ """
+ from routers.spreadsheet_routes import (
+  _col_idx_to_letter,
+  _evaluate_spreadsheet_formula,
+  _find_workbook_by_query,
+  _load_spreadsheets_store,
+ )
+ from services.spreadsheet_viewer_utils import (
+  DEFAULT_MAX_INSPECT_CHARS,
+  extract_cell_detail_slice,
+ )
+
+ raw_slot_low = str(slot or "").strip().lower()
+ if "v2" in raw_slot_low or "live_audit" in raw_slot_low or "live-audit" in raw_slot_low:
+  return {"status": "error", "read_only": True, "message": "Private client spreadsheets are not publicly accessible."}
+
+ norm_slot = _normalize_public_spreadsheet_slot(slot)
+ slot_cfg = _PUBLIC_PORTFOLIO_SPREADSHEET_SLOTS[norm_slot]
+ wb_query = slot_cfg["workbook_query"]
+ target_row = max(1, min(500, int(row or 1)))
+ target_col = max(0, min(25, int(col or 0)))
+ target_sheet_name = str(sheet or "Sheet1").strip()
+ safe_limit = int(limit or DEFAULT_MAX_INSPECT_CHARS)
+ safe_offset = max(0, int(offset or 0))
+
+ raw_text: Optional[str] = None
+ thread_label = ""
+
+ store = _load_spreadsheets_store(force_cloud=False)
+ workbooks = [w for w in (store.get("workbooks") or []) if not _is_private_client_spreadsheet_workbook(w)]
+ matched_wb = _find_workbook_by_query(workbooks, wb_query)
+
+ if matched_wb and not _is_private_client_spreadsheet_workbook(matched_wb):
+  sheets = [s for s in (matched_wb.get("sheets") or []) if isinstance(s, dict)]
+  matched_sheet = None
+  for s in sheets:
+   if str(s.get("name") or "").strip().lower() == target_sheet_name.lower():
+    matched_sheet = s
+    break
+  if not matched_sheet and sheets:
+   matched_sheet = sheets[0]
+  if matched_sheet:
+   raw_cells = matched_sheet.get("cells") or {}
+   col_letter = _col_idx_to_letter(target_col)
+   coord = f"{col_letter}{target_row}"
+   cell_val = raw_cells.get(coord)
+   if cell_val is not None:
+    raw_str = cell_val if isinstance(cell_val, str) else str(cell_val)
+    if raw_str.lstrip().startswith("="):
+     try:
+      raw_text = str(_evaluate_spreadsheet_formula(raw_str, raw_cells))
+     except Exception:
+      raw_text = raw_str
+    else:
+     raw_text = raw_str
+   first_col_val = raw_cells.get(f"A{target_row}")
+   if first_col_val is not None:
+    thread_label = str(first_col_val).strip()[:120]
+
+ # Dev/preview fallback from cached remote public payload:
+ if raw_text is None:
+  rem_pub = _fetch_remote_public_slot_fallback(norm_slot, refresh=False)
+  if isinstance(rem_pub, dict) and rem_pub.get("status") == "success":
+   for s in (rem_pub.get("sheets") or []):
+    if not isinstance(s, dict):
+     continue
+    if str(s.get("name") or "").strip().lower() == target_sheet_name.lower():
+     for r_item in (s.get("rows") or []):
+      if int(r_item.get("row_number") or 0) == target_row:
+       r_cells = r_item.get("cells") or []
+       if target_col < len(r_cells):
+        raw_text = "" if r_cells[target_col] is None else str(r_cells[target_col])
+       if r_cells:
+        thread_label = str(r_cells[0] or "").strip()[:120]
+       break
+     break
+
+ if raw_text is None:
+  return {
+   "status": "error",
+   "read_only": True,
+   "message": f"Cell row {target_row}, col {target_col} not found in '{target_sheet_name}'.",
+  }
+
+ detail = extract_cell_detail_slice(
+  raw_text,
+  mode=mode,
+  limit=safe_limit,
+  offset=safe_offset,
+ )
+ return {
+  "status": "success",
+  "read_only": True,
+  "slot": norm_slot,
+  "sheet": target_sheet_name,
+  "row": target_row,
+  "col": target_col,
+  "thread_label": thread_label,
+  **detail,
+ }
 
 @router.get("/api/automations/public-spreadsheet")
 @router.get("/api/v1/automations/public-spreadsheet")
 async def api_get_public_portfolio_spreadsheet(
  slot: str = "sys02",
- refresh: bool = False
+ refresh: bool = False,
+ compact: bool = True,
 ):
  """
-    Public Read-Only JSON endpoint for the Portfolio 'View Spreadsheet' modal.
-    Strictly whitelisted to SYS-02 (Conversations.xlsx) and SYS-03 (Compose.xlsx).
-    Zero write permissions, zero private workbooks, zero secrets exposed.
-    """
- res = await run_in_threadpool(lambda: _resolve_public_portfolio_spreadsheet_sync(slot=slot, refresh=refresh))
+ Public Read-Only JSON endpoint for the Portfolio 'View Spreadsheet' modal.
+ Strictly whitelisted to SYS-02..SYS-05 public demo workbooks.
+ Compacts oversized cells by default (compact=true) for sub-second loading;
+ full individual cells are retrieved on demand via /public-spreadsheet/cell.
+ """
+ res = await run_in_threadpool(
+  lambda: _resolve_public_portfolio_spreadsheet_sync(slot=slot, refresh=refresh, compact=compact)
+ )
+ if res.get("status") != "success":
+  return JSONResponse(res, status_code=404)
+ return res
+
+@router.get("/api/automations/public-spreadsheet/cell")
+@router.get("/api/v1/automations/public-spreadsheet/cell")
+async def api_get_public_portfolio_spreadsheet_cell(
+ slot: str = "sys02",
+ sheet: str = "Sheet1",
+ row: int = 1,
+ col: int = 1,
+ mode: str = "tail",
+ limit: int = 30000,
+ offset: int = 0,
+):
+ """
+ Public Read-Only single-cell chunk reader for inspecting large conversation threads
+ smoothly without transferring multi-megabyte payloads on initial load.
+ """
+ res = await run_in_threadpool(
+  lambda: _resolve_public_spreadsheet_cell_sync(
+   slot=slot,
+   sheet=sheet,
+   row=row,
+   col=col,
+   mode=mode,
+   limit=limit,
+   offset=offset,
+  )
+ )
  if res.get("status") != "success":
   return JSONResponse(res, status_code=404)
  return res
@@ -8731,11 +8932,14 @@ async def api_portfolio_readonly_spreadsheet_viewer(
  theme: str = "dark"
 ):
  """
-    Embeddable, strictly Read-Only Spreadsheet Viewer for Portfolio SYS-02 (Conversations.xlsx),
-    SYS-03 (Compose.xlsx), and SYS-04 (Paid Customer.xlsx). Displays BOTH the actual Google Spreadsheet
-    (/preview read-only embed) and a real-time auto-syncing Read-Only Grid with Dark/Light theme adaptation.
-    """
- initial_data = await run_in_threadpool(lambda: _resolve_public_portfolio_spreadsheet_sync(slot=slot, refresh=False))
+ Embeddable, strictly Read-Only Spreadsheet Viewer for Portfolio SYS-02..SYS-05.
+ Uses compact cell previews, row pagination, instant search, zero-flicker diff polling,
+ and an on-demand Conversation/Cell Inspector modal so even multi-megabyte threads
+ render instantaneously with zero browser lag.
+ """
+ initial_data = await run_in_threadpool(
+  lambda: _resolve_public_portfolio_spreadsheet_sync(slot=slot, refresh=False, compact=True)
+ )
  norm_slot = _normalize_public_spreadsheet_slot(slot)
  raw_view = str(view or "").strip().lower()
  if raw_view == "google":
@@ -8785,6 +8989,9 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       --btn-hover: rgba(255, 255, 255, 0.09);
       --seg-bg: rgba(15, 23, 42, 0.7);
       --seg-active: #1e293b;
+      --modal-backdrop: rgba(2, 6, 23, 0.76);
+      --bubble-bot: rgba(14, 165, 233, 0.11);
+      --bubble-user: rgba(148, 163, 184, 0.08);
       color-scheme: dark;
     }}
     html[data-theme="light"] {{
@@ -8808,6 +9015,9 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       --btn-hover: #f1f5f9;
       --seg-bg: #e2e8f0;
       --seg-active: #ffffff;
+      --modal-backdrop: rgba(15, 23, 42, 0.48);
+      --bubble-bot: rgba(2, 132, 199, 0.08);
+      --bubble-user: rgba(15, 23, 42, 0.045);
       color-scheme: light;
     }}
     * {{ box-sizing: border-box; }}
@@ -8932,7 +9142,8 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       white-space: nowrap;
     }}
     .action-btn:hover {{ background: var(--btn-hover); border-color: var(--accent); }}
-    .action-btn:focus-visible, .seg-btn:focus-visible {{
+    .action-btn:disabled {{ opacity: 0.55; cursor: wait; }}
+    .action-btn:focus-visible, .seg-btn:focus-visible, .sheet-tab:focus-visible, .cell-expand-btn:focus-visible {{
       outline: 2px solid var(--accent);
       outline-offset: 2px;
     }}
@@ -8972,9 +9183,34 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       color: var(--accent-text);
       border-color: var(--border-strong);
     }}
+    .subbar-right {{
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }}
+    .search-input {{
+      width: 220px;
+      max-width: 100%;
+      padding: 6px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      outline: none;
+    }}
+    .search-input:focus {{
+      border-color: var(--accent);
+    }}
+    .search-input::placeholder {{
+      color: var(--text-muted);
+    }}
     .subbar-note {{
       font-size: 12px;
       color: var(--text-muted);
+      white-space: nowrap;
     }}
     .stage {{
       flex: 1;
@@ -9015,8 +9251,8 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       user-select: text;
     }}
     table.sheet-table {{
-      width: max-content;
-      min-width: 100%;
+      width: 100%;
+      min-width: 680px;
       border-collapse: collapse;
       font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
       font-size: 12px;
@@ -9038,13 +9274,16 @@ async def api_portfolio_readonly_spreadsheet_viewer(
     }}
     table.sheet-table th.row-num-col,
     table.sheet-table td.row-num-col {{
-      width: 48px;
-      min-width: 48px;
+      width: 52px;
+      min-width: 52px;
       text-align: right;
       color: var(--text-muted);
       background: var(--table-head);
       border-right: 1px solid var(--border-strong);
       user-select: none;
+    }}
+    table.sheet-table tbody tr {{
+      contain: layout style;
     }}
     table.sheet-table tbody td {{
       padding: 9px 14px;
@@ -9052,11 +9291,18 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       border-right: 1px solid var(--border);
       color: var(--text);
       vertical-align: top;
-      min-width: 96px;
-      max-width: 460px;
+      min-width: 110px;
+      max-width: 780px;
       white-space: pre-wrap;
       word-break: normal;
-      overflow-wrap: break-word;
+      overflow-wrap: anywhere;
+    }}
+    table.sheet-table tbody td.col-id-narrow {{
+      width: 210px;
+      max-width: 240px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }}
     table.sheet-table tbody tr:nth-child(even) td:not(.row-num-col) {{
       background: var(--table-stripe);
@@ -9067,6 +9313,66 @@ async def api_portfolio_readonly_spreadsheet_viewer(
     table.sheet-table tbody td.cell-done {{ color: var(--status-done); font-weight: 700; white-space: nowrap; }}
     table.sheet-table tbody td.cell-sending {{ color: var(--status-sending); font-weight: 700; white-space: nowrap; }}
     table.sheet-table tbody td.cell-waiting {{ color: var(--status-waiting); font-weight: 600; white-space: nowrap; }}
+    .cell-text-preview {{
+      display: -webkit-box;
+      -webkit-line-clamp: 5;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }}
+    .cell-trunc-bar {{
+      margin-top: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 6px;
+      border-top: 1px dashed var(--border);
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    }}
+    .cell-trunc-info {{
+      font-size: 11px;
+      color: var(--text-muted);
+      font-weight: 500;
+    }}
+    .cell-expand-btn {{
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--accent-soft);
+      color: var(--accent-text);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }}
+    .cell-expand-btn:hover {{
+      border-color: var(--accent);
+      background: var(--btn-hover);
+    }}
+    .pager-bar {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }}
+    .pager-info {{
+      font-size: 12px;
+      color: var(--text-muted);
+    }}
+    .pager-actions {{
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }}
     .th-col-letter {{
       display: inline-block;
       margin-right: 6px;
@@ -9084,6 +9390,10 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       font-size: 12px;
       font-weight: 700;
       vertical-align: middle;
+    }}
+    table.sheet-table.paid-customer-table {{
+      width: max-content;
+      min-width: 100%;
     }}
     table.sheet-table.paid-customer-table tbody td {{
       padding: 11px 14px;
@@ -9116,11 +9426,113 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       color: var(--text-muted);
       font-size: 13px;
     }}
+    .loading-state {{
+      padding: 56px 24px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 13px;
+    }}
+    .inspector-backdrop {{
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: var(--modal-backdrop);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }}
+    .inspector-dialog {{
+      width: min(860px, 100%);
+      max-height: 86vh;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    }}
+    .inspector-header {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+    }}
+    .inspector-title {{
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text);
+    }}
+    .inspector-sub {{
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }}
+    .inspector-body {{
+      flex: 1;
+      min-height: 160px;
+      overflow: auto;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }}
+    .turn-card {{
+      padding: 10px 13px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bubble-user);
+    }}
+    .turn-card.is-bot {{
+      background: var(--bubble-bot);
+      border-color: rgba(14, 165, 233, 0.25);
+    }}
+    .turn-speaker {{
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent-text);
+      margin-bottom: 4px;
+    }}
+    .turn-card:not(.is-bot) .turn-speaker {{
+      color: var(--text-muted);
+    }}
+    .turn-msg {{
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--text);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }}
+    .raw-cell-pre {{
+      margin: 0;
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      color: var(--text);
+    }}
+    .inspector-footer {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 18px;
+      background: var(--surface-2);
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }}
     .hidden {{ display: none !important; }}
     @media (max-width: 720px) {{
       .topbar {{ padding: 10px 12px; }}
       .subbar {{ padding: 8px 12px; }}
       .google-wrap {{ padding: 8px; }}
+      .search-input {{ width: 100%; }}
     }}
   </style>
 </head>
@@ -9161,7 +9573,17 @@ async def api_portfolio_readonly_spreadsheet_viewer(
 
     <div class="subbar" id="gridSubbar">
       <div class="sheet-tabs" id="sheetTabs" role="tablist" aria-label="Worksheet tabs"></div>
-      <div class="subbar-note" id="rowCountNote">Read-only · Editing disabled</div>
+      <div class="subbar-right">
+        <input
+          type="search"
+          id="rowSearchInput"
+          class="search-input"
+          placeholder="Filter rows or thread ID..."
+          aria-label="Filter spreadsheet rows"
+          oninput="onSearchInput(this.value)"
+        />
+        <div class="subbar-note" id="rowCountNote">Read-only · Editing disabled</div>
+      </div>
     </div>
 
     <main class="stage">
@@ -9182,13 +9604,50 @@ async def api_portfolio_readonly_spreadsheet_viewer(
     </main>
   </div>
 
+  <div class="inspector-backdrop hidden" id="cellInspectorBackdrop" role="dialog" aria-modal="true" aria-labelledby="inspectorTitle" onclick="onInspectorBackdropClick(event)">
+    <div class="inspector-dialog">
+      <div class="inspector-header">
+        <div>
+          <h2 class="inspector-title" id="inspectorTitle">Conversation Inspector</h2>
+          <div class="inspector-sub" id="inspectorSub">Read-only view</div>
+        </div>
+        <button type="button" class="action-btn" id="inspectorCloseBtn" onclick="closeCellInspector()" aria-label="Close cell inspector">Close</button>
+      </div>
+      <div class="inspector-body" id="inspectorBody"></div>
+      <div class="inspector-footer">
+        <div class="pager-info" id="inspectorFooterInfo">Read-only · Latest chunk</div>
+        <div class="pager-actions">
+          <button type="button" class="action-btn hidden" id="inspectorLoadMoreBtn" onclick="loadEarlierInspectorChunk()">Load Earlier Messages</button>
+          <button type="button" class="action-btn" id="inspectorCopyBtn" onclick="copyInspectorText()">Copy Text</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     var currentData = {safe_initial_data};
+    var currentDataHash = (currentData && currentData.data_hash) ? String(currentData.data_hash) : '';
     var currentSlot = {safe_slot};
     var currentView = {safe_view};
     var initialThemePref = {safe_theme};
     var activeSheetIndex = 0;
     var autoPollTimer = null;
+    var isFetching = false;
+    var searchQuery = '';
+    var visibleRowLimit = 50;
+    var PAGE_STEP = 50;
+    var inspectorState = {{
+      open: false,
+      sheetName: '',
+      rowNum: 1,
+      colIdx: 1,
+      mode: 'tail',
+      nextOffset: 0,
+      hasMore: false,
+      loadedText: '',
+      turns: [],
+      loading: false
+    }};
 
     function esc(str) {{
       return String(str == null ? '' : str)
@@ -9215,6 +9674,12 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       var payload = ev.data;
       if (typeof payload === 'object' && payload.type === 'GLENNBOT_THEME_CHANGE' && payload.theme) {{
         applyTheme(String(payload.theme).toLowerCase() === 'light' ? 'light' : 'dark');
+      }}
+    }});
+
+    window.addEventListener('keydown', function(ev) {{
+      if (ev.key === 'Escape' && inspectorState.open) {{
+        closeCellInspector();
       }}
     }});
 
@@ -9277,6 +9742,22 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       renderSheetTabsAndGrid();
     }}
 
+    function onSearchInput(val) {{
+      searchQuery = String(val || '').trim().toLowerCase();
+      visibleRowLimit = PAGE_STEP;
+      renderSheetTabsAndGrid();
+    }}
+
+    function showMoreRows() {{
+      visibleRowLimit += PAGE_STEP;
+      renderSheetTabsAndGrid();
+    }}
+
+    function showAllRows() {{
+      visibleRowLimit = 10000;
+      renderSheetTabsAndGrid();
+    }}
+
     function renderSheetTabsAndGrid() {{
       var sheets = (currentData && Array.isArray(currentData.sheets)) ? currentData.sheets : [];
       var tabsEl = document.getElementById('sheetTabs');
@@ -9295,15 +9776,16 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       tabsEl.innerHTML = sheets.map(function(s, idx) {{
         var activeCls = idx === activeSheetIndex ? ' active' : '';
         var displayCount = ((currentSlot === 'sys04' || currentSlot === 'sys05') && s.row_count > 0) ? Math.max(0, s.row_count - 1) : (s.row_count || 0);
-        return '<button type="button" class="sheet-tab' + activeCls + '" onclick="selectSheet(' + idx + ')">' + esc(s.label || s.name) + ' (' + displayCount + ')</button>';
+        return '<button type="button" role="tab" aria-selected="' + (idx === activeSheetIndex ? 'true' : 'false') + '" class="sheet-tab' + activeCls + '" onclick="selectSheet(' + idx + ')">' + esc(s.label || s.name) + ' (' + displayCount + ')</button>';
       }}).join('');
 
       var activeSheet = sheets[activeSheetIndex];
       var cols = Array.isArray(activeSheet.columns) ? activeSheet.columns : [];
-      var rows = Array.isArray(activeSheet.rows) ? activeSheet.rows : [];
+      var allRows = Array.isArray(activeSheet.rows) ? activeSheet.rows : [];
+      var truncMap = (activeSheet.truncated_cells && typeof activeSheet.truncated_cells === 'object') ? activeSheet.truncated_cells : {{}};
 
-      if (!rows.length || !cols.length) {{
-        noteEl.textContent = '0 synced rows · Auto-refresh every 8s · Read-only';
+      if (!allRows.length || !cols.length) {{
+        noteEl.textContent = '0 synced rows · Auto-refresh every 12s · Read-only';
         var emptyCopy = currentSlot === 'sys05'
           ? 'No VAPI appointments logged yet. Start a live VAPI call to book a meeting and watch Appointment.xlsx sync live.'
           : (currentSlot === 'sys04'
@@ -9313,11 +9795,29 @@ async def api_portfolio_readonly_spreadsheet_viewer(
         return;
       }}
 
-      if ((currentSlot === 'sys04' || currentSlot === 'sys05') && rows[0] && rows[0].row_number === 1) {{
-        var headerCells = Array.isArray(rows[0].cells) ? rows[0].cells : [];
-        var dataRows = rows.slice(1);
+      var isHeaderDataLayout = (allRows[0] && allRows[0].row_number === 1);
+      var headerCells = isHeaderDataLayout && Array.isArray(allRows[0].cells) ? allRows[0].cells : [];
+      var rawDataRows = isHeaderDataLayout ? allRows.slice(1) : allRows;
+
+      var filteredRows = rawDataRows;
+      if (searchQuery) {{
+        filteredRows = rawDataRows.filter(function(r) {{
+          var cells = Array.isArray(r.cells) ? r.cells : [];
+          for (var i = 0; i < cells.length; i++) {{
+            if (String(cells[i] == null ? '' : cells[i]).toLowerCase().indexOf(searchQuery) !== -1) {{
+              return true;
+            }}
+          }}
+          return false;
+        }});
+      }}
+
+      var slicedRows = filteredRows.slice(0, visibleRowLimit);
+      var remainingCount = Math.max(0, filteredRows.length - slicedRows.length);
+
+      if ((currentSlot === 'sys04' || currentSlot === 'sys05') && isHeaderDataLayout) {{
         var noun = currentSlot === 'sys05' ? 'appointment' : 'paid customer';
-        noteEl.textContent = dataRows.length + ' ' + noun + (dataRows.length === 1 ? '' : 's') + ' · All columns live · Auto-refresh every 8s · Read-only';
+        noteEl.textContent = filteredRows.length + ' ' + noun + (filteredRows.length === 1 ? '' : 's') + ' · Live · Read-only';
 
         var pcHeadHtml = '<thead><tr><th class="row-num-col">#</th>' + cols.map(function(c, idx) {{
           var label = String(headerCells[idx] || '').trim() || c;
@@ -9325,13 +9825,15 @@ async def api_portfolio_readonly_spreadsheet_viewer(
         }}).join('') + '</tr></thead>';
 
         var pcBodyHtml = '<tbody>';
-        if (!dataRows.length) {{
-          var emptyRowMsg = currentSlot === 'sys05'
-            ? 'No VAPI appointments logged yet. Place a live VAPI voice call to book a meeting and watch every column sync live.'
-            : 'No paid customers logged yet. Complete a PayPal Test Payment to watch every column sync live.';
+        if (!slicedRows.length) {{
+          var emptyRowMsg = searchQuery
+            ? 'No matching rows for "' + searchQuery + '".'
+            : (currentSlot === 'sys05'
+              ? 'No VAPI appointments logged yet. Place a live VAPI voice call to book a meeting and watch every column sync live.'
+              : 'No paid customers logged yet. Complete a PayPal Test Payment to watch every column sync live.');
           pcBodyHtml += '<tr><td colspan="' + (cols.length + 1) + '" class="empty-state">' + esc(emptyRowMsg) + '</td></tr>';
         }} else {{
-          pcBodyHtml += dataRows.map(function(r, rowIdx) {{
+          pcBodyHtml += slicedRows.map(function(r, rowIdx) {{
             var tds = cols.map(function(_c, colIdx) {{
               var val = (r.cells && r.cells[colIdx] != null) ? r.cells[colIdx] : '';
               var trimmed = String(val).trim();
@@ -9355,35 +9857,223 @@ async def api_portfolio_readonly_spreadsheet_viewer(
         }}
         pcBodyHtml += '</tbody>';
 
-        gridEl.innerHTML = '<table class="sheet-table paid-customer-table" aria-readonly="true">' + pcHeadHtml + pcBodyHtml + '</table>';
+        var pcPager = remainingCount > 0
+          ? '<div class="pager-bar"><div class="pager-info">Showing ' + slicedRows.length + ' of ' + filteredRows.length + ' rows</div><div class="pager-actions"><button type="button" class="action-btn" onclick="showMoreRows()">Load +' + Math.min(PAGE_STEP, remainingCount) + ' rows</button><button type="button" class="action-btn" onclick="showAllRows()">Show all</button></div></div>'
+          : '';
+        gridEl.innerHTML = '<table class="sheet-table paid-customer-table" aria-readonly="true">' + pcHeadHtml + pcBodyHtml + '</table>' + pcPager;
         return;
       }}
 
-      noteEl.textContent = rows.length + ' synced row' + (rows.length === 1 ? '' : 's') + ' · Auto-refresh every 8s · Read-only';
+      noteEl.textContent = filteredRows.length + ' row' + (filteredRows.length === 1 ? '' : 's') + (searchQuery ? ' matched' : ' synced') + ' · Fast Grid · Read-only';
 
-      var headHtml = '<thead><tr><th class="row-num-col">#</th>' + cols.map(function(c) {{
+      var headHtml = '<thead><tr><th class="row-num-col">#</th>' + cols.map(function(c, idx) {{
+        var hdrLabel = isHeaderDataLayout ? String(headerCells[idx] || '').trim() : '';
+        if (hdrLabel) {{
+          return '<th><span class="th-col-letter">' + esc(c) + '</span><span class="th-col-label">' + esc(hdrLabel) + '</span></th>';
+        }}
         return '<th>' + esc(c) + '</th>';
       }}).join('') + '</tr></thead>';
 
-      var bodyHtml = '<tbody>' + rows.map(function(r) {{
-        var tds = (r.cells || []).map(function(val) {{
-          var trimmed = String(val == null ? '' : val).trim();
-          var low = trimmed.toLowerCase();
-          var cls = '';
-          if (low === 'done' || low === 'sent' || low === 'replied' || low === 'completed' || low === 'paid') cls = ' class="cell-done"';
-          else if (low === 'sending' || low === 'processing') cls = ' class="cell-sending"';
-          else if (low === 'waiting' || low === 'queued') cls = ' class="cell-waiting"';
-          return '<td' + cls + '>' + esc(val) + '</td>';
-        }}).join('');
-        return '<tr><td class="row-num-col">' + esc(r.row_number) + '</td>' + tds + '</tr>';
-      }}).join('') + '</tbody>';
+      var bodyRowsHtml = '';
+      if (!slicedRows.length) {{
+        bodyRowsHtml = '<tr><td colspan="' + (cols.length + 1) + '" class="empty-state">' + esc(searchQuery ? ('No matching rows for "' + searchQuery + '".') : 'No rows logged yet.') + '</td></tr>';
+      }} else {{
+        bodyRowsHtml = slicedRows.map(function(r) {{
+          var rNum = r.row_number;
+          var tds = cols.map(function(_c, colIdx) {{
+            var val = (r.cells && r.cells[colIdx] != null) ? r.cells[colIdx] : '';
+            var strVal = String(val);
+            var trimmed = strVal.trim();
+            var low = trimmed.toLowerCase();
+            var truncKey = String(rNum) + ':' + String(colIdx);
+            var tMeta = truncMap[truncKey];
+            var clsList = [];
+            if (colIdx === 0 && cols.length === 2 && currentSlot === 'sys02') clsList.push('col-id-narrow');
+            if (low === 'done' || low === 'sent' || low === 'replied' || low === 'completed' || low === 'paid') clsList.push('cell-done');
+            else if (low === 'sending' || low === 'processing') clsList.push('cell-sending');
+            else if (low === 'waiting' || low === 'queued') clsList.push('cell-waiting');
+            var clsAttr = clsList.length ? (' class="' + clsList.join(' ') + '"') : '';
 
-      gridEl.innerHTML = '<table class="sheet-table" aria-readonly="true">' + headHtml + bodyHtml + '</table>';
+            if (tMeta && tMeta.truncated) {{
+              var modeLabel = tMeta.mode === 'tail' ? 'Showing latest' : 'Preview';
+              var sizeLbl = tMeta.size_label || (String(tMeta.total_chars || '') + ' chars');
+              return '<td' + clsAttr + '>'
+                + '<div class="cell-text-preview">' + esc(strVal) + '</div>'
+                + '<div class="cell-trunc-bar">'
+                + '<span class="cell-trunc-info">' + esc(modeLabel + ' · ' + sizeLbl) + '</span>'
+                + '<button type="button" class="cell-expand-btn" aria-label="Read full content for row ' + esc(rNum) + '" onclick="openCellInspector(' + Number(rNum) + ',' + Number(colIdx) + ')">Read Full</button>'
+                + '</div>'
+                + '</td>';
+            }}
+            if (strVal.length > 360) {{
+              return '<td' + clsAttr + '>'
+                + '<div class="cell-text-preview">' + esc(strVal) + '</div>'
+                + '<div class="cell-trunc-bar">'
+                + '<span class="cell-trunc-info">' + esc(strVal.length + ' chars') + '</span>'
+                + '<button type="button" class="cell-expand-btn" aria-label="Expand cell for row ' + esc(rNum) + '" onclick="openCellInspector(' + Number(rNum) + ',' + Number(colIdx) + ')">Expand</button>'
+                + '</div>'
+                + '</td>';
+            }}
+            return '<td' + clsAttr + '>' + esc(strVal) + '</td>';
+          }}).join('');
+          return '<tr><td class="row-num-col">' + esc(rNum) + '</td>' + tds + '</tr>';
+        }}).join('');
+      }}
+
+      var pagerHtml = remainingCount > 0
+        ? '<div class="pager-bar"><div class="pager-info">Showing ' + slicedRows.length + ' of ' + filteredRows.length + ' rows (fast mode)</div><div class="pager-actions"><button type="button" class="action-btn" onclick="showMoreRows()">Load +' + Math.min(PAGE_STEP, remainingCount) + ' rows</button><button type="button" class="action-btn" onclick="showAllRows()">Show all (' + filteredRows.length + ')</button></div></div>'
+        : '';
+
+      gridEl.innerHTML = '<table class="sheet-table" aria-readonly="true">' + headHtml + '<tbody>' + bodyRowsHtml + '</tbody></table>' + pagerHtml;
     }}
 
     function selectSheet(idx) {{
+      if (idx === activeSheetIndex) return;
       activeSheetIndex = idx;
+      visibleRowLimit = PAGE_STEP;
+      var panel = document.getElementById('gridPanel');
+      if (panel) panel.scrollTop = 0;
       renderSheetTabsAndGrid();
+    }}
+
+    function onInspectorBackdropClick(ev) {{
+      if (ev && ev.target && ev.target.id === 'cellInspectorBackdrop') {{
+        closeCellInspector();
+      }}
+    }}
+
+    function closeCellInspector() {{
+      inspectorState.open = false;
+      var bd = document.getElementById('cellInspectorBackdrop');
+      if (bd) bd.classList.add('hidden');
+    }}
+
+    function renderInspectorContent() {{
+      var bodyEl = document.getElementById('inspectorBody');
+      var moreBtn = document.getElementById('inspectorLoadMoreBtn');
+      if (!bodyEl) return;
+
+      if (inspectorState.loading && !inspectorState.loadedText && !inspectorState.turns.length) {{
+        bodyEl.innerHTML = '<div class="loading-state">Loading latest messages...</div>';
+        if (moreBtn) moreBtn.classList.add('hidden');
+        return;
+      }}
+
+      if (inspectorState.turns && inspectorState.turns.length) {{
+        bodyEl.innerHTML = inspectorState.turns.map(function(t) {{
+          var sp = String(t.speaker || '').trim();
+          var isBot = sp.toLowerCase().indexOf('glennbot') !== -1 || sp.toLowerCase().indexOf('assistant') !== -1;
+          return '<div class="turn-card' + (isBot ? ' is-bot' : '') + '">'
+            + (sp ? ('<div class="turn-speaker">' + esc(sp) + '</div>') : '')
+            + '<div class="turn-msg">' + esc(t.message || '') + '</div>'
+            + '</div>';
+        }}).join('');
+      }} else {{
+        bodyEl.innerHTML = '<pre class="raw-cell-pre">' + esc(inspectorState.loadedText || '(Empty cell)') + '</pre>';
+      }}
+
+      if (moreBtn) {{
+        moreBtn.classList.toggle('hidden', !inspectorState.hasMore);
+        moreBtn.disabled = Boolean(inspectorState.loading);
+        moreBtn.textContent = inspectorState.loading ? 'Loading...' : 'Load Earlier Messages';
+      }}
+    }}
+
+    async function fetchInspectorChunk(appendEarlier) {{
+      inspectorState.loading = true;
+      renderInspectorContent();
+      var reqOffset = appendEarlier ? inspectorState.nextOffset : 0;
+      try {{
+        var url = '/api/automations/public-spreadsheet/cell?slot=' + encodeURIComponent(currentSlot)
+          + '&sheet=' + encodeURIComponent(inspectorState.sheetName)
+          + '&row=' + encodeURIComponent(inspectorState.rowNum)
+          + '&col=' + encodeURIComponent(inspectorState.colIdx)
+          + '&mode=' + encodeURIComponent(inspectorState.mode)
+          + '&limit=25000&offset=' + encodeURIComponent(reqOffset);
+        var r = await fetch(url);
+        var d = await r.json();
+        if (d && d.status === 'success') {{
+          var newTurns = Array.isArray(d.turns) ? d.turns : [];
+          if (appendEarlier) {{
+            if (newTurns.length) {{
+              inspectorState.turns = newTurns.concat(inspectorState.turns);
+            }}
+            inspectorState.loadedText = String(d.text || '') + '\\n---\\n' + inspectorState.loadedText;
+          }} else {{
+            inspectorState.turns = newTurns;
+            inspectorState.loadedText = String(d.text || '');
+          }}
+          inspectorState.hasMore = Boolean(d.has_more);
+          inspectorState.nextOffset = Number(d.next_offset || 0);
+          var subEl = document.getElementById('inspectorSub');
+          var fInfo = document.getElementById('inspectorFooterInfo');
+          if (subEl) {{
+            subEl.textContent = (d.thread_label ? ('Thread: ' + d.thread_label + ' · ') : '') + inspectorState.sheetName + ' · Row ' + inspectorState.rowNum + ' · ' + (d.size_label || '');
+          }}
+          if (fInfo) {{
+            fInfo.textContent = 'Loaded ' + inspectorState.loadedText.length.toLocaleString() + ' of ' + Number(d.total_chars || 0).toLocaleString() + ' chars · Read-only';
+          }}
+        }} else {{
+          inspectorState.loadedText = (d && d.message) || 'Unable to load cell content.';
+          inspectorState.turns = [];
+          inspectorState.hasMore = false;
+        }}
+      }} catch (_e) {{
+        inspectorState.loadedText = 'Network error while loading full cell content.';
+        inspectorState.turns = [];
+        inspectorState.hasMore = false;
+      }}
+      inspectorState.loading = false;
+      renderInspectorContent();
+      if (!appendEarlier) {{
+        var bodyEl = document.getElementById('inspectorBody');
+        if (bodyEl && inspectorState.mode === 'tail') {{
+          bodyEl.scrollTop = bodyEl.scrollHeight;
+        }}
+      }}
+    }}
+
+    function openCellInspector(rowNum, colIdx) {{
+      var sheets = (currentData && Array.isArray(currentData.sheets)) ? currentData.sheets : [];
+      var activeSheet = sheets[activeSheetIndex];
+      if (!activeSheet) return;
+      var truncMap = activeSheet.truncated_cells || {{}};
+      var tMeta = truncMap[String(rowNum) + ':' + String(colIdx)];
+      inspectorState = {{
+        open: true,
+        sheetName: String(activeSheet.name || 'Sheet1'),
+        rowNum: Number(rowNum),
+        colIdx: Number(colIdx),
+        mode: (tMeta && tMeta.mode === 'head') ? 'head' : 'tail',
+        nextOffset: 0,
+        hasMore: false,
+        loadedText: '',
+        turns: [],
+        loading: true
+      }};
+      var titleEl = document.getElementById('inspectorTitle');
+      var subEl = document.getElementById('inspectorSub');
+      if (titleEl) titleEl.textContent = (activeSheet.label || activeSheet.name) + ' · Row ' + rowNum;
+      if (subEl) subEl.textContent = 'Loading latest content...';
+      var bd = document.getElementById('cellInspectorBackdrop');
+      if (bd) bd.classList.remove('hidden');
+      fetchInspectorChunk(false);
+    }}
+
+    function loadEarlierInspectorChunk() {{
+      if (inspectorState.loading || !inspectorState.hasMore) return;
+      fetchInspectorChunk(true);
+    }}
+
+    async function copyInspectorText() {{
+      var btn = document.getElementById('inspectorCopyBtn');
+      try {{
+        await navigator.clipboard.writeText(inspectorState.loadedText || '');
+        if (btn) {{
+          btn.textContent = 'Copied!';
+          setTimeout(function() {{ btn.textContent = 'Copy Text'; }}, 1500);
+        }}
+      }} catch (_e) {{}}
     }}
 
     function switchViewMode(mode) {{
@@ -9399,26 +10089,55 @@ async def api_portfolio_readonly_spreadsheet_viewer(
     async function switchSlot(slotName) {{
       if (slotName === currentSlot) return;
       currentSlot = slotName;
+      currentDataHash = '';
       activeSheetIndex = 0;
+      searchQuery = '';
+      visibleRowLimit = PAGE_STEP;
+      var sInput = document.getElementById('rowSearchInput');
+      if (sInput) sInput.value = '';
       if (slotName === 'sys04') {{
         currentView = 'grid';
       }}
       syncButtons();
+      var gridEl = document.getElementById('gridContainer');
+      if (gridEl && currentView === 'grid') {{
+        gridEl.innerHTML = '<div class="loading-state">Loading ' + esc(slotName.toUpperCase()) + ' spreadsheet...</div>';
+      }}
       await refreshSpreadsheet(true);
     }}
 
     async function refreshSpreadsheet(forceReloadIframe) {{
+      if (isFetching) return;
+      isFetching = true;
       var btn = document.getElementById('refreshBtn');
-      if (btn) btn.textContent = 'Syncing...';
+      if (btn && forceReloadIframe) {{
+        btn.textContent = 'Syncing...';
+        btn.disabled = true;
+      }}
       try {{
-        var r = await fetch('/api/automations/public-spreadsheet?slot=' + encodeURIComponent(currentSlot) + (forceReloadIframe ? '&refresh=true' : ''));
+        var r = await fetch('/api/automations/public-spreadsheet?slot=' + encodeURIComponent(currentSlot) + '&compact=true' + (forceReloadIframe ? '&refresh=true' : ''));
         var d = await r.json();
         if (d && d.status === 'success') {{
+          var nextHash = String(d.data_hash || '');
+          var changed = Boolean(forceReloadIframe) || !currentDataHash || (nextHash && nextHash !== currentDataHash);
           currentData = d;
+          currentDataHash = nextHash;
+          if (changed) {{
+            renderAll(Boolean(forceReloadIframe));
+          }} else {{
+            var updEl = document.getElementById('wbUpdated');
+            if (updEl && d.updated_at) updEl.textContent = 'Updated ' + d.updated_at;
+          }}
+        }} else if (forceReloadIframe) {{
+          currentData = d;
+          renderAll(true);
         }}
       }} catch (_e) {{}}
-      if (btn) btn.textContent = 'Refresh';
-      renderAll(Boolean(forceReloadIframe));
+      isFetching = false;
+      if (btn) {{
+        btn.textContent = 'Refresh';
+        btn.disabled = false;
+      }}
     }}
 
     (function init() {{
@@ -9431,12 +10150,13 @@ async def api_portfolio_readonly_spreadsheet_viewer(
       }}
       renderAll(false);
       autoPollTimer = setInterval(function() {{
-        if (currentView === 'grid') {{
+        if (currentView === 'grid' && !document.hidden && !inspectorState.open) {{
           refreshSpreadsheet(false);
         }}
-      }}, 8000);
+      }}, 12000);
     }})();
   </script>
 </body>
 </html>"""
  return HTMLResponse(content=html_doc, status_code=200)
+
