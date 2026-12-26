@@ -557,18 +557,19 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
       seeded_or_healed = True
    except Exception as seed_exc:
     print(f"[AutomationsCanvas] ASMR bundled workflow seed warning: {seed_exc}")
-  # Auto-seed the pure-JSON Kie.ai Kitten Couple workflow once if bundled in repository root and not yet present
-  if "glennbot_kie_kitten_autopost" not in seen_slots:
-   try:
-    from routers.internal_api_routes import (
-     _auto_inject_credentials_into_workflow_json as _seed_inject_creds,
-     _default_n8n_events_dict as _seed_default_evts,
-    )
-    kie_bundled_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "KittenCouple_KieAI_MultiPlatform_AutoPost_Workflow.json")
-    if os.path.isfile(kie_bundled_path):
-     with open(kie_bundled_path, "r", encoding="utf-8") as kf:
-      kie_wf_json = json.load(kf)
-     if isinstance(kie_wf_json, dict) and isinstance(kie_wf_json.get("nodes"), list):
+  # Auto-seed or upgrade the pure-JSON Kie.ai Kitten Couple workflow from repository root (preserving active/paused state)
+  try:
+   from routers.internal_api_routes import (
+    _auto_inject_credentials_into_workflow_json as _seed_inject_creds,
+    _default_n8n_events_dict as _seed_default_evts,
+   )
+   kie_bundled_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "KittenCouple_KieAI_MultiPlatform_AutoPost_Workflow.json")
+   if os.path.isfile(kie_bundled_path):
+    with open(kie_bundled_path, "r", encoding="utf-8") as kf:
+     kie_wf_json = json.load(kf)
+    if isinstance(kie_wf_json, dict) and isinstance(kie_wf_json.get("nodes"), list):
+     bundled_ver = str((kie_wf_json.get("meta") or {}).get("glennbot_workflow_version") or "").strip()
+     if "glennbot_kie_kitten_autopost" not in seen_slots:
       kie_wf_json = _seed_inject_creds(kie_wf_json, f"{default_public_base}/api/v1")
       kie_evts = _seed_default_evts(False)
       kie_evts["trigger.kie_kitten_video"] = True
@@ -582,8 +583,18 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
       })
       seen_slots.add("glennbot_kie_kitten_autopost")
       seeded_or_healed = True
-   except Exception as seed_exc:
-    print(f"[AutomationsCanvas] Kie.ai Kitten bundled workflow seed warning: {seed_exc}")
+     elif bundled_ver:
+      for existing_wf in deduped_wf_list:
+       if _canonical_automation_slot(existing_wf) == "glennbot_kie_kitten_autopost":
+        cur_meta = (existing_wf.get("workflow_json") or {}).get("meta") if isinstance(existing_wf.get("workflow_json"), dict) else {}
+        cur_ver = str((cur_meta or {}).get("glennbot_workflow_version") or "").strip()
+        if cur_ver != bundled_ver:
+         existing_wf["workflow_json"] = _seed_inject_creds(kie_wf_json, f"{default_public_base}/api/v1")
+         existing_wf["updated_at"] = datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")
+         seeded_or_healed = True
+        break
+  except Exception as seed_exc:
+   print(f"[AutomationsCanvas] Kie.ai Kitten bundled workflow seed warning: {seed_exc}")
   wf_list = deduped_wf_list
   AUTOMATIONS_CANVAS_STATE["workflows"] = wf_list
   AUTOMATIONS_CANVAS_STATE["execution_history"] = exec_hist

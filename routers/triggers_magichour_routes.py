@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from core.config import HTTP_SESSION, MANILA_TZ
 from services.kie_ai_service import (
     DEFAULT_KIE_KITTEN_COUPLE_PROMPT,
+    KIE_BACKUP_KEYS_FILE_ID,
     KIE_KITTEN_TRIGGER_EVENT,
     KIE_KITTEN_WORKFLOW_CANONICAL_SLOT,
     KIE_KITTEN_WORKFLOW_FILENAME,
@@ -21,6 +22,7 @@ from services.kie_ai_service import (
     KIE_VEO_MODEL_OPTIONS,
     estimate_kie_veo_plan,
     get_kie_ai_api_key,
+    get_kie_api_key_pool,
     kie_create_veo_video_sync,
     kie_extend_sequence_sync,
     kie_extend_veo_video_sync,
@@ -762,11 +764,18 @@ async def api_get_triggers_config(request: Request, check_credits: bool = True):
             "configured": bool(_get_magic_hour_api_key()),
             "credits": None,
         }
-        kie_account = kie_get_account_sync() if check_credits else {
-            "status": "configured" if get_kie_ai_api_key() else "unconfigured",
-            "configured": bool(get_kie_ai_api_key()),
-            "credits": None,
-        }
+        if check_credits:
+            kie_account = kie_get_account_sync(include_backup_pool=True, force_refresh=False)
+        else:
+            kie_pool_fast = get_kie_api_key_pool(force_refresh=False)
+            kie_account = {
+                "status": "configured" if kie_pool_fast else "unconfigured",
+                "configured": bool(kie_pool_fast),
+                "credits": None,
+                "pool_keys_count": len(kie_pool_fast),
+                "backup_keys_count": sum(1 for k in kie_pool_fast if not k.get("is_primary")),
+                "backup_file_id": KIE_BACKUP_KEYS_FILE_ID,
+            }
         wf_status = _find_asmr_workflow_status_sync()
         kie_wf_status = _find_kie_kitten_workflow_status_sync()
         social_pages = _list_connected_social_pages_sync(force=bool(check_credits))
@@ -1207,12 +1216,12 @@ async def api_run_kie_kitten_trigger(request: Request):
         aspect_ratio=body.get("aspect_ratio") or "9:16",
     )
 
-    if not get_kie_ai_api_key():
+    if not get_kie_api_key_pool(force_refresh=False):
         return JSONResponse(
             {
                 "status": "error",
                 "needs_env_key": True,
-                "message": "KIE_AI_API_KEY is not configured in .env yet. Add KIE_AI_API_KEY to .env and restart GlennBot first.",
+                "message": "KIE_AI_API_KEY is not configured in .env yet (and no backup keys found in API_Kyes.xlsx Column A). Add KIE_AI_API_KEY to .env or populate API_Kyes.xlsx first.",
             },
             status_code=400,
         )

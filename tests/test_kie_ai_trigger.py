@@ -1,7 +1,9 @@
+import io
 import json
 import os
 import sys
 import unittest
+import zipfile
 from unittest.mock import MagicMock, patch
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -10,17 +12,20 @@ if ROOT_DIR not in sys.path:
 
 from services.kie_ai_service import (
     DEFAULT_KIE_KITTEN_COUPLE_PROMPT,
+    KIE_BACKUP_KEYS_FILE_ID,
     KIE_KITTEN_TRIGGER_EVENT,
     KIE_KITTEN_WORKFLOW_CANONICAL_SLOT,
     KIE_KITTEN_WORKFLOW_FILENAME,
     build_kie_veo_extend_payload,
     build_kie_veo_generate_payload,
     estimate_kie_veo_plan,
+    extract_kie_keys_from_xlsx_bytes,
     kie_create_veo_video_sync,
     kie_extend_sequence_sync,
     kie_get_account_sync,
     kie_wait_for_task_sync,
     parse_kie_record_info,
+    select_kie_hybrid_key_plan,
 )
 
 
@@ -152,6 +157,7 @@ class TestKieAiServiceAndWorkflow(unittest.TestCase):
 
     def test_kie_live_client_wrappers_with_mocked_http(self):
         with patch.dict(os.environ, {"KIE_AI_API_KEY": "test_kie_key_ephemeral"}), \
+             patch("services.kie_ai_service.load_kie_backup_keys_from_vault", return_value={"keys": [], "source": "", "file_id": KIE_BACKUP_KEYS_FILE_ID, "filename": "API_Kyes.xlsx", "count": 0}), \
              patch("services.kie_ai_service.HTTP_SESSION") as mock_http:
             mock_http.get.return_value = _DummyResp(200, {"code": 200, "msg": "success", "data": 80})
             acct = kie_get_account_sync()
@@ -289,6 +295,161 @@ class TestKieAiServiceAndWorkflow(unittest.TestCase):
             self.assertTrue(cfg["kie_kitten_workflow"]["found_in_automations"])
             self.assertTrue(cfg["kie_kitten_workflow"]["active"])
 
+    def test_extract_kie_keys_from_xlsx_column_a(self):
+        # Build a valid minimal in-memory .xlsx ZIP with sharedStrings + Column A + Column B noise
+        shared_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="5" uniqueCount="5">'
+            '<si><t>API Key</t></si>'
+            '<si><t>backupkey00000000000000000000001</t></si>'
+            '<si><t>backupkey00000000000000000000002</t></si>'
+            '<si><t>ignored_col_b_key_00000000000099</t></si>'
+            '<si><t>not a key</t></si>'
+            '</sst>'
+        )
+        sheet_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<sheetData>'
+            '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>3</v></c></row>'
+            '<row r="2"><c r="A2" t="s"><v>1</v></c></row>'
+            '<row r="3"><c r="A3" t="s"><v>4</v></c></row>'
+            '<row r="4"><c r="A4" t="s"><v>2</v></c></row>'
+            '<row r="5"><c r="A5" t="s"><v>1</v></c></row>'
+            '<row r="6"><c r="A6" t="inlineStr"><is><t>backupkey00000000000000000000003</t></is></c></row>'
+            '</sheetData>'
+            '</worksheet>'
+        )
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("xl/sharedStrings.xml", shared_xml)
+            zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+        keys = extract_kie_keys_from_xlsx_bytes(buf.getvalue())
+        self.assertEqual(
+            keys,
+            [
+                "backupkey00000000000000000000001",
+                "backupkey00000000000000000000002",
+                "backupkey00000000000000000000003",
+            ],
+        )
+
+    def test_hybrid_key_planner_option_a_and_option_b_shared_credits(self):
+        # 1. Option A: Primary has 20 cr (insufficient), Backup #1 has 60 cr -> picks Backup #1 for native veo/extend
+        pool_opt_a = [
+            {"key_id": "env_primary", "label": "Primary (.env)", "api_key": "k_primary_111111111111", "masked": "k_pr...1111", "status": "success", "credits": 20},
+            {"key_id": "xlsx_backup_1", "label": "API_Kyes.xlsx #1", "api_key": "k_backup_2222222222222", "masked": "k_ba...2222", "status": "success", "credits": 60},
+        ]
+        plan_a = select_kie_hybrid_key_plan(pool_opt_a, resolution="720p", segments=2)
+        self.assertEqual(plan_a["strategy"], "option_a_native_extend")
+        self.assertFalse(plan_a["use_last_frame_i2v"])
+        self.assertEqual(plan_a["part1_key"]["key_id"], "xlsx_backup_1")
+
+        # 2. Option B (Shared Credits): Primary has 30 cr, Backup #1 has 30 cr -> combined 60 cr across 2 keys!
+        pool_opt_b = [
+            {"key_id": "env_primary", "label": "Primary (.env)", "api_key": "k_primary_111111111111", "masked": "k_pr...1111", "status": "success", "credits": 30},
+            {"key_id": "xlsx_backup_1", "label": "API_Kyes.xlsx #1", "api_key": "k_backup_2222222222222", "masked": "k_ba...2222", "status": "success", "credits": 30},
+        ]
+        plan_b = select_kie_hybrid_key_plan(pool_opt_b, resolution="720p", segments=2)
+        self.assertEqual(plan_b["strategy"], "option_b_shared_last_frame")
+        self.assertTrue(plan_b["use_last_frame_i2v"])
+        self.assertEqual(plan_b["part1_key"]["key_id"], "env_primary")
+        self.assertEqual(plan_b["continuation_keys"][0]["key_id"], "xlsx_backup_1")
+
+        # 3. Insufficient combined credits
+        pool_low = [
+            {"key_id": "env_primary", "label": "Primary (.env)", "api_key": "k_primary_111111111111", "masked": "k_pr...1111", "status": "success", "credits": 20},
+            {"key_id": "xlsx_backup_1", "label": "API_Kyes.xlsx #1", "api_key": "k_backup_2222222222222", "masked": "k_ba...2222", "status": "success", "credits": 15},
+        ]
+        plan_low = select_kie_hybrid_key_plan(pool_low, resolution="720p", segments=2)
+        self.assertEqual(plan_low["strategy"], "insufficient_credits")
+
+    def test_option_b_runtime_fallback_on_402_and_zero_secret_leak_in_pool_account(self):
+        primary_k = "primary_secret_key_aaaaaaaaaaaaaa"
+        backup_k = "backup_secret_key_bbbbbbbbbbbbbbb"
+        posted_calls = []
+
+        def _fake_get(url, headers=None, params=None, **kwargs):
+            auth = (headers or {}).get("Authorization", "")
+            if "/chat/credit" in url:
+                if primary_k in auth:
+                    return _DummyResp(200, {"code": 200, "msg": "success", "data": 0})
+                if backup_k in auth:
+                    return _DummyResp(200, {"code": 200, "msg": "success", "data": 80})
+            if "/jobs/recordInfo" in url:
+                tid = (params or {}).get("taskId", "")
+                return _DummyResp(200, {
+                    "code": 200,
+                    "msg": "success",
+                    "data": {
+                        "taskId": tid,
+                        "state": "success",
+                        "resultJson": json.dumps({"resultUrls": ["https://cdn.kie.ai/part2_from_backup.mp4"]}),
+                    },
+                })
+            return _DummyResp(404, {"code": 404, "msg": "not found"})
+
+        def _fake_post(url, headers=None, json=None, **kwargs):
+            auth = (headers or {}).get("Authorization", "")
+            posted_calls.append({"url": url, "auth": auth, "json": json})
+            if (json or {}).get("model") == "veo/extend" and primary_k in auth:
+                return _DummyResp(200, {"code": 402, "msg": "Insufficient credits"})
+            if (json or {}).get("model") == "veo-3-1" and backup_k in auth:
+                return _DummyResp(200, {"code": 200, "msg": "success", "data": {"taskId": "kie_backup_i2v_99"}})
+            return _DummyResp(400, {"code": 400, "msg": "unexpected post"})
+
+        with patch.dict(os.environ, {"KIE_AI_API_KEY": primary_k}), \
+             patch("services.kie_ai_service.load_kie_backup_keys_from_vault", return_value={"keys": [backup_k], "source": "gdrive_xlsx", "file_id": KIE_BACKUP_KEYS_FILE_ID, "filename": "API_Kyes.xlsx", "count": 1}), \
+             patch("services.kie_ai_service.HTTP_SESSION") as mock_http, \
+             patch("services.kie_ai_service._extract_last_frame_and_upload_public_sync", return_value={"status": "success", "image_url": "https://res.cloudinary.com/demo/image/upload/last_frame.jpg", "cleanup_provider": "cloudinary", "cleanup_id": "temp_1"}), \
+             patch("services.kie_ai_service._cleanup_temp_last_frame_sync") as mock_cleanup:
+            mock_http.get.side_effect = _fake_get
+            mock_http.post.side_effect = _fake_post
+
+            # Verify pool account response summarizes credits cleanly & NEVER leaks raw keys
+            acct = kie_get_account_sync(include_backup_pool=True, force_refresh=True)
+            acct_json = json.dumps(acct)
+            self.assertNotIn(primary_k, acct_json)
+            self.assertNotIn(backup_k, acct_json)
+            self.assertEqual(acct["pool_keys_count"], 2)
+            self.assertEqual(acct["backup_keys_count"], 1)
+            self.assertEqual(acct["pool_total_credits"], 80.0)
+
+            # Trigger extend where Part 1's key hits 402 -> automatic Option B Last-Frame I2V on backup key!
+            res = kie_extend_sequence_sync({
+                "task_id": "kie_part1_dry",
+                "previous_video_url": "https://cdn.kie.ai/part1_dry.mp4",
+                "extend_prompts": ["Direct seamless continuation after the silent pause — DO NOT repeat Part 1."],
+                "resolution": "720p",
+                "aspect_ratio": "9:16",
+                "poll_interval_seconds": 2,
+                "max_wait_seconds": 30,
+            })
+            self.assertEqual(res["status"], "success")
+            self.assertEqual(res["strategy_used"], "option_b_shared_last_frame")
+            self.assertTrue(res["shared_credit_fallback_used"])
+            self.assertTrue(res["needs_ffmpeg_stitch"])
+            self.assertEqual(res["clip_urls"], ["https://cdn.kie.ai/part1_dry.mp4", "https://cdn.kie.ai/part2_from_backup.mp4"])
+            mock_cleanup.assert_called_once()
+            # Verify Option B used FIRST_AND_LAST_FRAMES_2_VIDEO with image_urls on backup key
+            i2v_calls = [c for c in posted_calls if c["json"].get("model") == "veo-3-1"]
+            self.assertEqual(len(i2v_calls), 1)
+            self.assertIn(backup_k, i2v_calls[0]["auth"])
+            self.assertEqual(i2v_calls[0]["json"]["input"]["generation_type"], "FIRST_AND_LAST_FRAMES_2_VIDEO")
+            self.assertEqual(i2v_calls[0]["json"]["input"]["image_urls"], ["https://res.cloudinary.com/demo/image/upload/last_frame.jpg"])
+
+    def test_suggestion_1_no_repeat_pacing_and_hybrid_payloads_in_workflow_json(self):
+        wf_path = os.path.join(ROOT_DIR, KIE_KITTEN_WORKFLOW_FILENAME)
+        with open(wf_path, "r", encoding="utf-8") as f:
+            raw = f.read()
+        wf = json.loads(raw)
+        self.assertEqual(wf.get("meta", {}).get("glennbot_workflow_version"), "2026-12-26-hybrid-v2")
+        self.assertIn("10 to 15 SPOKEN WORDS", raw)
+        self.assertIn("DO NOT repeat", raw)
+        self.assertIn("silent", raw.lower())
+        self.assertIn("shared_credit_mode", raw)
+
 
 if __name__ == "__main__":
     unittest.main()
+

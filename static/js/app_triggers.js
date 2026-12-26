@@ -414,12 +414,29 @@
   const kie = data.kie_ai || {};
   const kieEl = document.getElementById('triggers-kie-status-text');
   if (kieEl) {
+   const poolKeys = Array.isArray(kie.pool_keys) ? kie.pool_keys : [];
+   const backupCnt = Number(kie.backup_keys_count || 0);
+   const totalPoolCr = kie.pool_total_credits != null ? Number(kie.pool_total_credits) : null;
+   if (poolKeys.length) {
+    kieEl.title = poolKeys.map(k => {
+     const cStr = k.credits != null ? `${Number(k.credits).toLocaleString()} cr` : (k.status || 'err');
+     return `${k.label || k.key_id} (${k.masked || '****'}): ${cStr}`;
+    }).join(' | ');
+   } else {
+    kieEl.title = '';
+   }
    if (kie.configured && kie.status === 'success') {
-    const crVal = kie.credits != null ? ` · ${Number(kie.credits).toLocaleString()} credits` : ' · Ready';
-    kieEl.innerHTML = `<span class="text-emerald-400">Connected</span><span class="text-slate-300">${escHtml(crVal)}</span>`;
+    if (backupCnt > 0 && totalPoolCr != null) {
+     const totalKeys = Number(kie.pool_keys_count || (backupCnt + 1));
+     kieEl.innerHTML = `<span class="text-emerald-400">Connected</span><span class="text-slate-300"> · ${escHtml(totalPoolCr.toLocaleString())} cr (${totalKeys} keys)</span>`;
+    } else {
+     const crVal = kie.credits != null ? ` · ${Number(kie.credits).toLocaleString()} credits` : ' · Ready';
+     kieEl.innerHTML = `<span class="text-emerald-400">Connected</span><span class="text-slate-300">${escHtml(crVal)}</span>`;
+    }
    } else if (kie.configured && kie.status === 'configured') {
     if (!kieEl.textContent.includes('Connected')) {
-     kieEl.innerHTML = `<span class="text-emerald-400">Connected</span><span class="text-slate-400"> · Ready</span>`;
+     const poolNote = backupCnt > 0 ? ` · ${backupCnt + 1} keys` : ' · Ready';
+     kieEl.innerHTML = `<span class="text-emerald-400">Connected</span><span class="text-slate-400">${escHtml(poolNote)}</span>`;
     }
    } else if (kie.configured) {
     kieEl.innerHTML = `<span class="text-amber-300">Key Error</span><span class="text-slate-400"> · ${escHtml(kie.message || 'Check key')}</span>`;
@@ -513,12 +530,25 @@
    });
    const data = await res.json();
    if (!res.ok) {
-    showTriggersFeedback('error', data.message || `Failed to load Triggers config (HTTP ${res.status}).`);
+    const errMsg = data.message || `Failed to load Triggers config (HTTP ${res.status}).`;
+    showTriggersFeedback('error', errMsg);
+    ['triggers-mh-status-text', 'triggers-kie-status-text', 'triggers-wf-status-text'].forEach(id => {
+     const el = document.getElementById(id);
+     if (el && el.textContent.trim() === 'Checking...') {
+      el.innerHTML = `<span class="text-rose-400">Load Error</span>`;
+     }
+    });
     return;
    }
    renderTriggersConfig(data);
   } catch (err) {
    showTriggersFeedback('error', `Could not reach Triggers API: ${err.message || err}`);
+   ['triggers-mh-status-text', 'triggers-kie-status-text', 'triggers-wf-status-text'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el.textContent.trim() === 'Checking...') {
+     el.innerHTML = `<span class="text-rose-400">Offline</span>`;
+    }
+   });
   } finally {
    if (refreshBtn) refreshBtn.disabled = false;
   }
