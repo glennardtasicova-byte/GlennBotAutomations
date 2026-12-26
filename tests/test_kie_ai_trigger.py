@@ -443,11 +443,116 @@ class TestKieAiServiceAndWorkflow(unittest.TestCase):
         with open(wf_path, "r", encoding="utf-8") as f:
             raw = f.read()
         wf = json.loads(raw)
-        self.assertEqual(wf.get("meta", {}).get("glennbot_workflow_version"), "2026-12-26-hybrid-v2")
+        self.assertEqual(wf.get("meta", {}).get("glennbot_workflow_version"), "2026-12-26-hybrid-v3")
         self.assertIn("10 to 15 SPOKEN WORDS", raw)
         self.assertIn("DO NOT repeat", raw)
         self.assertIn("silent", raw.lower())
         self.assertIn("shared_credit_mode", raw)
+        self.assertIn("creative_json", raw)
+        self.assertIn("MANDATORY ROLLED SETTING", raw)
+        # Ensure the old cardboard box fallback episode is completely removed
+        self.assertNotIn("Evicted Him From the Cardboard Box", raw)
+
+    def test_creative_json_ai_mode_bypasses_dm_persona_and_randomizes_kitten_stories(self):
+        from routers.automations_routes import _execute_n8n_code_node
+        import services.ai_service as ai_svc
+
+        wf_path = os.path.join(ROOT_DIR, KIE_KITTEN_WORKFLOW_FILENAME)
+        with open(wf_path, "r", encoding="utf-8") as f:
+            wf = json.load(f)
+        norm_node = next(n for n in wf["nodes"] if n["name"] == "Normalize Kitten Trigger Input")
+        parse_node = next(n for n in wf["nodes"] if n["name"] == "Parse Episode Script & Prompts")
+
+        # 1. Roll 12 normalized runs and verify genuine variety + zero cardboard box settings
+        rolled_pairs = set()
+        sample_norm = None
+        for idx in range(12):
+            out = _execute_n8n_code_node(
+                norm_node,
+                {"body": {"data": {"mode": "post_now", "target_duration_seconds": 16, "trigger_run_id": f"r_{idx}"}}},
+                {},
+            )
+            sample_norm = out
+            self.assertTrue(out.get("rolled_setting"))
+            self.assertTrue(out.get("rolled_argument"))
+            self.assertNotIn("cardboard box", out["rolled_setting"].lower())
+            rolled_pairs.add((out["rolled_setting"], out["rolled_argument"]))
+        self.assertGreaterEqual(len(rolled_pairs), 4, "Rolled settings/arguments must vary across runs")
+
+        # 2. Verify _execute_glennbot_ask_ai_core with creative_json + force_reply_mode=True
+        # bypasses Glennard DM persona, uses high temperature (>=1.0), and returns intact structured JSON
+        captured_payloads = []
+        fake_episode = {
+            "scenario": "Arguing over the warm laptop keyboard on a cozy desk",
+            "video_title": "Who Owns the Warm Laptop Keys?!",
+            "caption": "He stole her favorite warm keyboard seat! #KittenCouple",
+            "part1_prompt": (
+                "Ultra-realistic photorealistic video on a cozy home office desk next to a glowing laptop. "
+                "White kitten says in a cute little girl voice: 'Hey, I warmed those keys first!' "
+                "Orange kitten answers in a tiny boy voice: 'Too slow, my paws are freezing!' "
+                "Both finish speaking by 6.5s with a 1.5-second silent reaction beat and mouths closed."
+            ),
+            "extend_prompts": [
+                "Direct seamless continuation after the silent pause — DO NOT repeat anything from Part 1. "
+                "White kitten nudges him saying: 'Scoot over or I press delete!' "
+                "Orange kitten grins saying: 'Deal, fifty-fifty cuddles!' Both snuggle silently."
+            ],
+        }
+
+        def _fake_post(url, headers=None, json=None, timeout=30):
+            captured_payloads.append(json)
+            return _DummyResp(200, {
+                "candidates": [{
+                    "content": {
+                        "parts": [{"text": __import__("json").dumps(fake_episode)}]
+                    }
+                }]
+            })
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "AIza_fake_test_key"}), \
+             patch.object(ai_svc.requests, "post", side_effect=_fake_post):
+            ai_res = ai_svc._execute_glennbot_ask_ai_core(
+                user_topic=sample_norm["ai_creative_prompt"],
+                tone_str="funny",
+                lang_str="english",
+                post_type_str="creative_json",
+                force_reply_mode=True,
+                use_search=False,
+            )
+            self.assertEqual(ai_res["status"], "success")
+            self.assertFalse(ai_res["fallback_used"])
+            self.assertEqual(ai_res["creative_json"]["scenario"], fake_episode["scenario"])
+            self.assertGreaterEqual(captured_payloads[0]["generationConfig"]["temperature"], 1.0)
+            sent_text = captured_payloads[0]["contents"][0]["parts"][0]["text"]
+            self.assertNotIn("Glennard R. Tasico", sent_text)
+
+            # 3. Verify Parse Episode Script & Prompts cleanly adopts live AI JSON (used_live_ai_script=True)
+            parsed_out = _execute_n8n_code_node(
+                parse_node,
+                ai_res,
+                {"Normalize Kitten Trigger Input": sample_norm},
+            )
+            self.assertTrue(parsed_out.get("used_live_ai_script"))
+            self.assertEqual(parsed_out["scenario"], fake_episode["scenario"])
+            self.assertEqual(parsed_out["video_title"], fake_episode["video_title"])
+            self.assertEqual(len(parsed_out["extend_prompts"]), 1)
+
+            # 4. Verify normal DM reply STILL uses Glennard persona (zero regression to Portfolio SYS-02)
+            captured_payloads.clear()
+            with patch.object(ai_svc.requests, "post", return_value=_DummyResp(200, {
+                "candidates": [{"content": {"parts": [{"text": '{"reply": "Hi! Yes, I can help with your automation.", "intent": "contextual_reply"}'}]}}]
+            })) as mock_dm_post:
+                dm_res = ai_svc._execute_glennbot_ask_ai_core(
+                    user_topic="Hi Glennard, do you build n8n workflows?",
+                    tone_str="engaging",
+                    lang_str="english",
+                    post_type_str="dm_reply",
+                    force_reply_mode=True,
+                    use_search=False,
+                )
+                self.assertEqual(dm_res["status"], "success")
+                dm_sent = mock_dm_post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"]
+                self.assertIn("Glennard R. Tasico", dm_sent)
 
     def test_native_veo_extend_result_urls_only_does_not_double_stitch_part1(self):
         """Regression test: Kie.ai native veo/extend puts the ALREADY-combined 16s video in resultUrls (no fullResultUrls).
@@ -482,4 +587,5 @@ class TestKieAiServiceAndWorkflow(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 

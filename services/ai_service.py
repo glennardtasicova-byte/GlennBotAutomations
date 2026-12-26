@@ -269,13 +269,24 @@ use_search: bool = True
  or "email format" in topic_low
  or "regards, glennard" in topic_low
  )
+ is_creative_json_mode = (
+ post_type_str.lower() in ("creative_json", "raw_json", "json_script", "video_script")
+ or (
+ "return strict raw json only" in topic_low
+ and "script.xlsx" not in topic_low
+ and not is_email_reply_mode
+ )
+ )
  is_script_guided_reply = (
+ not is_creative_json_mode
+ and (
  post_type_str.lower() in ("dm_reply", "comment_reply", "email_reply", "reply", "chat")
  or "script.xlsx" in topic_low
  or "script-based reply instructions" in topic_low
  )
+ )
  web_search_context = ""
- if use_search and not is_script_guided_reply:
+ if use_search and not is_script_guided_reply and not is_creative_json_mode:
   try:
    web_search_context = _perform_free_web_search_for_ai(user_topic)
   except Exception:
@@ -284,7 +295,15 @@ use_search: bool = True
  f"\nLive Internet Search Context (Use these real-time facts if relevant to answer the user's question accurately):\n{web_search_context}\n"
  if web_search_context else ""
  )
- if is_script_guided_reply and not wants_full_social_post_pack:
+ if is_creative_json_mode:
+  system_instruction = (
+  "You are an imaginative, unpredictable viral short-form video director and comedy scriptwriter. "
+  "Strictly follow the user's creative brief, rolled random setting/conflict, timing rules, and exact requested JSON keys. "
+  "Invent a completely fresh, specific, original scenario and dialogue every single run—never fall back to generic cliches. "
+  "Output ONLY a single valid raw JSON object matching the exact keys requested in the user's prompt (no markdown fences, no commentary, no wrapper keys)."
+  )
+  prompt = user_topic
+ elif is_script_guided_reply and not wants_full_social_post_pack:
   if is_email_reply_mode:
    system_instruction = (
    "You are Glennard R. Tasico (AI Automation Specialist, Web App Developer & Industrial Engineer), replying personally in first-person "
@@ -400,7 +419,7 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
  last_err = ""
  primary_model_err = ""
  gen_cfg = {
- "temperature": 0.45 if is_script_guided_reply else (0.55 if is_reply_mode else 0.65),
+ "temperature": 1.05 if is_creative_json_mode else (0.45 if is_script_guided_reply else (0.55 if is_reply_mode else 0.65)),
  "maxOutputTokens": 4096,
  "responseMimeType": "application/json"
  }
@@ -447,6 +466,24 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
          parsed = json.loads(m.group(0))
         except Exception:
          pass
+      if is_creative_json_mode and isinstance(parsed, dict) and parsed:
+       raw_json_str = json.dumps(parsed, ensure_ascii=False)
+       return {
+       "status": "success",
+       "model": current_model,
+       "provider": "vertex_ai_express" if is_vertex_key else "google_ai_studio",
+       "reply": raw_json_str,
+       "response": raw_json_str,
+       "text": raw_json_str,
+       "answer": raw_json_str,
+       "message": raw_json_str,
+       "title": str(parsed.get("video_title") or parsed.get("title") or user_topic[:80]).strip(),
+       "caption": str(parsed.get("caption") or raw_json_str).strip(),
+       "creative_json": parsed,
+       "search_used": False,
+       "fallback_used": False,
+       "data": parsed,
+       }
       if not isinstance(parsed, dict):
        clean_fallback_reply = _sanitize_outbound_social_or_email_text(raw_text)
        parsed = {
@@ -570,7 +607,7 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
   {"role": "system", "content": system_instruction},
   {"role": "user", "content": compact_prompt_for_fallback}
   ],
-  "temperature": 0.45 if is_script_guided_reply else 0.55,
+  "temperature": 1.0 if is_creative_json_mode else (0.45 if is_script_guided_reply else 0.55),
   "response_format": {"type": "json_object"}
   }
   p_resp = requests.post("https://text.pollinations.ai/openai", json=pollinations_payload, timeout=18)
@@ -596,6 +633,24 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
        p_parsed = json.loads(m_p.group(0))
       except Exception:
        pass
+    if is_creative_json_mode and isinstance(p_parsed, dict) and p_parsed:
+     p_raw_json_str = json.dumps(p_parsed, ensure_ascii=False)
+     return {
+     "status": "success",
+     "model": "gemini-flash-fallback-llm",
+     "reply": p_raw_json_str,
+     "response": p_raw_json_str,
+     "text": p_raw_json_str,
+     "answer": p_raw_json_str,
+     "message": p_raw_json_str,
+     "title": str(p_parsed.get("video_title") or p_parsed.get("title") or user_topic[:80]).strip(),
+     "caption": str(p_parsed.get("caption") or p_raw_json_str).strip(),
+     "creative_json": p_parsed,
+     "search_used": False,
+     "fallback_used": True,
+     "fallback_reason": str(primary_model_err or last_err or "Primary Gemini models unavailable"),
+     "data": p_parsed,
+     }
     if not isinstance(p_parsed, dict):
      p_clean_fb = _sanitize_outbound_social_or_email_text(p_raw)
      p_parsed = {"reply": p_clean_fb, "caption": p_clean_fb, "title": user_topic[:80]}
