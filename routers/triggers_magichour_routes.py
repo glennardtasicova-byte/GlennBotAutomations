@@ -12,6 +12,22 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from core.config import HTTP_SESSION, MANILA_TZ
+from services.kie_ai_service import (
+    DEFAULT_KIE_KITTEN_COUPLE_PROMPT,
+    KIE_KITTEN_TRIGGER_EVENT,
+    KIE_KITTEN_WORKFLOW_CANONICAL_SLOT,
+    KIE_KITTEN_WORKFLOW_FILENAME,
+    KIE_VEO_DURATION_OPTIONS,
+    KIE_VEO_MODEL_OPTIONS,
+    estimate_kie_veo_plan,
+    get_kie_ai_api_key,
+    kie_create_veo_video_sync,
+    kie_extend_sequence_sync,
+    kie_extend_veo_video_sync,
+    kie_get_account_sync,
+    kie_get_task_status_sync,
+    kie_wait_for_task_sync,
+)
 
 router = APIRouter()
 
@@ -611,6 +627,42 @@ def _find_asmr_workflow_status_sync() -> Dict[str, Any]:
     }
 
 
+def _find_kie_kitten_workflow_status_sync() -> Dict[str, Any]:
+    from routers.automations_routes import (
+        _canonical_automation_slot,
+        _load_automations_canvas_state,
+    )
+    from routers.internal_api_routes import _load_internal_api_state
+    canvas_state = _load_automations_canvas_state(force_cloud=False)
+    canvas_wfs = list(canvas_state.get("workflows") or [])
+    matched_canvas = None
+    for wf in canvas_wfs:
+        if not isinstance(wf, dict):
+            continue
+        evts = wf.get("events") if isinstance(wf.get("events"), dict) else {}
+        if _canonical_automation_slot(wf) == KIE_KITTEN_WORKFLOW_CANONICAL_SLOT or bool(evts.get(KIE_KITTEN_TRIGGER_EVENT, False)):
+            matched_canvas = wf
+            break
+    api_state = _load_internal_api_state(force_cloud=False)
+    n8n_active = False
+    for nw in (api_state.get("n8n_workflows") or []):
+        if not isinstance(nw, dict) or not nw.get("active", True):
+            continue
+        evts = nw.get("events") if isinstance(nw.get("events"), dict) else {}
+        if bool(evts.get(KIE_KITTEN_TRIGGER_EVENT, False)):
+            n8n_active = True
+            break
+    return {
+        "found_in_automations": bool(matched_canvas),
+        "workflow_id": str((matched_canvas or {}).get("id") or ""),
+        "workflow_name": str((matched_canvas or {}).get("name") or "Kitten Couple Comedy Series — Kie.ai Veo 3.1 Lite Multi-Platform Auto-Post"),
+        "active": bool((matched_canvas or {}).get("active", False)) or n8n_active,
+        "canvas_active": bool((matched_canvas or {}).get("active", False)),
+        "external_n8n_active": n8n_active,
+        "json_filename": KIE_KITTEN_WORKFLOW_FILENAME,
+    }
+
+
 SUPPORTED_TRIGGER_SOCIAL_PLATFORMS = ("facebook", "instagram", "youtube")
 _PLATFORM_SORT_ORDER = {"facebook": 0, "instagram": 1, "youtube": 2}
 
@@ -658,11 +710,13 @@ def _get_recent_asmr_executions_sync(limit: int = 12) -> List[Dict[str, Any]]:
     )
     items: List[Dict[str, Any]] = []
     seen_ids = set()
+    _trigger_event_types = ("trigger.asmr_video", KIE_KITTEN_TRIGGER_EVENT)
+    _trigger_slots = (ASMR_WORKFLOW_CANONICAL_SLOT, KIE_KITTEN_WORKFLOW_CANONICAL_SLOT)
     with AUTOMATIONS_CANVAS_LOCK:
         for rec in list(_LIVE_ACTIVE_EXECUTIONS.values()):
             if not isinstance(rec, dict):
                 continue
-            if str(rec.get("event_type") or "") == "trigger.asmr_video" or str(rec.get("canonical_slot") or "") == ASMR_WORKFLOW_CANONICAL_SLOT:
+            if str(rec.get("event_type") or "") in _trigger_event_types or str(rec.get("canonical_slot") or "") in _trigger_slots:
                 clean = _sanitize_execution_record(rec, for_public=False)
                 eid = str(clean.get("execution_id") or "")
                 if eid and eid not in seen_ids:
@@ -672,7 +726,7 @@ def _get_recent_asmr_executions_sync(limit: int = 12) -> List[Dict[str, Any]]:
     for rec in (st.get("execution_history") or []):
         if not isinstance(rec, dict):
             continue
-        if str(rec.get("event_type") or "") == "trigger.asmr_video" or str(rec.get("canonical_slot") or "") == ASMR_WORKFLOW_CANONICAL_SLOT:
+        if str(rec.get("event_type") or "") in _trigger_event_types or str(rec.get("canonical_slot") or "") in _trigger_slots:
             clean = _sanitize_execution_record(rec, for_public=False)
             eid = str(clean.get("execution_id") or "")
             if eid and eid not in seen_ids:
@@ -708,15 +762,23 @@ async def api_get_triggers_config(request: Request, check_credits: bool = True):
             "configured": bool(_get_magic_hour_api_key()),
             "credits": None,
         }
+        kie_account = kie_get_account_sync() if check_credits else {
+            "status": "configured" if get_kie_ai_api_key() else "unconfigured",
+            "configured": bool(get_kie_ai_api_key()),
+            "credits": None,
+        }
         wf_status = _find_asmr_workflow_status_sync()
+        kie_wf_status = _find_kie_kitten_workflow_status_sync()
         social_pages = _list_connected_social_pages_sync(force=bool(check_credits))
         fb_pages = [p for p in social_pages if p.get("platform") == "facebook"]
-        recent_execs = _get_recent_asmr_executions_sync(limit=10)
+        recent_execs = _get_recent_asmr_executions_sync(limit=12)
         return {
             "status": "success",
             "admin_email": TRIGGERS_ADMIN_EMAIL,
             "magic_hour": mh_account,
             "asmr_workflow": wf_status,
+            "kie_ai": kie_account,
+            "kie_kitten_workflow": kie_wf_status,
             "social_pages": social_pages,
             "facebook_pages": fb_pages,
             "supported_platforms": list(SUPPORTED_TRIGGER_SOCIAL_PLATFORMS),
@@ -728,6 +790,13 @@ async def api_get_triggers_config(request: Request, check_credits: bool = True):
             "default_resolution": "480p",
             "default_clip_count": 1,
             "max_clip_count": 4,
+            "kie_default_prompt": DEFAULT_KIE_KITTEN_COUPLE_PROMPT,
+            "kie_model_options": KIE_VEO_MODEL_OPTIONS,
+            "kie_duration_options": KIE_VEO_DURATION_OPTIONS,
+            "kie_resolutions": ["720p", "1080p"],
+            "kie_default_model": "veo3_lite",
+            "kie_default_resolution": "720p",
+            "kie_default_duration_seconds": 16,
             "ffmpeg_available": bool(shutil.which("ffmpeg")),
             "default_timezone": "Asia/Manila",
             "recent_executions": recent_execs,
@@ -951,3 +1020,293 @@ async def api_run_asmr_video_trigger(request: Request):
     if code != 200:
         return JSONResponse(payload, status_code=code)
     return payload
+
+
+# ==============================================================================
+# KIE.AI VEO 3.1 LITE INTERNAL PROXY ROUTES (/api/v1/kie/*) & KITTEN TRIGGER
+# ==============================================================================
+
+@router.get("/api/v1/kie/account")
+async def api_v1_kie_account(request: Request):
+    deny = _require_v1_key_or_triggers_admin(request)
+    if deny is not None:
+        return deny
+    return await run_in_threadpool(kie_get_account_sync)
+
+
+@router.post("/api/v1/kie/veo-generate")
+async def api_v1_kie_veo_generate(request: Request):
+    deny = _require_v1_key_or_triggers_admin(request)
+    if deny is not None:
+        return deny
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse({"status": "error", "message": "Invalid JSON body."}, status_code=400)
+    res = await run_in_threadpool(lambda: kie_create_veo_video_sync(body))
+    if res.get("status") != "success":
+        return JSONResponse(res, status_code=int(res.get("http_status") or 400))
+    return res
+
+
+@router.post("/api/v1/kie/veo-extend")
+async def api_v1_kie_veo_extend(request: Request):
+    deny = _require_v1_key_or_triggers_admin(request)
+    if deny is not None:
+        return deny
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse({"status": "error", "message": "Invalid JSON body."}, status_code=400)
+    res = await run_in_threadpool(lambda: kie_extend_veo_video_sync(body))
+    if res.get("status") != "success":
+        return JSONResponse(res, status_code=int(res.get("http_status") or 400))
+    return res
+
+
+@router.post("/api/v1/kie/veo-extend-sequence")
+async def api_v1_kie_veo_extend_sequence(request: Request):
+    deny = _require_v1_key_or_triggers_admin(request)
+    if deny is not None:
+        return deny
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse({"status": "error", "message": "Invalid JSON body."}, status_code=400)
+    res = await run_in_threadpool(lambda: kie_extend_sequence_sync(body))
+    if res.get("status") != "success":
+        return JSONResponse(res, status_code=int(res.get("http_status") or 502))
+    return res
+
+
+@router.get("/api/v1/kie/veo-status/{task_id}")
+async def api_v1_kie_veo_status(task_id: str, request: Request):
+    deny = _require_v1_key_or_triggers_admin(request)
+    if deny is not None:
+        return deny
+    res = await run_in_threadpool(lambda: kie_get_task_status_sync(task_id))
+    if res.get("status") != "success":
+        return JSONResponse(res, status_code=int(res.get("http_status") or 400))
+    return res
+
+
+@router.post("/api/v1/kie/wait-video")
+async def api_v1_kie_wait_video(request: Request):
+    deny = _require_v1_key_or_triggers_admin(request)
+    if deny is not None:
+        return deny
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse({"status": "error", "message": "Invalid JSON body."}, status_code=400)
+    res = await run_in_threadpool(lambda: kie_wait_for_task_sync(body))
+    if res.get("status") != "success":
+        return JSONResponse(res, status_code=502 if res.get("render_status") else 400)
+    return res
+
+
+@router.post("/api/triggers/kie-kitten/run")
+async def api_run_kie_kitten_trigger(request: Request):
+    """
+    Admin-only (glennardtasico@gmail.com) Kie.ai Veo 3.1 Lite trigger dispatcher.
+    Strictly dispatches the `trigger.kie_kitten_video` event into the active Pure n8n/Automations `.JSON` workflow.
+    """
+    deny = _require_triggers_admin(request)
+    if deny is not None:
+        return deny
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse({"status": "error", "message": "Invalid JSON payload."}, status_code=400)
+
+    mode = str(body.get("mode") or "post_now").strip().lower()
+    if mode not in ("post_now", "post_later"):
+        return JSONResponse(
+            {"status": "error", "message": "Invalid mode. Must be 'post_now' or 'post_later'."},
+            status_code=400,
+        )
+
+    date_val = str(body.get("date") or "").strip()
+    time_val = str(body.get("time") or "").strip()
+    tz_val = str(body.get("timezone") or "Asia/Manila").strip() or "Asia/Manila"
+    if mode == "post_later":
+        if not date_val or not time_val:
+            return JSONResponse(
+                {"status": "error", "message": "Please select both Date and Time for 'Generate Video and Post Later'."},
+                status_code=400,
+            )
+        try:
+            datetime.strptime(f"{date_val} {time_val[:5]}", "%Y-%m-%d %H:%M")
+        except Exception:
+            return JSONResponse(
+                {"status": "error", "message": "Invalid Date or Time format (expected YYYY-MM-DD and HH:MM)."},
+                status_code=400,
+            )
+
+    prompt_val = str(body.get("prompt") or DEFAULT_KIE_KITTEN_COUPLE_PROMPT).strip()
+    if not prompt_val:
+        prompt_val = DEFAULT_KIE_KITTEN_COUPLE_PROMPT
+
+    raw_target_accounts = body.get("target_accounts")
+    target_accounts: List[Dict[str, str]] = []
+    if isinstance(raw_target_accounts, list):
+        seen_tk = set()
+        for t_item in raw_target_accounts:
+            if not isinstance(t_item, dict):
+                continue
+            t_plat = str(t_item.get("platform") or "").strip().lower()
+            if t_plat not in SUPPORTED_TRIGGER_SOCIAL_PLATFORMS:
+                continue
+            t_aid = str(t_item.get("account_id") or t_item.get("page_id") or t_item.get("id") or "").strip()
+            t_name = str(t_item.get("account_name") or t_item.get("page_name") or t_item.get("name") or "").strip() or t_plat.capitalize()
+            tk = f"{t_plat}::{t_aid or t_name.lower()}"
+            if tk in seen_tk:
+                continue
+            seen_tk.add(tk)
+            target_accounts.append({
+                "platform": t_plat,
+                "account_id": t_aid,
+                "account_name": t_name,
+            })
+
+    target_page_name = str(body.get("target_page_name") or body.get("account_name") or "").strip()
+    target_account_id = str(body.get("account_id") or body.get("page_id") or "").strip()
+    if not target_accounts:
+        if isinstance(raw_target_accounts, list) and len(raw_target_accounts) == 0 and not target_page_name:
+            return JSONResponse(
+                {"status": "error", "message": "Please select at least one Social Media Page (Facebook, Instagram, or YouTube) before triggering."},
+                status_code=400,
+            )
+        fallback_name = target_page_name or "GlennBot Automations"
+        target_accounts = [{
+            "platform": "facebook",
+            "account_id": target_account_id,
+            "account_name": fallback_name,
+        }]
+
+    primary_target = target_accounts[0]
+    target_page_name = primary_target["account_name"]
+    target_account_id = primary_target["account_id"]
+    platforms_list = list(dict.fromkeys(t["platform"] for t in target_accounts))
+    target_summary = ", ".join(f"{t['account_name']} ({t['platform'].capitalize()})" for t in target_accounts)
+
+    plan = estimate_kie_veo_plan(
+        model=body.get("model") or "veo3_lite",
+        resolution=body.get("resolution") or "720p",
+        target_duration_seconds=body.get("target_duration_seconds") or body.get("duration_seconds") or 16,
+        aspect_ratio=body.get("aspect_ratio") or "9:16",
+    )
+
+    if not get_kie_ai_api_key():
+        return JSONResponse(
+            {
+                "status": "error",
+                "needs_env_key": True,
+                "message": "KIE_AI_API_KEY is not configured in .env yet. Add KIE_AI_API_KEY to .env and restart GlennBot first.",
+            },
+            status_code=400,
+        )
+
+    def _dispatch_kie_trigger():
+        wf_status = _find_kie_kitten_workflow_status_sync()
+        if not wf_status.get("active"):
+            return (
+                409,
+                {
+                    "status": "error",
+                    "workflow_paused": True,
+                    "message": (
+                        "The 'Kitten Couple Comedy Series — Kie.ai Veo 3.1 Lite Multi-Platform Auto-Post' workflow is currently Paused "
+                        "or not loaded in Automations Modal. Activate it in Automations first (Pure JSON workflow required)."
+                    ),
+                    "kie_kitten_workflow": wf_status,
+                },
+            )
+
+        run_id = f"trig_kie_{uuid.uuid4().hex[:10]}"
+        now_manila = datetime.now(MANILA_TZ)
+        event_payload: Dict[str, Any] = {
+            "trigger_run_id": run_id,
+            "triggered_by": TRIGGERS_ADMIN_EMAIL,
+            "triggered_at": now_manila.isoformat(),
+            "provider": "kie_ai",
+            "mode": mode,
+            "publish_now": mode == "post_now",
+            "date": date_val if mode == "post_later" else "",
+            "time": time_val[:5] if mode == "post_later" else "",
+            "timezone": tz_val,
+            "target_accounts": target_accounts,
+            "platforms": platforms_list,
+            "target_summary": target_summary,
+            "target_page_name": target_page_name,
+            "account_id": target_account_id,
+            "platform": primary_target["platform"],
+            "post_type": "reels",
+            "prompt": prompt_val,
+            "model": plan["model"],
+            "resolution": plan["resolution"],
+            "aspect_ratio": plan["aspect_ratio"],
+            "target_duration_seconds": plan["target_duration_seconds"],
+            "segments": plan["segments"],
+            "extend_steps": plan["extend_steps"],
+            "estimated_credits": plan["estimated_credits"],
+        }
+
+        with _TRIGGER_RUNS_LOCK:
+            _RECENT_TRIGGER_RUNS.insert(
+                0,
+                {
+                    "trigger_run_id": run_id,
+                    "event_type": KIE_KITTEN_TRIGGER_EVENT,
+                    "workflow_name": wf_status.get("workflow_name"),
+                    "mode": mode,
+                    "target_page_name": target_summary,
+                    "target_accounts": target_accounts,
+                    "target_duration_seconds": plan["target_duration_seconds"],
+                    "scheduled_label": f"{date_val} {time_val[:5]} ({tz_val})" if mode == "post_later" else "Immediate (Post Now)",
+                    "status": "running",
+                    "started_at": now_manila.strftime("%b %d, %H:%M:%S GMT+8"),
+                    "started_epoch": time.time(),
+                },
+            )
+            del _RECENT_TRIGGER_RUNS[15:]
+
+        from routers.internal_api_routes import _dispatch_outbound_n8n_webhook_async
+        _dispatch_outbound_n8n_webhook_async(KIE_KITTEN_TRIGGER_EVENT, event_payload)
+
+        return (
+            200,
+            {
+                "status": "success",
+                "trigger_run_id": run_id,
+                "event_type": KIE_KITTEN_TRIGGER_EVENT,
+                "mode": mode,
+                "workflow_id": wf_status.get("workflow_id") or "",
+                "workflow_name": wf_status.get("workflow_name"),
+                "target_accounts": target_accounts,
+                "target_page_name": target_page_name,
+                "target_summary": target_summary,
+                "plan": plan,
+                "scheduled_label": f"{date_val} {time_val[:5]} ({tz_val})" if mode == "post_later" else "Immediate (Post Now)",
+                "message": (
+                    f"Triggered Pure-JSON Kie.ai Kitten Couple workflow ({'Post Now' if mode == 'post_now' else f'Post Later: {date_val} {time_val[:5]} {tz_val}'}) "
+                    f"[{plan['summary']}] for {len(target_accounts)} social page(s)! Track live progress in Automations → Executions."
+                ),
+            },
+        )
+
+    code, payload = await run_in_threadpool(_dispatch_kie_trigger)
+    if code != 200:
+        return JSONResponse(payload, status_code=code)
+    return payload
+

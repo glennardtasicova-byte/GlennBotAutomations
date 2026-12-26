@@ -157,7 +157,8 @@ def _default_n8n_events_dict(default_val: bool = False) -> Dict[str, bool]:
  "voice.received": bool(default_val),
  "vapi.tool_call": bool(default_val),
  "vapi.live_audit_tool_call": bool(default_val),
- "trigger.asmr_video": bool(default_val)
+ "trigger.asmr_video": bool(default_val),
+ "trigger.kie_kitten_video": bool(default_val)
  }
 def _get_active_internal_api_key_token() -> str:
  with INTERNAL_API_LOCK:
@@ -724,7 +725,9 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
     explicit_trigger_events["contact.saved"] = True
    if any(w in p_low for w in ("trigger-asmr-video", "trigger_asmr_video", "asmr-video", "asmr_video", "magichour-asmr", "trigger.asmr_video")):
     explicit_trigger_events["trigger.asmr_video"] = True
-   if "post" in p_low and "comment" not in p_low and not explicit_trigger_events["trigger.asmr_video"]:
+   if any(w in p_low for w in ("trigger-kie-kitten-video", "trigger_kie_kitten_video", "kie-kitten", "kie_kitten", "trigger.kie_kitten_video")):
+    explicit_trigger_events["trigger.kie_kitten_video"] = True
+   if "post" in p_low and "comment" not in p_low and not explicit_trigger_events["trigger.asmr_video"] and not explicit_trigger_events["trigger.kie_kitten_video"]:
     explicit_trigger_events["post.scheduled"] = True
   # 2. Detect IF node conditions (v1 & v2)
   if n_type.endswith(".if") or "if" in n_name.lower():

@@ -12,14 +12,18 @@
     <span>Pure n8n JSON Dispatch</span>
    </div>
   </div>
-  <div class="flex items-center gap-2.5 shrink-0">
+  <div class="flex flex-wrap items-center gap-2.5 shrink-0">
    <button type="button" id="triggers-refresh-btn" onclick="loadTriggersConfig(true)" class="px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-white transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer">
     <i class="fas fa-sync-alt text-[11px]"></i>
     <span>Refresh</span>
    </button>
    <button type="button" id="triggers-open-automations-btn" onclick="openAsmrWorkflowInAutomations()" class="px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-700 bg-slate-900 hover:border-gb-cyan/60 text-gb-cyan transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer">
     <i class="fas fa-project-diagram text-[11px]"></i>
-    <span>Open Workflow JSON</span>
+    <span>ASMR JSON</span>
+   </button>
+   <button type="button" id="triggers-open-kie-automations-btn" onclick="openKieKittenWorkflowInAutomations()" class="px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-700 bg-slate-900 hover:border-amber-400/60 text-amber-300 transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer">
+    <i class="fas fa-project-diagram text-[11px]"></i>
+    <span>Kie.ai Kitten JSON</span>
    </button>
   </div>
  </div>
@@ -31,151 +35,277 @@
    <div id="triggers-mh-status-text" class="mt-0.5 font-medium text-slate-200 tabular-nums truncate">Checking...</div>
   </div>
   <div class="min-w-0 lg:border-l lg:border-slate-800 lg:pl-4">
-   <div class="text-[11px] text-slate-400">Pure JSON Workflow</div>
+   <div class="text-[11px] text-slate-400">Kie.ai API Key</div>
+   <div id="triggers-kie-status-text" class="mt-0.5 font-medium text-slate-200 tabular-nums truncate">Checking...</div>
+  </div>
+  <div class="min-w-0 lg:border-l lg:border-slate-800 lg:pl-4">
+   <div class="text-[11px] text-slate-400">Pure JSON Workflows</div>
    <div id="triggers-wf-status-text" class="mt-0.5 font-medium text-slate-200 truncate">Checking...</div>
   </div>
   <div class="min-w-0 lg:border-l lg:border-slate-800 lg:pl-4">
    <div class="text-[11px] text-slate-400">Target Social Pages</div>
    <div id="triggers-social-pages-summary" class="mt-0.5 font-medium text-slate-200 truncate">Loading pages...</div>
   </div>
-  <div class="min-w-0 lg:border-l lg:border-slate-800 lg:pl-4">
-   <div class="text-[11px] text-slate-400">Temp Video Lifecycle</div>
-   <div class="mt-0.5 font-medium text-slate-200 truncate">Files Modal → Auto-Delete</div>
-  </div>
  </div>
 
-  <!-- MAIN SCROLLABLE WORKSPACE -->
+ <!-- MAIN SCROLLABLE WORKSPACE -->
  <div class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5">
   <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start max-w-[1440px] mx-auto">
 
-   <!-- LEFT COLUMN: DRAFT TRIGGER #1 — ASMR VIDEO FACTORY -->
-   <div class="lg:col-span-8 bg-slate-900/60 border border-slate-800 rounded-xl">
-    <div class="px-5 py-3.5 border-b border-slate-800 rounded-t-xl flex flex-wrap items-center justify-between gap-3">
-     <div class="min-w-0">
-      <div class="text-xs text-slate-400">01. Draft Automation Trigger · Staging for SYS-06</div>
-      <h3 class="mt-0.5 text-base font-semibold text-white">ASMR Video Factory (Magic Hour AI → Social Media)</h3>
+   <!-- LEFT COLUMN: STACKED TRIGGER CARDS (01. MAGIC HOUR ASMR + 02. KIE.AI KITTEN COUPLE) -->
+   <div class="lg:col-span-8 space-y-5">
+
+    <!-- DRAFT TRIGGER #1 — ASMR VIDEO FACTORY (MAGIC HOUR AI) -->
+    <div id="triggers-card-magichour" class="bg-slate-900/60 border border-slate-800 rounded-xl">
+     <div class="px-5 py-3.5 border-b border-slate-800 rounded-t-xl flex flex-wrap items-center justify-between gap-3">
+      <div class="min-w-0">
+       <div class="text-xs text-slate-400">01. Draft Automation Trigger · Magic Hour AI</div>
+       <h3 class="mt-0.5 text-base font-semibold text-white">ASMR Video Factory (Magic Hour AI → Social Media)</h3>
+      </div>
+      <span id="triggers-asmr-spec-summary" class="text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">9:16 · 1×10s (No FFmpeg) · ~240 cr</span>
      </div>
-     <span id="triggers-asmr-spec-summary" class="text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">9:16 · 1×10s (No FFmpeg) · ~240 cr</span>
-    </div>
 
-    <div class="p-4 sm:p-5 space-y-4">
-     <!-- WARNING / LIVE FEEDBACK BANNER -->
-     <div id="triggers-asmr-feedback" class="hidden px-4 py-2.5 rounded-lg border text-xs leading-relaxed"></div>
+     <div class="p-4 sm:p-5 space-y-4">
+      <!-- WARNING / LIVE FEEDBACK BANNER -->
+      <div id="triggers-asmr-feedback" class="hidden px-4 py-2.5 rounded-lg border text-xs leading-relaxed"></div>
 
-     <!-- VIDEO & DESTINATION CONTROLS -->
-     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3.5">
-      <div id="triggers-asmr-pages-dropdown" class="relative z-30 lg:col-span-3">
-       <label for="triggers-asmr-pages-btn" class="block text-xs font-medium text-slate-300 mb-1.5">Social Media Pages</label>
-       <button type="button" id="triggers-asmr-pages-btn" onclick="toggleTriggersPagesMenu()" aria-expanded="false" aria-haspopup="listbox" aria-controls="triggers-asmr-pages-menu" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 hover:border-slate-500 text-xs text-white focus:outline-none focus:border-gb-cyan flex items-center justify-between gap-2 text-left transition-colors cursor-pointer">
-        <span id="triggers-asmr-pages-btn-label" class="truncate">Loading pages...</span>
-        <i id="triggers-asmr-pages-chevron" class="fas fa-chevron-down text-[10px] text-slate-400 shrink-0 transition-transform duration-150"></i>
-       </button>
-       <div id="triggers-asmr-pages-menu" role="listbox" aria-multiselectable="true" aria-label="Connected Social Media Pages" class="hidden absolute left-0 right-0 sm:min-w-[300px] mt-1.5 z-40 bg-slate-950 border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
-        <div class="px-3 py-2 border-b border-slate-800 bg-slate-900/90 flex items-center justify-between gap-2 text-[11px]">
-         <span id="triggers-asmr-pages-count" class="text-slate-300 font-medium tabular-nums">0 selected</span>
-         <div class="flex items-center gap-2.5 shrink-0">
-          <button type="button" onclick="selectAllTriggerSocialPages()" class="text-gb-cyan hover:text-cyan-300 font-medium cursor-pointer">Select All</button>
-          <span class="text-slate-600" aria-hidden="true">·</span>
-          <button type="button" onclick="clearAllTriggerSocialPages()" class="text-slate-400 hover:text-white font-medium cursor-pointer">Clear</button>
+      <!-- VIDEO & DESTINATION CONTROLS -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3.5">
+       <div id="triggers-asmr-pages-dropdown" class="relative z-30 lg:col-span-3">
+        <label for="triggers-asmr-pages-btn" class="block text-xs font-medium text-slate-300 mb-1.5">Social Media Pages</label>
+        <button type="button" id="triggers-asmr-pages-btn" onclick="toggleTriggersPagesMenu()" aria-expanded="false" aria-haspopup="listbox" aria-controls="triggers-asmr-pages-menu" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 hover:border-slate-500 text-xs text-white focus:outline-none focus:border-gb-cyan flex items-center justify-between gap-2 text-left transition-colors cursor-pointer">
+         <span id="triggers-asmr-pages-btn-label" class="truncate">Loading pages...</span>
+         <i id="triggers-asmr-pages-chevron" class="fas fa-chevron-down text-[10px] text-slate-400 shrink-0 transition-transform duration-150"></i>
+        </button>
+        <div id="triggers-asmr-pages-menu" role="listbox" aria-multiselectable="true" aria-label="Connected Social Media Pages" class="hidden absolute left-0 right-0 sm:min-w-[300px] mt-1.5 z-40 bg-slate-950 border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
+         <div class="px-3 py-2 border-b border-slate-800 bg-slate-900/90 flex items-center justify-between gap-2 text-[11px]">
+          <span id="triggers-asmr-pages-count" class="text-slate-300 font-medium tabular-nums">0 selected</span>
+          <div class="flex items-center gap-2.5 shrink-0">
+           <button type="button" onclick="selectAllTriggerSocialPages()" class="text-gb-cyan hover:text-cyan-300 font-medium cursor-pointer">Select All</button>
+           <span class="text-slate-600" aria-hidden="true">·</span>
+           <button type="button" onclick="clearAllTriggerSocialPages()" class="text-slate-400 hover:text-white font-medium cursor-pointer">Clear</button>
+          </div>
+         </div>
+         <div id="triggers-asmr-pages-list" class="max-h-60 overflow-y-auto divide-y divide-slate-800/70">
+          <div class="px-3 py-4 text-xs text-slate-400 text-center">Loading connected Facebook, Instagram &amp; YouTube pages...</div>
          </div>
         </div>
-        <div id="triggers-asmr-pages-list" class="max-h-60 overflow-y-auto divide-y divide-slate-800/70">
-         <div class="px-3 py-4 text-xs text-slate-400 text-center">Loading connected Facebook, Instagram &amp; YouTube pages...</div>
-        </div>
+       </div>
+       <div class="lg:col-span-3">
+        <label for="triggers-asmr-model" class="block text-xs font-medium text-slate-300 mb-1.5">Magic Hour Model</label>
+        <select id="triggers-asmr-model" onchange="updateTriggersSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
+         <option value="minimax-h3" class="bg-slate-900 text-white" selected>MiniMax H3 (Recommended · Free · Audio)</option>
+         <option value="ltx-2.5" class="bg-slate-900 text-white">LTX-2.5 (Fastest · Free · Audio)</option>
+         <option value="wan-2.2" class="bg-slate-900 text-white">Wan 2.2 (Free Tier)</option>
+         <option value="kling-3.0" class="bg-slate-900 text-white">Kling 3.0 (Paid Plan · Audio)</option>
+         <option value="veo-3.1" class="bg-slate-900 text-white">Veo 3.1 (Paid Plan · Audio)</option>
+         <option value="seedance-2.5" class="bg-slate-900 text-white">Seedance 2.5 (Paid Plan · Audio)</option>
+         <option value="default" class="bg-slate-900 text-white">Magic Hour Default</option>
+        </select>
+       </div>
+       <div class="lg:col-span-2">
+        <label for="triggers-asmr-resolution" class="block text-xs font-medium text-slate-300 mb-1.5">Resolution</label>
+        <select id="triggers-asmr-resolution" onchange="updateTriggersSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
+         <option value="480p" class="bg-slate-900 text-white" selected>480p (Free · 24 cr/s)</option>
+         <option value="720p" class="bg-slate-900 text-white">720p (Paid Plan)</option>
+         <option value="1080p" class="bg-slate-900 text-white">1080p (Paid Plan)</option>
+        </select>
+       </div>
+       <div class="lg:col-span-2">
+        <label for="triggers-asmr-clip-count" class="block text-xs font-medium text-slate-300 mb-1.5">Video Clips</label>
+        <select id="triggers-asmr-clip-count" onchange="updateTriggersSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
+         <option value="1" class="bg-slate-900 text-white" selected>1 clip (No FFmpeg)</option>
+         <option value="2" class="bg-slate-900 text-white">2 clips (FFmpeg)</option>
+         <option value="3" class="bg-slate-900 text-white">3 clips (FFmpeg)</option>
+         <option value="4" class="bg-slate-900 text-white">4 clips (FFmpeg)</option>
+        </select>
+       </div>
+       <div class="lg:col-span-2">
+        <label for="triggers-asmr-duration" class="block text-xs font-medium text-slate-300 mb-1.5">Sec / Clip</label>
+        <input id="triggers-asmr-duration" type="number" min="3" max="20" step="1" value="10" oninput="updateTriggersSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-gb-cyan">
        </div>
       </div>
-      <div class="lg:col-span-3">
-       <label for="triggers-asmr-model" class="block text-xs font-medium text-slate-300 mb-1.5">Magic Hour Model</label>
-       <select id="triggers-asmr-model" onchange="updateTriggersSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
-        <option value="minimax-h3" class="bg-slate-900 text-white" selected>MiniMax H3 (Recommended · Free · Audio)</option>
-        <option value="ltx-2.5" class="bg-slate-900 text-white">LTX-2.5 (Fastest · Free · Audio)</option>
-        <option value="wan-2.2" class="bg-slate-900 text-white">Wan 2.2 (Free Tier)</option>
-        <option value="kling-3.0" class="bg-slate-900 text-white">Kling 3.0 (Paid Plan · Audio)</option>
-        <option value="veo-3.1" class="bg-slate-900 text-white">Veo 3.1 (Paid Plan · Audio)</option>
-        <option value="seedance-2.5" class="bg-slate-900 text-white">Seedance 2.5 (Paid Plan · Audio)</option>
-        <option value="default" class="bg-slate-900 text-white">Magic Hour Default</option>
-       </select>
-      </div>
-      <div class="lg:col-span-2">
-       <label for="triggers-asmr-resolution" class="block text-xs font-medium text-slate-300 mb-1.5">Resolution</label>
-       <select id="triggers-asmr-resolution" onchange="updateTriggersSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
-        <option value="480p" class="bg-slate-900 text-white" selected>480p (Free · 24 cr/s)</option>
-        <option value="720p" class="bg-slate-900 text-white">720p (Paid Plan)</option>
-        <option value="1080p" class="bg-slate-900 text-white">1080p (Paid Plan)</option>
-       </select>
-      </div>
-      <div class="lg:col-span-2">
-       <label for="triggers-asmr-clip-count" class="block text-xs font-medium text-slate-300 mb-1.5">Video Clips</label>
-       <select id="triggers-asmr-clip-count" onchange="updateTriggersSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
-        <option value="1" class="bg-slate-900 text-white" selected>1 clip (No FFmpeg)</option>
-        <option value="2" class="bg-slate-900 text-white">2 clips (FFmpeg)</option>
-        <option value="3" class="bg-slate-900 text-white">3 clips (FFmpeg)</option>
-        <option value="4" class="bg-slate-900 text-white">4 clips (FFmpeg)</option>
-       </select>
-      </div>
-      <div class="lg:col-span-2">
-       <label for="triggers-asmr-duration" class="block text-xs font-medium text-slate-300 mb-1.5">Sec / Clip</label>
-       <input id="triggers-asmr-duration" type="number" min="3" max="20" step="1" value="10" oninput="updateTriggersSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-gb-cyan">
-      </div>
-     </div>
 
-     <!-- TEXT-TO-VIDEO PROMPT -->
-     <div>
-      <div class="flex items-center justify-between gap-2 mb-1.5">
-       <label for="triggers-asmr-prompt" class="text-xs font-medium text-slate-300">Text-to-Video Prompt (AI picks a fresh unique concept + Title &amp; Caption every run)</label>
-       <button type="button" id="triggers-reset-prompt-btn" onclick="resetAsmrDefaultPrompt()" class="text-xs text-slate-400 hover:text-gb-cyan transition-colors whitespace-nowrap shrink-0 cursor-pointer">
-        Reset Default
+      <!-- TEXT-TO-VIDEO PROMPT -->
+      <div>
+       <div class="flex items-center justify-between gap-2 mb-1.5">
+        <label for="triggers-asmr-prompt" class="text-xs font-medium text-slate-300">Text-to-Video Prompt (AI picks a fresh unique concept + Title &amp; Caption every run)</label>
+        <button type="button" id="triggers-reset-prompt-btn" onclick="resetAsmrDefaultPrompt()" class="text-xs text-slate-400 hover:text-gb-cyan transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+         Reset Default
+        </button>
+       </div>
+       <textarea id="triggers-asmr-prompt" rows="5" class="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 leading-relaxed focus:outline-none focus:border-gb-cyan resize-y"></textarea>
+      </div>
+
+      <!-- PRIMARY ACTION: GENERATE VIDEO AND POST NOW -->
+      <div class="flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80 pt-4">
+       <div class="min-w-0 max-w-md">
+        <div class="text-sm font-medium text-white">Immediate Publish</div>
+        <p class="mt-0.5 text-xs text-slate-400">Generates a random ASMR video, saves temporarily to Files Modal, publishes to all ticked Social Media Pages, then deletes the temp video.</p>
+       </div>
+       <button type="button" id="triggers-btn-post-now" onclick="runAsmrVideoTrigger('post_now')" class="px-5 py-2.5 rounded-lg bg-gb-cyan hover:bg-cyan-300 text-slate-950 font-semibold text-xs sm:text-sm transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer">
+        <i class="fas fa-bolt text-xs"></i>
+        <span>Generate Video and Post Now</span>
        </button>
       </div>
-      <textarea id="triggers-asmr-prompt" rows="5" class="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 leading-relaxed focus:outline-none focus:border-gb-cyan resize-y"></textarea>
+
+      <!-- SECONDARY ACTION: GENERATE VIDEO AND POST LATER -->
+      <div class="border-t border-slate-800/80 pt-4 space-y-3.5">
+       <div>
+        <div class="text-sm font-medium text-white">Schedule via Create Post Queue</div>
+        <p class="mt-0.5 text-xs text-slate-400">Generates the ASMR video now, stores it temporarily in Files Modal, schedules it across all ticked Social Media Pages, and auto-deletes the temp file once all targets publish.</p>
+       </div>
+       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div>
+         <label for="triggers-asmr-date" class="block text-xs font-medium text-slate-300 mb-1.5">Date</label>
+         <input id="triggers-asmr-date" type="date" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-gb-cyan">
+        </div>
+        <div>
+         <label for="triggers-asmr-time" class="block text-xs font-medium text-slate-300 mb-1.5">Time</label>
+         <input id="triggers-asmr-time" type="time" value="18:00" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-gb-cyan">
+        </div>
+        <div>
+         <label for="triggers-asmr-timezone" class="block text-xs font-medium text-slate-300 mb-1.5">Timezone</label>
+         <select id="triggers-asmr-timezone" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
+          <option value="Asia/Manila" class="bg-slate-900 text-white" selected>Asia/Manila (GMT+8)</option>
+         </select>
+        </div>
+       </div>
+       <div class="flex justify-end">
+        <button type="button" id="triggers-btn-post-later" onclick="runAsmrVideoTrigger('post_later')" class="px-5 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-semibold text-xs sm:text-sm transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer">
+         <i class="fas fa-calendar-check text-xs text-gb-cyan"></i>
+         <span>Generate Video and Post Later</span>
+        </button>
+       </div>
+      </div>
+     </div>
+    </div>
+
+    <!-- DRAFT TRIGGER #2 — KITTEN COUPLE COMEDY SERIES (KIE.AI VEO 3.1 LITE) -->
+    <div id="triggers-card-kie-kitten" class="bg-slate-900/60 border border-slate-800 rounded-xl">
+     <div class="px-5 py-3.5 border-b border-slate-800 rounded-t-xl flex flex-wrap items-center justify-between gap-3">
+      <div class="min-w-0">
+       <div class="text-xs text-amber-300/90">02. Draft Automation Trigger · Kie.ai Veo 3.1 Lite</div>
+       <h3 class="mt-0.5 text-base font-semibold text-white">Kitten Couple Comedy Series (Kie.ai Veo 3.1 Lite → Social Media)</h3>
+      </div>
+      <span id="triggers-kie-spec-summary" class="text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">9:16 · 8s + 1×Extend = 16s (720p) · ~60 cr</span>
      </div>
 
-     <!-- PRIMARY ACTION: GENERATE VIDEO AND POST NOW -->
-     <div class="flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80 pt-4">
-      <div class="min-w-0 max-w-md">
-       <div class="text-sm font-medium text-white">Immediate Publish</div>
-       <p class="mt-0.5 text-xs text-slate-400">Generates a random ASMR video, saves temporarily to Files Modal, publishes to all ticked Social Media Pages, then deletes the temp video.</p>
-      </div>
-      <button type="button" id="triggers-btn-post-now" onclick="runAsmrVideoTrigger('post_now')" class="px-5 py-2.5 rounded-lg bg-gb-cyan hover:bg-cyan-300 text-slate-950 font-semibold text-xs sm:text-sm transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer">
-       <i class="fas fa-bolt text-xs"></i>
-       <span>Generate Video and Post Now</span>
-      </button>
-     </div>
+     <div class="p-4 sm:p-5 space-y-4">
+      <!-- WARNING / LIVE FEEDBACK BANNER -->
+      <div id="triggers-kie-feedback" class="hidden px-4 py-2.5 rounded-lg border text-xs leading-relaxed"></div>
 
-     <!-- SECONDARY ACTION: GENERATE VIDEO AND POST LATER -->
-     <div class="border-t border-slate-800/80 pt-4 space-y-3.5">
-      <div>
-       <div class="text-sm font-medium text-white">Schedule via Create Post Queue</div>
-       <p class="mt-0.5 text-xs text-slate-400">Generates the ASMR video now, stores it temporarily in Files Modal, schedules it across all ticked Social Media Pages, and auto-deletes the temp file once all targets publish.</p>
-      </div>
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-       <div>
-        <label for="triggers-asmr-date" class="block text-xs font-medium text-slate-300 mb-1.5">Date</label>
-        <input id="triggers-asmr-date" type="date" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-gb-cyan">
+      <!-- KIE.AI VEO 3.1 LITE CONTROLS -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3.5">
+       <div id="triggers-kie-pages-dropdown" class="relative z-20 lg:col-span-3">
+        <label for="triggers-kie-pages-btn" class="block text-xs font-medium text-slate-300 mb-1.5">Social Media Pages</label>
+        <button type="button" id="triggers-kie-pages-btn" onclick="toggleKiePagesMenu()" aria-expanded="false" aria-haspopup="listbox" aria-controls="triggers-kie-pages-menu" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 hover:border-slate-500 text-xs text-white focus:outline-none focus:border-amber-400 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer">
+         <span id="triggers-kie-pages-btn-label" class="truncate">Loading pages...</span>
+         <i id="triggers-kie-pages-chevron" class="fas fa-chevron-down text-[10px] text-slate-400 shrink-0 transition-transform duration-150"></i>
+        </button>
+        <div id="triggers-kie-pages-menu" role="listbox" aria-multiselectable="true" aria-label="Connected Social Media Pages for Kie.ai" class="hidden absolute left-0 right-0 sm:min-w-[300px] mt-1.5 z-40 bg-slate-950 border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
+         <div class="px-3 py-2 border-b border-slate-800 bg-slate-900/90 flex items-center justify-between gap-2 text-[11px]">
+          <span id="triggers-kie-pages-count" class="text-slate-300 font-medium tabular-nums">0 selected</span>
+          <div class="flex items-center gap-2.5 shrink-0">
+           <button type="button" onclick="selectAllTriggerSocialPages()" class="text-amber-300 hover:text-amber-200 font-medium cursor-pointer">Select All</button>
+           <span class="text-slate-600" aria-hidden="true">·</span>
+           <button type="button" onclick="clearAllTriggerSocialPages()" class="text-slate-400 hover:text-white font-medium cursor-pointer">Clear</button>
+          </div>
+         </div>
+         <div id="triggers-kie-pages-list" class="max-h-60 overflow-y-auto divide-y divide-slate-800/70">
+          <div class="px-3 py-4 text-xs text-slate-400 text-center">Loading connected Facebook, Instagram &amp; YouTube pages...</div>
+         </div>
+        </div>
        </div>
-       <div>
-        <label for="triggers-asmr-time" class="block text-xs font-medium text-slate-300 mb-1.5">Time</label>
-        <input id="triggers-asmr-time" type="time" value="18:00" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-gb-cyan">
+       <div class="lg:col-span-3">
+        <label for="triggers-kie-model" class="block text-xs font-medium text-slate-300 mb-1.5">Kie.ai Model</label>
+        <select id="triggers-kie-model" onchange="updateKieSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-400">
+         <option value="veo3_lite" class="bg-slate-900 text-white" selected>Veo 3.1 Lite (Native Audio)</option>
+        </select>
        </div>
-       <div>
-        <label for="triggers-asmr-timezone" class="block text-xs font-medium text-slate-300 mb-1.5">Timezone</label>
-        <select id="triggers-asmr-timezone" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-gb-cyan">
-         <option value="Asia/Manila" class="bg-slate-900 text-white" selected>Asia/Manila (GMT+8)</option>
+       <div class="lg:col-span-2">
+        <label for="triggers-kie-resolution" class="block text-xs font-medium text-slate-300 mb-1.5">Resolution</label>
+        <select id="triggers-kie-resolution" onchange="updateKieSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-400">
+         <option value="720p" class="bg-slate-900 text-white" selected>720p (30 cr)</option>
+         <option value="1080p" class="bg-slate-900 text-white">1080p (35 cr)</option>
+        </select>
+       </div>
+       <div class="lg:col-span-2">
+        <label for="triggers-kie-duration" class="block text-xs font-medium text-slate-300 mb-1.5">Target Length</label>
+        <select id="triggers-kie-duration" onchange="updateKieSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-400">
+         <option value="8" class="bg-slate-900 text-white">8s (30 cr)</option>
+         <option value="16" class="bg-slate-900 text-white" selected>16s (60 cr)</option>
+         <option value="24" class="bg-slate-900 text-white">24s (90 cr)</option>
+        </select>
+       </div>
+       <div class="lg:col-span-2">
+        <label for="triggers-kie-aspect" class="block text-xs font-medium text-slate-300 mb-1.5">Aspect Ratio</label>
+        <select id="triggers-kie-aspect" onchange="updateKieSpecSummary()" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-400">
+         <option value="9:16" class="bg-slate-900 text-white" selected>9:16 Reels</option>
+         <option value="16:9" class="bg-slate-900 text-white">16:9 Wide</option>
         </select>
        </div>
       </div>
-      <div class="flex justify-end">
-       <button type="button" id="triggers-btn-post-later" onclick="runAsmrVideoTrigger('post_later')" class="px-5 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-semibold text-xs sm:text-sm transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer">
-        <i class="fas fa-calendar-check text-xs text-gb-cyan"></i>
-        <span>Generate Video and Post Later</span>
+
+      <!-- KITTEN COUPLE PROMPT -->
+      <div>
+       <div class="flex items-center justify-between gap-2 mb-1.5">
+        <label for="triggers-kie-prompt" class="text-xs font-medium text-slate-300">Kitten Couple Comedy Prompt (AI invents a brand-new funny argument + seamless 16s continuation every run)</label>
+        <button type="button" id="triggers-kie-reset-prompt-btn" onclick="resetKieDefaultPrompt()" class="text-xs text-slate-400 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+         Reset Default
+        </button>
+       </div>
+       <textarea id="triggers-kie-prompt" rows="6" class="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 leading-relaxed focus:outline-none focus:border-amber-400 resize-y"></textarea>
+      </div>
+
+      <!-- PRIMARY ACTION: GENERATE KITTEN VIDEO AND POST NOW -->
+      <div class="flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80 pt-4">
+       <div class="min-w-0 max-w-md">
+        <div class="text-sm font-medium text-white">Immediate Publish (Kie.ai Veo 3.1 Lite)</div>
+        <p class="mt-0.5 text-xs text-slate-400">Generates a random 16s Kitten Couple episode at 720p via Veo 3.1 Lite + seamless Extend (~60 cr), saves temporarily to Files Modal, publishes to all ticked Social Media Pages, then deletes the temp video.</p>
+       </div>
+       <button type="button" id="triggers-kie-btn-post-now" onclick="runKieKittenTrigger('post_now')" class="px-5 py-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs sm:text-sm transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer">
+        <i class="fas fa-bolt text-xs"></i>
+        <span>Generate Kitten Video and Post Now</span>
        </button>
+      </div>
+
+      <!-- SECONDARY ACTION: GENERATE KITTEN VIDEO AND POST LATER -->
+      <div class="border-t border-slate-800/80 pt-4 space-y-3.5">
+       <div>
+        <div class="text-sm font-medium text-white">Schedule Kitten Episode via Create Post Queue</div>
+        <p class="mt-0.5 text-xs text-slate-400">Generates the Kie.ai Veo 3.1 Lite Kitten Couple video now, stores it temporarily in Files Modal, schedules it across all ticked Social Media Pages, and auto-deletes once published.</p>
+       </div>
+       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div>
+         <label for="triggers-kie-date" class="block text-xs font-medium text-slate-300 mb-1.5">Date</label>
+         <input id="triggers-kie-date" type="date" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-amber-400">
+        </div>
+        <div>
+         <label for="triggers-kie-time" class="block text-xs font-medium text-slate-300 mb-1.5">Time</label>
+         <input id="triggers-kie-time" type="time" value="18:00" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono tabular-nums focus:outline-none focus:border-amber-400">
+        </div>
+        <div>
+         <label for="triggers-kie-timezone" class="block text-xs font-medium text-slate-300 mb-1.5">Timezone</label>
+         <select id="triggers-kie-timezone" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-400">
+          <option value="Asia/Manila" class="bg-slate-900 text-white" selected>Asia/Manila (GMT+8)</option>
+         </select>
+        </div>
+       </div>
+       <div class="flex justify-end">
+        <button type="button" id="triggers-kie-btn-post-later" onclick="runKieKittenTrigger('post_later')" class="px-5 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-semibold text-xs sm:text-sm transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer">
+         <i class="fas fa-calendar-check text-xs text-amber-300"></i>
+         <span>Generate Kitten Video and Post Later</span>
+        </button>
+       </div>
       </div>
      </div>
     </div>
+
    </div>
 
    <!-- RIGHT COLUMN: RECENT TRIGGER EXECUTIONS -->
-   <div class="lg:col-span-4 bg-slate-900/60 border border-slate-800 rounded-xl overflow-hidden flex flex-col">
+   <div class="lg:col-span-4 lg:sticky lg:top-0 bg-slate-900/60 border border-slate-800 rounded-xl overflow-hidden flex flex-col">
     <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
      <div>
       <h3 class="text-sm font-semibold text-white">Recent Trigger Runs</h3>
@@ -185,11 +315,11 @@
       <i class="fas fa-sync-alt text-[11px]"></i>
      </button>
     </div>
-    <div id="triggers-recent-runs-list" class="divide-y divide-slate-800/80 max-h-[430px] overflow-y-auto">
-     <div class="p-5 text-xs text-slate-400">No trigger runs yet. Click a button on the left to dispatch the ASMR workflow.</div>
+    <div id="triggers-recent-runs-list" class="divide-y divide-slate-800/80 max-h-[540px] overflow-y-auto">
+     <div class="p-5 text-xs text-slate-400">No trigger runs yet. Click a button on the left to dispatch either Magic Hour ASMR or Kie.ai Kitten Couple.</div>
     </div>
     <div class="px-5 py-3.5 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between gap-2 text-xs text-slate-400">
-     <span>More draft triggers can be staged here before graduating to SYS-06+.</span>
+     <span>Temp videos auto-save to Files Modal and auto-delete after publishing.</span>
     </div>
    </div>
 

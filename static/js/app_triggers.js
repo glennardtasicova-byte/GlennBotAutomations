@@ -3,6 +3,7 @@
 
  const TRIGGERS_ADMIN_EMAIL = 'glennardtasico@gmail.com';
  let _triggersDefaultPrompt = '';
+ let _triggersKieDefaultPrompt = '';
  let _triggersLastConfig = null;
  let _triggersPollTimer = null;
  let _triggersSocialPages = [];
@@ -41,26 +42,30 @@
    .replace(/'/g, '&#39;');
  }
 
- function initTriggersDateTimeDefaults() {
-  const dateInput = document.getElementById('triggers-asmr-date');
-  const timeInput = document.getElementById('triggers-asmr-time');
-  const tzSelect = document.getElementById('triggers-asmr-timezone');
+ function initDateTimePair(dateId, timeId, tzId) {
+  const dateInput = document.getElementById(dateId);
+  const timeInput = document.getElementById(timeId);
+  const tzSelect = document.getElementById(tzId);
   if (tzSelect && tzSelect.options.length <= 1 && window.GlennBotTimezoneUtils && typeof window.GlennBotTimezoneUtils.buildTimezoneOptionsHTML === 'function') {
    tzSelect.innerHTML = window.GlennBotTimezoneUtils.buildTimezoneOptionsHTML('Asia/Manila');
   }
+  const future = new Date(Date.now() + 2 * 3600 * 1000);
   if (dateInput && !dateInput.value) {
-   const future = new Date(Date.now() + 2 * 3600 * 1000);
    const yyyy = future.getFullYear();
    const mm = String(future.getMonth() + 1).padStart(2, '0');
    const dd = String(future.getDate()).padStart(2, '0');
    dateInput.value = `${yyyy}-${mm}-${dd}`;
   }
   if (timeInput && !timeInput.value) {
-   const future = new Date(Date.now() + 2 * 3600 * 1000);
    const hh = String(future.getHours()).padStart(2, '0');
    const mi = String(future.getMinutes()).padStart(2, '0');
    timeInput.value = `${hh}:${mi}`;
   }
+ }
+
+ function initTriggersDateTimeDefaults() {
+  initDateTimePair('triggers-asmr-date', 'triggers-asmr-time', 'triggers-asmr-timezone');
+  initDateTimePair('triggers-kie-date', 'triggers-kie-time', 'triggers-kie-timezone');
  }
 
  function updateTriggersSpecSummary() {
@@ -87,8 +92,28 @@
   }
  }
 
- function showTriggersFeedback(type, message) {
-  const box = document.getElementById('triggers-asmr-feedback');
+ function updateKieSpecSummary() {
+  const specEl = document.getElementById('triggers-kie-spec-summary');
+  const resSelect = document.getElementById('triggers-kie-resolution');
+  const durSelect = document.getElementById('triggers-kie-duration');
+  const arSelect = document.getElementById('triggers-kie-aspect');
+  const resVal = String((resSelect && resSelect.value) || '720p').toLowerCase() === '1080p' ? '1080p' : '720p';
+  const rawDur = parseInt((durSelect && durSelect.value) || '16', 10) || 16;
+  const arVal = String((arSelect && arSelect.value) || '9:16');
+  const segments = rawDur <= 10 ? 1 : (rawDur <= 18 ? 2 : 3);
+  const extendSteps = segments - 1;
+  const totalSec = segments * 8;
+  const baseCredits = resVal === '1080p' ? 35 : 30;
+  const estCredits = baseCredits + (extendSteps * 30);
+  if (specEl) {
+   specEl.textContent = extendSteps === 0
+    ? `${arVal} · 1×8s (${resVal}) · ~${estCredits} cr`
+    : `${arVal} · 8s + ${extendSteps}×Extend = ${totalSec}s (${resVal}) · ~${estCredits} cr`;
+  }
+ }
+
+ function showBoxFeedback(boxId, type, message) {
+  const box = document.getElementById(boxId);
   if (!box) return;
   if (!message) {
    box.classList.add('hidden');
@@ -106,10 +131,18 @@
   box.classList.remove('hidden');
  }
 
- function setTriggersPagesMenuOpen(isOpen) {
-  const menu = document.getElementById('triggers-asmr-pages-menu');
-  const btn = document.getElementById('triggers-asmr-pages-btn');
-  const chev = document.getElementById('triggers-asmr-pages-chevron');
+ function showTriggersFeedback(type, message) {
+  showBoxFeedback('triggers-asmr-feedback', type, message);
+ }
+
+ function showKieTriggersFeedback(type, message) {
+  showBoxFeedback('triggers-kie-feedback', type, message);
+ }
+
+ function setMenuOpenState(menuId, btnId, chevId, isOpen) {
+  const menu = document.getElementById(menuId);
+  const btn = document.getElementById(btnId);
+  const chev = document.getElementById(chevId);
   if (!menu || !btn) return;
   if (isOpen) {
    menu.classList.remove('hidden');
@@ -122,10 +155,26 @@
   }
  }
 
+ function setTriggersPagesMenuOpen(isOpen) {
+  setMenuOpenState('triggers-asmr-pages-menu', 'triggers-asmr-pages-btn', 'triggers-asmr-pages-chevron', isOpen);
+ }
+
+ function setKiePagesMenuOpen(isOpen) {
+  setMenuOpenState('triggers-kie-pages-menu', 'triggers-kie-pages-btn', 'triggers-kie-pages-chevron', isOpen);
+ }
+
  function toggleTriggersPagesMenu() {
   const menu = document.getElementById('triggers-asmr-pages-menu');
   if (!menu) return;
+  setKiePagesMenuOpen(false);
   setTriggersPagesMenuOpen(menu.classList.contains('hidden'));
+ }
+
+ function toggleKiePagesMenu() {
+  const menu = document.getElementById('triggers-kie-pages-menu');
+  if (!menu) return;
+  setTriggersPagesMenuOpen(false);
+  setKiePagesMenuOpen(menu.classList.contains('hidden'));
  }
 
  function getSelectedTriggerSocialPages() {
@@ -133,15 +182,13 @@
  }
 
  function updateTriggersPagesSummaryUI() {
-  const btnLabel = document.getElementById('triggers-asmr-pages-btn-label');
-  const topSummary = document.getElementById('triggers-social-pages-summary');
-  const countEl = document.getElementById('triggers-asmr-pages-count');
   const selected = getSelectedTriggerSocialPages();
   const total = _triggersSocialPages.length;
 
-  if (countEl) {
-   countEl.textContent = `${selected.length} of ${total} selected`;
-  }
+  ['triggers-asmr-pages-count', 'triggers-kie-pages-count'].forEach(id => {
+   const el = document.getElementById(id);
+   if (el) el.textContent = `${selected.length} of ${total} selected`;
+  });
 
   let buttonText = 'Select pages...';
   let summaryText = 'None selected';
@@ -167,37 +214,35 @@
    summaryText = `${selected.length} pages · ${selected.map(p => p.account_name).join(', ')}`;
   }
 
-  if (btnLabel) {
-   btnLabel.textContent = buttonText;
-   btnLabel.title = summaryText;
-  }
+  ['triggers-asmr-pages-btn-label', 'triggers-kie-pages-btn-label'].forEach(id => {
+   const el = document.getElementById(id);
+   if (el) {
+    el.textContent = buttonText;
+    el.title = summaryText;
+   }
+  });
+  const topSummary = document.getElementById('triggers-social-pages-summary');
   if (topSummary) {
    topSummary.textContent = summaryText;
    topSummary.title = summaryText;
   }
  }
 
- function renderTriggerSocialPagesList() {
-  const listEl = document.getElementById('triggers-asmr-pages-list');
-  if (!listEl) return;
-
+ function buildSocialPagesListHtml(prefix) {
   if (!_triggersSocialPages.length) {
-   listEl.innerHTML = `
+   return `
     <div class="px-3.5 py-4 text-xs text-slate-400 leading-relaxed">
      No connected Facebook, Instagram, or YouTube pages detected yet. Connect accounts in <span class="text-slate-200 font-medium">Create Post → Connected Accounts</span>, then click <span class="text-slate-200 font-medium">Refresh</span>.
     </div>`;
-   updateTriggersPagesSummaryUI();
-   return;
   }
-
-  listEl.innerHTML = _triggersSocialPages.map((page, idx) => {
+  return _triggersSocialPages.map((page, idx) => {
    const key = getSocialPageKey(page);
    const checked = _triggersSelectedPageKeys.has(key);
    const plat = String(page.platform || 'facebook').toLowerCase();
    const meta = PLATFORM_META[plat] || { label: plat, short: plat.toUpperCase(), icon: 'fas fa-share-alt', colorClass: 'text-slate-300' };
    const nameSafe = escHtml(page.account_name || `${meta.label} Page`);
    const keyAttr = escHtml(key);
-   const cbId = `triggers-social-page-cb-${idx}`;
+   const cbId = `${prefix}-social-page-cb-${idx}`;
    return `
     <label for="${cbId}" class="flex items-center gap-2.5 px-3 py-2.5 hover:bg-slate-900/90 transition-colors cursor-pointer select-none">
      <input id="${cbId}" type="checkbox" data-page-key="${keyAttr}" ${checked ? 'checked' : ''} onchange="toggleTriggerSocialPage(this.getAttribute('data-page-key'), this.checked)" class="w-3.5 h-3.5 rounded border-slate-600 bg-slate-900 text-gb-cyan focus:ring-gb-cyan focus:ring-offset-0 shrink-0 cursor-pointer accent-cyan-400">
@@ -209,7 +254,13 @@
     </label>
    `;
   }).join('');
+ }
 
+ function renderTriggerSocialPagesList() {
+  const asmrListEl = document.getElementById('triggers-asmr-pages-list');
+  if (asmrListEl) asmrListEl.innerHTML = buildSocialPagesListHtml('triggers-asmr');
+  const kieListEl = document.getElementById('triggers-kie-pages-list');
+  if (kieListEl) kieListEl.innerHTML = buildSocialPagesListHtml('triggers-kie');
   updateTriggersPagesSummaryUI();
  }
 
@@ -238,18 +289,14 @@
   _triggersSocialPages = normalized;
   const liveKeys = new Set(normalized.map(getSocialPageKey));
 
-  // Prune any previously ticked accounts that have since been disconnected
   Array.from(_triggersSelectedPageKeys).forEach(k => {
    if (!liveKeys.has(k)) _triggersSelectedPageKeys.delete(k);
   });
 
-  // On initial load (when nothing is selected yet), pre-tick default GlennBot Automations or first connected page
   if (!_triggersPagesInitialized && normalized.length > 0 && _triggersSelectedPageKeys.size === 0) {
    const defPage = normalized.find(p => p.is_default_glennbot) || normalized[0];
    if (defPage) _triggersSelectedPageKeys.add(getSocialPageKey(defPage));
    _triggersPagesInitialized = true;
-  } else if (normalized.length > 0 && _triggersPagesInitialized && _triggersSelectedPageKeys.size === 0 && !document.getElementById('triggers-asmr-pages-menu')?.classList.contains('hidden')) {
-   // Respect explicit user Clear while menu is open
   }
 
   renderTriggerSocialPagesList();
@@ -263,7 +310,7 @@
   } else {
    _triggersSelectedPageKeys.delete(key);
   }
-  updateTriggersPagesSummaryUI();
+  renderTriggerSocialPagesList();
  }
 
  function selectAllTriggerSocialPages() {
@@ -279,17 +326,22 @@
  }
 
  document.addEventListener('click', function (ev) {
-  const wrap = document.getElementById('triggers-asmr-pages-dropdown');
-  const menu = document.getElementById('triggers-asmr-pages-menu');
-  if (!wrap || !menu || menu.classList.contains('hidden')) return;
-  if (!wrap.contains(ev.target)) {
+  const asmrWrap = document.getElementById('triggers-asmr-pages-dropdown');
+  const asmrMenu = document.getElementById('triggers-asmr-pages-menu');
+  if (asmrWrap && asmrMenu && !asmrMenu.classList.contains('hidden') && !asmrWrap.contains(ev.target)) {
    setTriggersPagesMenuOpen(false);
+  }
+  const kieWrap = document.getElementById('triggers-kie-pages-dropdown');
+  const kieMenu = document.getElementById('triggers-kie-pages-menu');
+  if (kieWrap && kieMenu && !kieMenu.classList.contains('hidden') && !kieWrap.contains(ev.target)) {
+   setKiePagesMenuOpen(false);
   }
  });
 
  document.addEventListener('keydown', function (ev) {
   if (ev.key === 'Escape') {
    setTriggersPagesMenuOpen(false);
+   setKiePagesMenuOpen(false);
   }
  });
 
@@ -298,7 +350,7 @@
   if (!listEl) return;
   const items = Array.isArray(runs) ? runs : [];
   if (!items.length) {
-   listEl.innerHTML = '<div class="p-5 text-xs text-slate-400">No trigger runs yet. Click a button on the left to dispatch the ASMR workflow.</div>';
+   listEl.innerHTML = '<div class="p-5 text-xs text-slate-400">No trigger runs yet. Click a button on the left to dispatch either Magic Hour ASMR or Kie.ai Kitten Couple.</div>';
    return;
   }
   listEl.innerHTML = items.map(item => {
@@ -314,17 +366,22 @@
    const dur = typeof item.duration_ms === 'number' && item.duration_ms > 0
     ? `${(item.duration_ms / 1000).toFixed(1)}s`
     : '';
-   const summary = escHtml(item.summary || item.workflow_name || 'ASMR Video Factory');
+   const evtType = String(item.event_type || '').toLowerCase();
+   const isKie = evtType.includes('kie_kitten') || String(item.workflow_name || '').toLowerCase().includes('kitten') || String(item.canonical_slot || '').includes('kie_kitten');
+   const providerLabel = isKie ? 'Kie.ai Veo 3.1 Lite' : 'Magic Hour ASMR';
+   const providerClass = isKie ? 'text-amber-300' : 'text-gb-cyan';
+   const inspectFn = isKie ? 'openKieKittenWorkflowInAutomations(true)' : 'openAsmrWorkflowInAutomations(true)';
+   const summary = escHtml(item.summary || item.workflow_name || providerLabel);
    return `
     <div class="px-5 py-3.5 hover:bg-slate-800/30 transition-colors">
      <div class="flex items-center justify-between gap-2 text-xs">
-      <span class="font-medium ${statusColor}">${statusLabel}</span>
-      <span class="text-slate-400 font-mono tabular-nums">${started}</span>
+      <span class="font-medium ${statusColor}">${statusLabel} <span class="text-slate-500 font-normal">·</span> <span class="${providerClass} font-normal">${providerLabel}</span></span>
+      <span class="text-slate-400 font-mono tabular-nums shrink-0">${started}</span>
      </div>
      <div class="mt-1 text-xs text-slate-200 truncate" title="${summary}">${summary}</div>
      <div class="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
       <span>${steps}${dur ? ` · ${dur}` : ''}</span>
-      <button type="button" onclick="openAsmrWorkflowInAutomations(true)" class="text-gb-cyan hover:text-cyan-300 font-medium whitespace-nowrap cursor-pointer">
+      <button type="button" onclick="${inspectFn}" class="text-gb-cyan hover:text-cyan-300 font-medium whitespace-nowrap cursor-pointer">
        Inspect
       </button>
      </div>
@@ -350,18 +407,34 @@
    } else if (mh.configured) {
     mhEl.innerHTML = `<span class="text-emerald-400">Key Active</span><span class="text-slate-400"> · Ready</span>`;
    } else {
-    mhEl.innerHTML = `<span class="text-rose-400">Not Configured</span><span class="text-slate-400"> · Add MAGIC_HOUR_API_KEY in .env</span>`;
+    mhEl.innerHTML = `<span class="text-rose-400">Not Configured</span><span class="text-slate-400"> · Add MAGIC_HOUR_API_KEY</span>`;
+   }
+  }
+
+  const kie = data.kie_ai || {};
+  const kieEl = document.getElementById('triggers-kie-status-text');
+  if (kieEl) {
+   if (kie.configured && kie.status === 'success') {
+    const crVal = kie.credits != null ? ` · ${Number(kie.credits).toLocaleString()} credits` : ' · Ready';
+    kieEl.innerHTML = `<span class="text-emerald-400">Connected</span><span class="text-slate-300">${escHtml(crVal)}</span>`;
+   } else if (kie.configured && kie.status === 'configured') {
+    if (!kieEl.textContent.includes('Connected')) {
+     kieEl.innerHTML = `<span class="text-emerald-400">Connected</span><span class="text-slate-400"> · Ready</span>`;
+    }
+   } else if (kie.configured) {
+    kieEl.innerHTML = `<span class="text-amber-300">Key Error</span><span class="text-slate-400"> · ${escHtml(kie.message || 'Check key')}</span>`;
+   } else {
+    kieEl.innerHTML = `<span class="text-rose-400">Not Configured</span><span class="text-slate-400"> · Add KIE_AI_API_KEY</span>`;
    }
   }
 
   const wf = data.asmr_workflow || {};
+  const kieWf = data.kie_kitten_workflow || {};
   const wfEl = document.getElementById('triggers-wf-status-text');
   if (wfEl) {
-   if (wf.active) {
-    wfEl.innerHTML = `<span class="text-emerald-400">Active</span><span class="text-slate-400"> · trigger.asmr_video</span>`;
-   } else {
-    wfEl.innerHTML = `<span class="text-amber-300">Paused</span><span class="text-slate-400"> · Activate in Automations</span>`;
-   }
+   const asmrBadge = wf.active ? '<span class="text-emerald-400">ASMR Active</span>' : '<span class="text-amber-300">ASMR Paused</span>';
+   const kieBadge = kieWf.active ? '<span class="text-emerald-400">Kitten Active</span>' : '<span class="text-amber-300">Kitten Paused</span>';
+   wfEl.innerHTML = `${asmrBadge}<span class="text-slate-500"> · </span>${kieBadge}`;
   }
 
   const livePages = Array.isArray(data.social_pages)
@@ -377,10 +450,19 @@
    }
   }
 
+  if (data.kie_default_prompt) {
+   _triggersKieDefaultPrompt = String(data.kie_default_prompt);
+   const kiePromptEl = document.getElementById('triggers-kie-prompt');
+   if (kiePromptEl && !kiePromptEl.value.trim()) {
+    kiePromptEl.value = _triggersKieDefaultPrompt;
+   }
+  }
+
   if (typeof data.ffmpeg_available === 'boolean') {
    _triggersFfmpegAvailable = data.ffmpeg_available;
   }
   updateTriggersSpecSummary();
+  updateKieSpecSummary();
 
   renderRecentTriggerRuns(data.recent_executions || []);
 
@@ -388,6 +470,12 @@
    showTriggersFeedback('warning', 'MAGIC_HOUR_API_KEY is not set in .env yet. Add your Magic Hour API key to .env and restart GlennBot before running this trigger.');
   } else if (!wf.active) {
    showTriggersFeedback('warning', 'The ASMR Video Factory pure JSON workflow is currently Paused in Automations Modal. Activate it in Automations before running.');
+  }
+
+  if (!kie.configured) {
+   showKieTriggersFeedback('warning', 'KIE_AI_API_KEY is not set in .env yet. Add KIE_AI_API_KEY to .env and restart GlennBot before running this trigger.');
+  } else if (!kieWf.active) {
+   showKieTriggersFeedback('warning', 'The Kitten Couple Comedy Series pure JSON workflow is currently Paused in Automations Modal. Activate it in Automations before running.');
   }
 
   const hasRunning = (data.recent_executions || []).some(r => String(r.status || '').toLowerCase() === 'running');
@@ -453,6 +541,14 @@
   if (promptEl && _triggersDefaultPrompt) {
    promptEl.value = _triggersDefaultPrompt;
    if (typeof showToast === 'function') showToast('Restored default 10s ASMR Text-to-Video prompt.');
+  }
+ }
+
+ function resetKieDefaultPrompt() {
+  const promptEl = document.getElementById('triggers-kie-prompt');
+  if (promptEl && _triggersKieDefaultPrompt) {
+   promptEl.value = _triggersKieDefaultPrompt;
+   if (typeof showToast === 'function') showToast('Restored default Kitten Couple Comedy Series prompt.');
   }
  }
 
@@ -554,8 +650,103 @@
   }
  }
 
- async function openAsmrWorkflowInAutomations(openExecutions = false) {
-  const wfId = (_triggersLastConfig && _triggersLastConfig.asmr_workflow && _triggersLastConfig.asmr_workflow.workflow_id) || 'auto_wf_glennbot_asmr_magichour_autopost';
+ async function runKieKittenTrigger(mode) {
+  if (!isStrictTriggersAdmin()) {
+   showKieTriggersFeedback('error', 'Restricted Access: Only glennardtasico@gmail.com can run Triggers.');
+   return;
+  }
+  const cleanMode = mode === 'post_later' ? 'post_later' : 'post_now';
+  const modelSelect = document.getElementById('triggers-kie-model');
+  const resSelect = document.getElementById('triggers-kie-resolution');
+  const durSelect = document.getElementById('triggers-kie-duration');
+  const arSelect = document.getElementById('triggers-kie-aspect');
+  const promptEl = document.getElementById('triggers-kie-prompt');
+  const dateInput = document.getElementById('triggers-kie-date');
+  const timeInput = document.getElementById('triggers-kie-time');
+  const tzSelect = document.getElementById('triggers-kie-timezone');
+
+  const selectedPages = getSelectedTriggerSocialPages();
+  if (!selectedPages.length) {
+   showKieTriggersFeedback('error', 'Please tick at least one Social Media Page (Facebook, Instagram, or YouTube) before triggering.');
+   setTimeout(() => setKiePagesMenuOpen(true), 0);
+   return;
+  }
+  setKiePagesMenuOpen(false);
+
+  const primaryPage = selectedPages[0];
+  const targetAccountsPayload = selectedPages.map(p => ({
+   platform: p.platform,
+   account_id: p.account_id || '',
+   account_name: p.account_name || '',
+  }));
+
+  const promptVal = promptEl ? String(promptEl.value || '').trim() : '';
+  if (!promptVal) {
+   showKieTriggersFeedback('error', 'Please enter a Kitten Couple prompt before triggering.');
+   return;
+  }
+
+  const dateVal = dateInput ? String(dateInput.value || '').trim() : '';
+  const timeVal = timeInput ? String(timeInput.value || '').trim() : '';
+  const tzVal = tzSelect ? String(tzSelect.value || 'Asia/Manila').trim() : 'Asia/Manila';
+  if (cleanMode === 'post_later' && (!dateVal || !timeVal)) {
+   showKieTriggersFeedback('error', 'Please select both Date and Time for "Generate Kitten Video and Post Later".');
+   return;
+  }
+
+  const btnNow = document.getElementById('triggers-kie-btn-post-now');
+  const btnLater = document.getElementById('triggers-kie-btn-post-later');
+  const activeBtn = cleanMode === 'post_later' ? btnLater : btnNow;
+  const origHtml = activeBtn ? activeBtn.innerHTML : '';
+  if (btnNow) btnNow.disabled = true;
+  if (btnLater) btnLater.disabled = true;
+  if (activeBtn) {
+   activeBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin text-xs"></i><span>Dispatching Kie.ai Workflow...</span>';
+  }
+
+  try {
+   const payload = {
+    mode: cleanMode,
+    target_accounts: targetAccountsPayload,
+    target_page_name: primaryPage.account_name || 'GlennBot Automations',
+    account_id: primaryPage.account_id || '',
+    platform: primaryPage.platform || 'facebook',
+    model: modelSelect ? modelSelect.value : 'veo3_lite',
+    resolution: resSelect ? resSelect.value : '720p',
+    target_duration_seconds: durSelect ? Number(durSelect.value || 16) : 16,
+    aspect_ratio: arSelect ? arSelect.value : '9:16',
+    prompt: promptVal,
+    date: cleanMode === 'post_later' ? dateVal : '',
+    time: cleanMode === 'post_later' ? timeVal : '',
+    timezone: tzVal,
+   };
+   const res = await fetch('/api/triggers/kie-kitten/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+   });
+   const data = await res.json();
+   if (!res.ok) {
+    showKieTriggersFeedback('error', data.message || `Trigger failed (HTTP ${res.status}).`);
+    return;
+   }
+   showKieTriggersFeedback('success', data.message || 'Dispatched Kie.ai Kitten Couple workflow to Automations!');
+   if (typeof showToast === 'function') {
+    showToast(cleanMode === 'post_now' ? 'Kie.ai Kitten Couple triggered (Post Now)!' : 'Kie.ai Kitten Couple triggered (Post Later)!');
+   }
+   loadTriggersConfig(false);
+   scheduleTriggersPoll();
+  } catch (err) {
+   showKieTriggersFeedback('error', `Network error triggering Kie.ai workflow: ${err.message || err}`);
+  } finally {
+   if (btnNow) btnNow.disabled = false;
+   if (btnLater) btnLater.disabled = false;
+   if (activeBtn) activeBtn.innerHTML = origHtml;
+  }
+ }
+
+ async function openTriggerWorkflowInAutomations(wfId, openExecutions = false) {
   if (typeof switchTab === 'function') {
    switchTab('automations');
   }
@@ -576,15 +767,30 @@
   }
  }
 
+ async function openAsmrWorkflowInAutomations(openExecutions = false) {
+  const wfId = (_triggersLastConfig && _triggersLastConfig.asmr_workflow && _triggersLastConfig.asmr_workflow.workflow_id) || 'auto_wf_glennbot_asmr_magichour_autopost';
+  await openTriggerWorkflowInAutomations(wfId, openExecutions);
+ }
+
+ async function openKieKittenWorkflowInAutomations(openExecutions = false) {
+  const wfId = (_triggersLastConfig && _triggersLastConfig.kie_kitten_workflow && _triggersLastConfig.kie_kitten_workflow.workflow_id) || 'auto_wf_glennbot_kie_kitten_autopost';
+  await openTriggerWorkflowInAutomations(wfId, openExecutions);
+ }
+
  window.isStrictTriggersAdmin = isStrictTriggersAdmin;
  window.initTriggersView = initTriggersView;
  window.loadTriggersConfig = loadTriggersConfig;
  window.resetAsmrDefaultPrompt = resetAsmrDefaultPrompt;
+ window.resetKieDefaultPrompt = resetKieDefaultPrompt;
  window.runAsmrVideoTrigger = runAsmrVideoTrigger;
+ window.runKieKittenTrigger = runKieKittenTrigger;
  window.openAsmrWorkflowInAutomations = openAsmrWorkflowInAutomations;
+ window.openKieKittenWorkflowInAutomations = openKieKittenWorkflowInAutomations;
  window.toggleTriggersPagesMenu = toggleTriggersPagesMenu;
+ window.toggleKiePagesMenu = toggleKiePagesMenu;
  window.toggleTriggerSocialPage = toggleTriggerSocialPage;
  window.selectAllTriggerSocialPages = selectAllTriggerSocialPages;
  window.clearAllTriggerSocialPages = clearAllTriggerSocialPages;
  window.updateTriggersSpecSummary = updateTriggersSpecSummary;
+ window.updateKieSpecSummary = updateKieSpecSummary;
 })();

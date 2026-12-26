@@ -171,6 +171,8 @@ def _infer_execution_canonical_slot(exec_rec: Dict[str, Any]) -> str:
  evt = str(exec_rec.get("event_type") or "").strip().lower()
  if "asmr" in evt or "magichour" in evt:
   return "glennbot_asmr_magichour_autopost"
+ if "kie_kitten" in evt or "kie-kitten" in evt or "kitten" in evt:
+  return "glennbot_kie_kitten_autopost"
  if "vapi" in evt or "appointment" in evt or "calendar" in evt:
   return "glennbot_vapi_calendar_booking"
  if "payment" in evt or "paypal" in evt:
@@ -384,6 +386,15 @@ def _canonical_automation_slot(wf_obj_or_name: Any) -> str:
  ):
   return "glennbot_asmr_magichour_autopost"
  if (
+ raw_id == "auto_wf_glennbot_kie_kitten_autopost"
+ or bool(wf_ev_map.get("trigger.kie_kitten_video", False))
+ or "trigger-kie-kitten-video" in wf_json_str
+ or "trigger.kie_kitten_video" in wf_json_str
+ or "/api/v1/kie/veo-generate" in wf_json_str
+ or ("kitten" in norm and ("kie" in norm or "veo" in norm or "comedy" in norm))
+ ):
+  return "glennbot_kie_kitten_autopost"
+ if (
  raw_id == "auto_wf_glennbot_voice_default"
  or "auto reply to voice" in norm
  or "voice call" in norm
@@ -522,13 +533,17 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
   # Auto-seed the pure-JSON ASMR Magic Hour workflow once if bundled in repository root and not yet present
   if "glennbot_asmr_magichour_autopost" not in seen_slots:
    try:
+    from routers.internal_api_routes import (
+     _auto_inject_credentials_into_workflow_json as _seed_inject_creds,
+     _default_n8n_events_dict as _seed_default_evts,
+    )
     asmr_bundled_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ASMR_MagicHour_Facebook_AutoPost_Workflow.json")
     if os.path.isfile(asmr_bundled_path):
      with open(asmr_bundled_path, "r", encoding="utf-8") as af:
       asmr_wf_json = json.load(af)
      if isinstance(asmr_wf_json, dict) and isinstance(asmr_wf_json.get("nodes"), list):
-      asmr_wf_json = _auto_inject_credentials_into_workflow_json(asmr_wf_json, f"{default_public_base}/api/v1")
-      asmr_evts = _default_n8n_events_dict(False)
+      asmr_wf_json = _seed_inject_creds(asmr_wf_json, f"{default_public_base}/api/v1")
+      asmr_evts = _seed_default_evts(False)
       asmr_evts["trigger.asmr_video"] = True
       deduped_wf_list.append({
        "id": "auto_wf_glennbot_asmr_magichour_autopost",
@@ -542,6 +557,33 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
       seeded_or_healed = True
    except Exception as seed_exc:
     print(f"[AutomationsCanvas] ASMR bundled workflow seed warning: {seed_exc}")
+  # Auto-seed the pure-JSON Kie.ai Kitten Couple workflow once if bundled in repository root and not yet present
+  if "glennbot_kie_kitten_autopost" not in seen_slots:
+   try:
+    from routers.internal_api_routes import (
+     _auto_inject_credentials_into_workflow_json as _seed_inject_creds,
+     _default_n8n_events_dict as _seed_default_evts,
+    )
+    kie_bundled_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "KittenCouple_KieAI_MultiPlatform_AutoPost_Workflow.json")
+    if os.path.isfile(kie_bundled_path):
+     with open(kie_bundled_path, "r", encoding="utf-8") as kf:
+      kie_wf_json = json.load(kf)
+     if isinstance(kie_wf_json, dict) and isinstance(kie_wf_json.get("nodes"), list):
+      kie_wf_json = _seed_inject_creds(kie_wf_json, f"{default_public_base}/api/v1")
+      kie_evts = _seed_default_evts(False)
+      kie_evts["trigger.kie_kitten_video"] = True
+      deduped_wf_list.append({
+       "id": "auto_wf_glennbot_kie_kitten_autopost",
+       "name": str(kie_wf_json.get("name") or "Kitten Couple Comedy Series — Kie.ai Veo 3.1 Lite Multi-Platform Auto-Post"),
+       "active": True,
+       "events": kie_evts,
+       "workflow_json": kie_wf_json,
+       "updated_at": datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p"),
+      })
+      seen_slots.add("glennbot_kie_kitten_autopost")
+      seeded_or_healed = True
+   except Exception as seed_exc:
+    print(f"[AutomationsCanvas] Kie.ai Kitten bundled workflow seed warning: {seed_exc}")
   wf_list = deduped_wf_list
   AUTOMATIONS_CANVAS_STATE["workflows"] = wf_list
   AUTOMATIONS_CANVAS_STATE["execution_history"] = exec_hist
@@ -3476,6 +3518,17 @@ wait_for_completion: bool = False
     continue
    if event_type == "trigger.asmr_video" and not is_asmr_trigger_wf and not evts.get("trigger.asmr_video", False):
     continue
+   is_kie_kitten_trigger_wf = (
+   wf_slot_now == "glennbot_kie_kitten_autopost"
+   or bool(evts.get("trigger.kie_kitten_video", False))
+   or "trigger-kie-kitten-video" in raw_wf_low
+   or "trigger.kie_kitten_video" in raw_wf_low
+   or "/api/v1/kie/veo-generate" in raw_wf_low
+   )
+   if is_kie_kitten_trigger_wf and event_type not in ("trigger.kie_kitten_video", "n8n.test"):
+    continue
+   if event_type == "trigger.kie_kitten_video" and not is_kie_kitten_trigger_wf and not evts.get("trigger.kie_kitten_video", False):
+    continue
    if is_voice_wf and not is_any_vapi_wf and event_type not in ("voice.received", "n8n.test"):
     continue
    if event_type == "voice.received" and (is_any_vapi_wf or (not is_voice_wf and not evts.get("voice.received", False))):
@@ -3484,6 +3537,7 @@ wait_for_completion: bool = False
    not has_explicit_evts
    and not is_any_vapi_wf
    and not is_asmr_trigger_wf
+   and not is_kie_kitten_trigger_wf
    and event_type == "comment.received"
    and any(k in raw_wf_low for k in ("comment", "author_name", "author_id", "savvy finds"))
    )
@@ -3496,6 +3550,7 @@ wait_for_completion: bool = False
    or (event_type == "vapi.live_audit_tool_call" and is_vapi_live_audit_wf)
    or (event_type == "vapi.tool_call" and is_vapi_tool_wf)
    or (event_type == "trigger.asmr_video" and is_asmr_trigger_wf)
+   or (event_type == "trigger.kie_kitten_video" and is_kie_kitten_trigger_wf)
    or (is_sms_evt and evts.get("message.received", False))
    or is_comment_wf
    ):
@@ -6500,7 +6555,8 @@ request: Optional[Request] = None
  "glennbot_portfolio_batch_email": "sys03",
  "glennbot_portfolio_paid_customer": "sys04",
  "glennbot_vapi_calendar_booking": "sys05",
- "glennbot_asmr_magichour_autopost": "asmr"
+ "glennbot_asmr_magichour_autopost": "asmr",
+ "glennbot_kie_kitten_autopost": "kie_kitten"
  }
  short_slot = short_slot_map.get(target_canonical, "dm")
  live_base_url = get_dynamic_base_url(request=request, prefer_public=True).rstrip("/")
@@ -6534,6 +6590,7 @@ request: Optional[Request] = None
    "glennbot_portfolio_paid_customer": "Portfolio_SYS04_PayPal_Paid_Customer_Workflow.json",
    "glennbot_vapi_calendar_booking": "VAPI_Calendar_Appointment_Booking_Workflow.json",
    "glennbot_asmr_magichour_autopost": "ASMR_MagicHour_Facebook_AutoPost_Workflow.json",
+   "glennbot_kie_kitten_autopost": "KittenCouple_KieAI_MultiPlatform_AutoPost_Workflow.json",
   }
   bundled_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), bundled_files.get(target_canonical, ""))
   if bundled_files.get(target_canonical) and os.path.isfile(bundled_path):

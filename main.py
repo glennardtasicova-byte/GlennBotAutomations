@@ -12,7 +12,86 @@ except Exception:
 # so container process supervisors that probe the port within 1.5s immediately detect the bound port.
 _EARLY_SERVER_SOCKET = None
 _EXTRA_SERVER_SOCKETS = []
+_BOOT_HEALTH_ACTIVE = False
+_BOOT_HEALTH_THREAD = None
 _BOOTSTRAP_PIP_ONLY = ("--bootstrap-pip" in sys.argv)
+
+
+def _start_early_http_health_responder():
+ global _BOOT_HEALTH_ACTIVE, _BOOT_HEALTH_THREAD
+ _socks = [s for s in ([_EARLY_SERVER_SOCKET] + _EXTRA_SERVER_SOCKETS) if s is not None]
+ if not _socks or _BOOT_HEALTH_THREAD is not None:
+  return
+ import select as _select
+ _BOOT_HEALTH_ACTIVE = True
+ _html_body = (
+  b"<!doctype html><html><head><meta charset=\"utf-8\">"
+  b"<meta http-equiv=\"refresh\" content=\"2\">"
+  b"<title>GlennBot Starting...</title></head>"
+  b"<body style=\"margin:0;background:#0a0f1d;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;\">"
+  b"<div>GlennBot starting up...</div></body></html>"
+ )
+ _html_headers = (
+  b"HTTP/1.1 200 OK\r\n"
+  b"Content-Type: text/html; charset=utf-8\r\n"
+  b"Cache-Control: no-store, no-cache, must-revalidate\r\n"
+  b"Content-Length: " + str(len(_html_body)).encode("ascii") + b"\r\n"
+  b"Connection: close\r\n\r\n"
+ )
+ _json_body = b'{"status":"ok","starting":true,"service":"glennbot-scheduler"}'
+ _json_headers = (
+  b"HTTP/1.1 200 OK\r\n"
+  b"Content-Type: application/json\r\n"
+  b"Cache-Control: no-store\r\n"
+  b"Content-Length: " + str(len(_json_body)).encode("ascii") + b"\r\n"
+  b"Connection: close\r\n\r\n"
+ )
+ _resp_get_html = _html_headers + _html_body
+ _resp_head_html = _html_headers
+ _resp_get_json = _json_headers + _json_body
+
+ def _loop():
+  while _BOOT_HEALTH_ACTIVE:
+   try:
+    r_ready, _, _ = _select.select(_socks, [], [], 0.03)
+    for r_sock in r_ready:
+     if not _BOOT_HEALTH_ACTIVE:
+      break
+     try:
+      conn, _ = r_sock.accept()
+      conn.settimeout(0.15)
+      _req_head = b""
+      try:
+       _req_head = conn.recv(1024)
+      except Exception:
+       pass
+      if _req_head.startswith(b"HEAD "):
+       conn.sendall(_resp_head_html)
+      elif b" /health" in _req_head[:64]:
+       conn.sendall(_resp_get_json)
+      else:
+       conn.sendall(_resp_get_html)
+      conn.close()
+     except Exception:
+      pass
+   except Exception:
+    pass
+
+ _BOOT_HEALTH_THREAD = threading.Thread(target=_loop, daemon=True)
+ _BOOT_HEALTH_THREAD.start()
+
+
+def _stop_early_http_health_responder():
+ global _BOOT_HEALTH_ACTIVE, _BOOT_HEALTH_THREAD
+ _BOOT_HEALTH_ACTIVE = False
+ if _BOOT_HEALTH_THREAD is not None:
+  try:
+   _BOOT_HEALTH_THREAD.join(timeout=0.3)
+  except Exception:
+   pass
+  _BOOT_HEALTH_THREAD = None
+
+
 if __name__ == "__main__" and not _BOOTSTRAP_PIP_ONLY:
  try:
   from dotenv import load_dotenv as _early_load_dotenv
@@ -40,6 +119,7 @@ if __name__ == "__main__" and not _BOOTSTRAP_PIP_ONLY:
      _EXTRA_SERVER_SOCKETS.append(_s_alt)
     except Exception:
      pass
+  _start_early_http_health_responder()
  except Exception:
   _EARLY_SERVER_SOCKET = None
 try:
@@ -56,56 +136,10 @@ try:
  import xlrd
 except ImportError:
  import glob
- import select
  import shutil
  import subprocess
  import time as _boot_time
  import urllib.request
- _boot_installing = True
- def _early_http_health_responder():
-  _socks = [s for s in ([_EARLY_SERVER_SOCKET] + _EXTRA_SERVER_SOCKETS) if s is not None]
-  if not _socks:
-   return
-  _body_bytes = (
-   b"<!doctype html><html><head><meta charset=\"utf-8\">"
-   b"<meta http-equiv=\"refresh\" content=\"3\">"
-   b"<title>GlennBot Starting...</title></head>"
-   b"<body style=\"margin:0;background:#0a0f1d;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;\">"
-   b"<div>GlennBot starting up...</div></body></html>"
-  )
-  _headers = (
-   b"HTTP/1.1 200 OK\r\n"
-   b"Content-Type: text/html; charset=utf-8\r\n"
-   b"Cache-Control: no-store, no-cache, must-revalidate\r\n"
-   b"Content-Length: " + str(len(_body_bytes)).encode("ascii") + b"\r\n"
-   b"Connection: close\r\n\r\n"
-  )
-  _resp_get = _headers + _body_bytes
-  _resp_head = _headers
-  while _boot_installing:
-   try:
-    r_ready, _, _ = select.select(_socks, [], [], 0.1)
-    for r_sock in r_ready:
-     if not _boot_installing:
-      break
-     try:
-      conn, _ = r_sock.accept()
-      conn.settimeout(0.2)
-      _req_head = b""
-      try:
-       _req_head = conn.recv(1024)
-      except Exception:
-       pass
-      conn.sendall(_resp_head if _req_head.startswith(b"HEAD ") else _resp_get)
-      conn.close()
-     except Exception:
-      pass
-   except Exception:
-    pass
- _boot_health_thread = None
- if not _BOOTSTRAP_PIP_ONLY:
-  _boot_health_thread = threading.Thread(target=_early_http_health_responder, daemon=True)
-  _boot_health_thread.start()
  os.environ["PIP_BREAK_SYSTEM_PACKAGES"] = "1"
  os.environ["PIP_ROOT_USER_ACTION"] = "ignore"
  for _em_file in glob.glob("/usr/lib/python*/EXTERNALLY-MANAGED"):
@@ -167,9 +201,6 @@ except ImportError:
   stderr=subprocess.DEVNULL,
   check=False
   )
- _boot_installing = False
- if _boot_health_thread is not None:
-  _boot_health_thread.join(timeout=0.5)
  import uvicorn
 if _BOOTSTRAP_PIP_ONLY:
  sys.exit(0)
@@ -593,7 +624,8 @@ if __name__ == "__main__":
  else:
   print(f"   • Local Device Access URL : http://localhost:{port}")
   print(f"   • Active Base API v1      : http://localhost:{port}/api/v1")
- print("=" * 68 + "\n")
+ print("=" * 68 + "\n", flush=True)
+ _stop_early_http_health_responder()
  if _EARLY_SERVER_SOCKET is not None:
   _uv_config = uvicorn.Config(app, host="0.0.0.0", port=port)
   _uv_server = uvicorn.Server(_uv_config)
