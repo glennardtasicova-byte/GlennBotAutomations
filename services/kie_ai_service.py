@@ -1765,7 +1765,6 @@ def kie_extend_sequence_sync(body: Dict[str, Any]) -> Dict[str, Any]:
             next_task_id = str(ext_res.get("task_id") or "")
             wait_res = kie_wait_for_task_sync({
                 "task_id": next_task_id,
-                "previous_video_urls": clip_urls,
                 "poll_interval_seconds": poll_interval,
                 "max_wait_seconds": max_wait,
             })
@@ -1780,9 +1779,15 @@ def kie_extend_sequence_sync(body: Dict[str, Any]) -> Dict[str, Any]:
                 }
             current_task_id = next_task_id
             last_video_url = str(wait_res.get("video_url") or "")
-            last_has_full = bool(wait_res.get("has_full_stitched")) and (not used_option_b)
-            if last_video_url and (not clip_urls or clip_urls[-1] != last_video_url):
-                clip_urls.append(last_video_url)
+            # Kie.ai's native `veo/extend` ALREADY returns the full combined video (source + extension)
+            # inside `resultUrls[0]` (or `fullResultUrls[0]`), so it REPLACES the clip it extended rather
+            # than appending (appending caused Video A + Combined A&B = 24s with duplicated Part 1!).
+            if last_video_url:
+                if clip_urls:
+                    clip_urls[-1] = last_video_url
+                else:
+                    clip_urls = [last_video_url]
+            last_has_full = len(clip_urls) == 1
             step_results.append({
                 "step": idx + 1,
                 "method": "option_a_native_extend",
@@ -1794,7 +1799,7 @@ def kie_extend_sequence_sync(body: Dict[str, Any]) -> Dict[str, Any]:
                 "elapsed_seconds": wait_res.get("elapsed_seconds"),
             })
 
-    needs_ffmpeg_stitch = (used_option_b or not last_has_full) and (len(clip_urls) >= 2)
+    needs_ffmpeg_stitch = len(clip_urls) >= 2
     return {
         "status": "success",
         "strategy_used": "option_b_shared_last_frame" if used_option_b else "option_a_native_extend",
@@ -1803,7 +1808,7 @@ def kie_extend_sequence_sync(body: Dict[str, Any]) -> Dict[str, Any]:
         "task_id": current_task_id,
         "video_url": last_video_url,
         "download_url": last_video_url,
-        "has_full_stitched": last_has_full,
+        "has_full_stitched": len(clip_urls) == 1,
         "clip_urls": clip_urls,
         "download_urls": clip_urls,
         "extend_steps_completed": len(step_results),

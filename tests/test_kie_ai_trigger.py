@@ -449,6 +449,36 @@ class TestKieAiServiceAndWorkflow(unittest.TestCase):
         self.assertIn("silent", raw.lower())
         self.assertIn("shared_credit_mode", raw)
 
+    def test_native_veo_extend_result_urls_only_does_not_double_stitch_part1(self):
+        """Regression test: Kie.ai native veo/extend puts the ALREADY-combined 16s video in resultUrls (no fullResultUrls).
+        It MUST replace clip_urls[-1] and set needs_ffmpeg_stitch=False so Part 1 is NEVER stitched twice (8s+16s=24s bug)."""
+        with patch.dict(os.environ, {"KIE_AI_API_KEY": "test_kie_key_ephemeral"}), \
+             patch("services.kie_ai_service.load_kie_backup_keys_from_vault", return_value={"keys": [], "source": "", "file_id": KIE_BACKUP_KEYS_FILE_ID, "filename": "API_Kyes.xlsx", "count": 0}), \
+             patch("services.kie_ai_service.HTTP_SESSION") as mock_http:
+            mock_http.post.return_value = _DummyResp(200, {"code": 200, "msg": "success", "data": {"taskId": "kie_ext_combined_16s"}})
+            mock_http.get.return_value = _DummyResp(200, {
+                "code": 200,
+                "msg": "success",
+                "data": {
+                    "taskId": "kie_ext_combined_16s",
+                    "state": "success",
+                    "resultJson": json.dumps({"resultUrls": ["https://cdn.kie.ai/already_combined_16s.mp4"]}),
+                },
+            })
+            ext_res = kie_extend_sequence_sync({
+                "task_id": "kie_part1_8s",
+                "previous_video_url": "https://cdn.kie.ai/part1_8s.mp4",
+                "extend_prompts": ["Part 2 brand new punchline"],
+                "poll_interval_seconds": 2,
+                "max_wait_seconds": 30,
+            })
+            self.assertEqual(ext_res["status"], "success")
+            self.assertEqual(ext_res["strategy_used"], "option_a_native_extend")
+            self.assertFalse(ext_res["needs_ffmpeg_stitch"], "Native veo/extend must NOT re-stitch Part 1 + combined 16s!")
+            self.assertTrue(ext_res["has_full_stitched"])
+            self.assertEqual(ext_res["clip_urls"], ["https://cdn.kie.ai/already_combined_16s.mp4"])
+            self.assertEqual(ext_res["video_url"], "https://cdn.kie.ai/already_combined_16s.mp4")
+
 
 if __name__ == "__main__":
     unittest.main()
