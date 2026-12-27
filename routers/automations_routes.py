@@ -529,6 +529,27 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
         seeded_or_healed = True
     except Exception:
      pass
+   # Auto-upgrade bundled SYS-02 DM / Post / Voice workflows in DB if they still backfill deleted Conversations.xlsx history
+   _sys02_no_backfill_upgrades = {
+    "glennbot_dm_auto_reply": ("Portfolio_SYS02_Auto_Reply_DM_Workflow.json", "rawBackendDmTranscript"),
+    "glennbot_post_auto_reply": ("Portfolio_SYS02_Auto_Reply_Post_Workflow.json", "rawBackendTranscript"),
+    "glennbot_voice_auto_reply": ("Portfolio_SYS02_Auto_Reply_Voice_Call_Workflow.json", "Array.isArray(wb.history)"),
+   }
+   if slot in _sys02_no_backfill_upgrades and isinstance(w_item.get("workflow_json"), dict):
+    try:
+     _upg_fname, _legacy_marker = _sys02_no_backfill_upgrades[slot]
+     _cur_sys02_str = json.dumps(w_item["workflow_json"], ensure_ascii=False)
+     if _legacy_marker in _cur_sys02_str:
+      _upg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), _upg_fname)
+      if os.path.isfile(_upg_path):
+       with open(_upg_path, "r", encoding="utf-8") as _uf:
+        _upgraded_sys02 = json.load(_uf)
+       if isinstance(_upgraded_sys02, dict) and isinstance(_upgraded_sys02.get("nodes"), list):
+        w_item["workflow_json"] = _auto_inject_credentials_into_workflow_json(_upgraded_sys02, f"{default_public_base}/api/v1")
+        w_item["updated_at"] = datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")
+        seeded_or_healed = True
+    except Exception:
+     pass
    deduped_wf_list.append(w_item)
   # Auto-seed the pure-JSON ASMR Magic Hour workflow once if bundled in repository root and not yet present
   if "glennbot_asmr_magichour_autopost" not in seen_slots:
@@ -1697,18 +1718,12 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   max_existing_row = max((r_num for r_num, _, _ in normalized_sheet_rows), default=0)
   next_empty = int(sheet_resp.get("next_empty_row") or (max_existing_row + 1) or 2)
   target_row_num = matched_row_num if matched_row_num is not None else max(1, next_empty)
+  # Respect manual deletions in Conversations.xlsx: only keep what is currently in the sheet + the new message
   if matched_row_num is not None and existing_col_b:
-   if full_transcript and len(full_transcript) >= len(existing_col_b):
-    final_col_b = full_transcript
-   else:
-    lines = [ln.strip() for ln in existing_col_b.splitlines() if ln.strip()]
-    if new_line and new_line not in existing_col_b:
-     lines.append(new_line)
-    final_col_b = "\n".join(lines)
-  elif full_transcript:
-   final_col_b = full_transcript
-  elif is_own and parent_msg and parent_msg not in new_line:
-   final_col_b = f"{commenter_name}: {parent_msg}\n{new_line}"
+   lines = [ln.strip() for ln in existing_col_b.splitlines() if ln.strip()]
+   if new_line and new_line not in existing_col_b:
+    lines.append(new_line)
+   final_col_b = "\n".join(lines)
   else:
    final_col_b = new_line
   row_dict_payload = (
@@ -2349,15 +2364,12 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
     if segments_list and segments_list[-1].lower() == sc_low:
      return
     segments_list.append(sc)
+   # Conversations.xlsx Sheet2 is the single source of truth for thread memory:
+   # if an admin deleted old rows, start fresh with ONLY existing_pipe + the new message (never resurrect old dm_transcript).
    if existing_pipe:
     for pt in existing_pipe.split("|"):
      for sl in pt.splitlines():
       _add_dm_seg(sl)
-   raw_dm_tr = str(wb.get("dm_transcript") or "").strip()
-   if raw_dm_tr:
-    for sl in raw_dm_tr.splitlines():
-     for pt in sl.split("|"):
-      _add_dm_seg(pt)
    if new_entry:
     _add_dm_seg(new_entry)
    pipe_conv = " | ".join(segments_list)
@@ -2496,15 +2508,12 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
      if ex_s.lower() == sc_low:
       return
     segs_c.append(sc)
+   # Conversations.xlsx Sheet1 is the single source of truth for comment thread memory:
+   # if an admin deleted old rows, start fresh with ONLY existing_pipe_c + the new comment (never resurrect old thread_transcript).
    if existing_pipe_c:
     for pt in existing_pipe_c.split("|"):
      for sl in pt.splitlines():
       _add_c_seg(sl)
-   raw_tr = str(wb.get("thread_transcript") or "").strip()
-   if raw_tr:
-    for sl in raw_tr.splitlines():
-     for pt in sl.split("|"):
-      _add_c_seg(pt)
    if raw_msg:
     _add_c_seg(f"{speaker_name}: {raw_msg}")
    col_b_conv = " | ".join(segs_c)

@@ -4261,9 +4261,16 @@ body: Optional[Dict[str, Any]] = None
  sum(len((s or {}).get("cells") or {}) for s in (target_wb.get("sheets") or []) if isinstance(s, dict))
  if isinstance(target_wb, dict) else 0
  )
+ target_saved_by_gb = bool(
+ isinstance(target_wb, dict)
+ and (
+ str(target_wb.get("last_edit_source") or "") == "glennbot"
+ or float(target_wb.get("last_local_save_ts") or 0.0) > 0.0
+ )
+ )
  if q_wb and (
  not target_wb
- or (not do_sync and target_cells_count <= 2)
+ or (not do_sync and target_cells_count <= 2 and not target_saved_by_gb)
  ):
   workbooks, _ = _sync_spreadsheets_with_gdrive_and_vault(
   force_gdrive_check=True,
