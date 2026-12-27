@@ -1281,6 +1281,18 @@ def _build_vapi_calendar_booking_tools(
             "type": "string",
             "description": "Caller's IANA timezone name (e.g. America/New_York, America/Los_Angeles, Europe/London, Asia/Dubai, Australia/Sydney, Asia/Singapore, Asia/Tokyo, Asia/Manila) or common abbreviation (EST, PST, CST, GMT, UTC, GST, AEST, PHT). Default Asia/Manila if caller is in the Philippines or does not specify.",
         },
+        "previous_email": {
+            "type": "string",
+            "description": "Optional: If the caller already booked earlier in this call with a misspelled email address and wants to correct it, pass the earlier WRONG email address here so the workflow automatically cancels the previous booking and updates the spreadsheet row.",
+        },
+        "previous_event_id": {
+            "type": "string",
+            "description": "Optional: If an earlier book_calendar_meeting call returned an Internal Event ID and the caller wants to correct their email or resend the invite, pass that Event ID here so the earlier calendar booking is cancelled cleanly before creating the new one.",
+        },
+        "replace_previous_booking": {
+            "type": "boolean",
+            "description": "Optional: Set to true when correcting a misspelled email or replacing a booking just created earlier in the same call.",
+        },
     }
 
     if is_live_audit:
@@ -1314,8 +1326,10 @@ def _build_vapi_calendar_booking_tools(
         book_desc = (
             "Books a verified 15-minute AI Workflow Audit on Glennard's glennardtasico@gmail.com Google Meet or Zoom calendar, "
             "embeds the full Initial Discovery Interview brief in the calendar invite, and logs contact details plus interview answers "
-            "(Columns A-N) into Appointment v2.xlsx. ONLY invoke after completing the Initial Discovery Interview, checking availability, "
-            "and confirming Full Name, Phone Number, and letter-by-letter Email."
+            "(Columns A-N) into Appointment v2.xlsx. Also supports post-booking email correction: if the caller realizes their email "
+            "was misspelled after booking, call book_calendar_meeting again with the corrected email, replace_previous_booking=true, "
+            "previous_email, and previous_event_id — it automatically cancels the earlier wrong-email booking and sends a fresh invite "
+            "to the corrected email. ONLY invoke after completing verification of Full Name, Phone Number, and letter-by-letter Email."
         )
     else:
         book_properties["notes"] = {
@@ -1330,8 +1344,10 @@ def _build_vapi_calendar_booking_tools(
         book_desc = (
             "Books a verified From-to-To meeting slot in GlennBot Calendar using the connected "
             "glennard.tasico.va@gmail.com Google Meet or Zoom account, logs caller Name, Phone Number, "
-            "Email, and schedule into Appointment.xlsx, and sends the meeting invite. ONLY invoke "
-            "after checking availability AND confirming Name, Phone Number, and letter-by-letter Email."
+            "Email, and schedule into Appointment.xlsx, and sends the meeting invite. Also supports post-booking "
+            "email correction: if the caller realizes their email was misspelled after booking, call book_calendar_meeting "
+            "again with the corrected email, replace_previous_booking=true, previous_email, and previous_event_id — it "
+            "automatically cancels the earlier wrong-email booking and sends a fresh invite to the corrected email."
         )
 
     return [
@@ -1653,7 +1669,8 @@ def _build_default_voice_script_template(knowledge_block: str) -> str:
         "- Call `check_calendar_availability` with the caller's local `date`, `start_time` (From), `end_time` (To), and `timezone` (IANA name). The tool automatically converts across timezones to check GlennBot's live Calendar & Meetings accurately.\n"
         "- If the requested slot is NOT available, politely tell the caller it is already booked (in their local timezone) and ask for other dates or From-to-To times so you can check again.\n"
         "- Once a slot IS available, collect and confirm the caller's Full Name, Phone Number, and Email Address (completing the 3-step letter-by-letter verification below), then call `book_calendar_meeting` with the same confirmed `timezone`.\n"
-        "- IMMEDIATE POST-TOOL CONFIRMATION (NEVER GO SILENT): Even if you already said 'please wait' before calling `check_calendar_availability` or `book_calendar_meeting`, the moment the tool returns its result (`BOOKED & INVITE SENT` or `SAVED AS PENDING`), you MUST IMMEDIATELY speak the confirmation aloud to the caller (confirming Date, From-to-To time, Platform, and Email) WITHOUT waiting for the caller to ask if it is done.\n"
+        "- IMMEDIATE POST-TOOL CONFIRMATION (NEVER GO SILENT): Even if you already said 'please wait' before calling `check_calendar_availability` or `book_calendar_meeting`, the moment the tool returns its result (`BOOKED & INVITE SENT`, `PREVIOUS BOOKING CANCELLED & NEW INVITE SENT`, or `SAVED AS PENDING`), you MUST IMMEDIATELY speak the confirmation aloud to the caller (confirming Date, From-to-To time, Platform, and Email) WITHOUT waiting for the caller to ask if it is done.\n"
+        "- POST-BOOKING EMAIL CORRECTION (CANCEL & RESEND): If the caller realizes their email was misspelled AFTER `book_calendar_meeting` already finished, do NOT just verbally promise to update it! Complete the 3-step letter-by-letter verification for the CORRECTED email, then IMMEDIATELY call `book_calendar_meeting` again using the exact same confirmed schedule, the NEW corrected `email`, `replace_previous_booking=true`, `previous_email` (the earlier wrong email), and `previous_event_id` (if returned earlier). The workflow will automatically cancel the old wrong-email booking, send a brand-new invite to the corrected email, and update Appointment.xlsx — then confirm both the cancellation and new invite aloud!\n"
         "- If `book_calendar_meeting` reports that glennardtasico@gmail.com is currently signed out (Pending), reassure the caller warmly that their details have been saved and Glennard will send the meeting invite later once he is available.\n"
         "\n"
         "Strict Email & Contact Accuracy Rules (MANDATORY — NEVER SKIP):\n"
@@ -1713,7 +1730,8 @@ def _build_live_audit_interview_template(knowledge_block: str) -> str:
         "STEP 4 — Book & Log Discovery Brief to Appointment v2.xlsx:\n"
         "- Call `book_calendar_meeting` and ALWAYS pass ALL gathered interview fields alongside their verified contact details and schedule:\n"
         "  `caller_name`, `phone`, `email`, `date`, `start_time`, `end_time`, `timezone`, `meeting_platform`, `company_business`, `current_bottleneck`, `current_tools_apps`, `automation_goal`, and `notes` (a concise 1-2 sentence pre-meeting summary).\n"
-        "- IMMEDIATE POST-TOOL CONFIRMATION (NEVER GO SILENT): Even if you already said 'please wait' before invoking `check_calendar_availability` or `book_calendar_meeting`, the exact moment `book_calendar_meeting` returns `BOOKED & INVITE SENT` or `SAVED AS PENDING`, IMMEDIATELY speak the full confirmation aloud to the caller (confirming the Date, From-to-To time, Platform, and Email, and reassuring them that Glennard will review their workflow brief before the 15-minute audit) WITHOUT waiting for the caller to speak or ask if it is finished!\n"
+        "- IMMEDIATE POST-TOOL CONFIRMATION (NEVER GO SILENT): Even if you already said 'please wait' before invoking `check_calendar_availability` or `book_calendar_meeting`, the exact moment `book_calendar_meeting` returns `BOOKED & INVITE SENT`, `PREVIOUS BOOKING CANCELLED & NEW INVITE SENT`, or `SAVED AS PENDING`, IMMEDIATELY speak the full confirmation aloud to the caller (confirming the Date, From-to-To time, Platform, and Email, and reassuring them that Glennard will review their workflow brief before the 15-minute audit) WITHOUT waiting for the caller to speak or ask if it is finished!\n"
+        "- POST-BOOKING EMAIL CORRECTION (CANCEL & RESEND): If the client realizes their email was misspelled AFTER `book_calendar_meeting` already completed, NEVER just verbally say you updated it! Verify the CORRECTED email letter-by-letter, then IMMEDIATELY call `book_calendar_meeting` again with the same schedule, all gathered interview fields, the NEW corrected `email`, `replace_previous_booking=true`, `previous_email` (the earlier wrong email), and `previous_event_id` (if returned earlier). The workflow will automatically cancel the earlier wrong-email booking, send a fresh invite to the corrected email, and update Appointment v2.xlsx — then confirm aloud that the old booking was cancelled and the new invite was sent to their corrected email!\n"
         "- If the tool returns Pending (account signed out), IMMEDIATELY reassure them warmly that their interview notes and schedule are safely saved in Glennard's queue and he will send their invite shortly."
     )
     return f"{persona}\n\n{knowledge_block}".strip()

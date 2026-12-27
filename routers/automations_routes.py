@@ -550,6 +550,26 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
         seeded_or_healed = True
     except Exception:
      pass
+   # Auto-upgrade bundled VAPI booking workflows in DB once so post-booking email corrections cancel & rebook cleanly
+   _vapi_email_corr_upgrades = {
+    "glennbot_vapi_live_audit_booking": ("VAPI_Live_Client_Audit_Booking_Workflow.json", "/api/v1/calendar/cancel"),
+    "glennbot_vapi_calendar_booking": ("VAPI_Calendar_Appointment_Booking_Workflow.json", "/api/v1/calendar/cancel"),
+   }
+   if slot in _vapi_email_corr_upgrades and isinstance(w_item.get("workflow_json"), dict):
+    try:
+     _vapi_upg_fname, _required_marker = _vapi_email_corr_upgrades[slot]
+     _cur_vapi_str = json.dumps(w_item["workflow_json"], ensure_ascii=False)
+     if _required_marker not in _cur_vapi_str:
+      _vapi_upg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), _vapi_upg_fname)
+      if os.path.isfile(_vapi_upg_path):
+       with open(_vapi_upg_path, "r", encoding="utf-8") as _vf:
+        _upgraded_vapi_wf = json.load(_vf)
+       if isinstance(_upgraded_vapi_wf, dict) and isinstance(_upgraded_vapi_wf.get("nodes"), list):
+        w_item["workflow_json"] = _auto_inject_credentials_into_workflow_json(_upgraded_vapi_wf, f"{default_public_base}/api/v1")
+        w_item["updated_at"] = datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")
+        seeded_or_healed = True
+    except Exception:
+     pass
    deduped_wf_list.append(w_item)
   # Auto-seed the pure-JSON ASMR Magic Hour workflow once if bundled in repository root and not yet present
   if "glennbot_asmr_magichour_autopost" not in seen_slots:
@@ -3160,6 +3180,39 @@ is_test_run: bool = False
       step_status = "success" if out_json.get("status") == "success" else "error"
       err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
       step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process Calendar FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean in ("/api/v1/calendar/cancel", "/api/calendar/cancel"):
+      from routers.calendar_booking_routes import (
+       _delete_composio_calendar_event_sync,
+       _find_calendar_event_by_id_or_lookup,
+      )
+      c_ev_id = str(body_dict.get("event_id") or body_dict.get("id") or "").strip()
+      c_att_lookup = str(body_dict.get("attendee_lookup") or body_dict.get("guest_email") or "").strip()
+      c_subj_lookup = str(body_dict.get("subject_lookup") or "").strip()
+      if not c_ev_id and (c_subj_lookup or c_att_lookup):
+       found_ev_c = _find_calendar_event_by_id_or_lookup(
+        event_id="",
+        subject_lookup=c_subj_lookup,
+        attendee_lookup=c_att_lookup,
+       )
+       if found_ev_c:
+        c_ev_id = str(found_ev_c.get("id") or found_ev_c.get("external_event_id") or "").strip()
+      if not c_ev_id:
+       out_json = {"status": "error", "message": "event_id (or matching subject_lookup / attendee_lookup) is required to cancel an appointment."}
+      else:
+       cancel_res = _delete_composio_calendar_event_sync(c_ev_id, body_dict, owner_scope="")
+       if isinstance(cancel_res, dict):
+        out_json = cancel_res
+       elif hasattr(cancel_res, "body"):
+        try:
+         out_json = json.loads(cancel_res.body.decode("utf-8"))
+        except Exception:
+         out_json = {"status": "error", "message": "Calendar cancellation returned non-JSON response"}
+       else:
+        out_json = {"status": "error", "message": "Unexpected calendar cancellation response"}
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"POST {api_route_clean} (event_id={c_ev_id}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Calendar FastPath){err_hint}"
       node_outputs[curr_name] = out_json
      elif method_str == "GET" and api_route_clean == "/api/v1/magichour/account":
       from routers.triggers_magichour_routes import magic_hour_get_account_sync

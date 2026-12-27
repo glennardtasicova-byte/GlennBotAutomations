@@ -1505,9 +1505,432 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
             cal_mod.CALENDAR_HUB_STATE["loaded_from_cloud"] = orig_loaded
             cal_mod._PORTFOLIO_SYS05_CAL_DISCOVER_TS = orig_ts
 
+    def test_16_email_correction_cancels_previous_booking_and_resends_both_workflows(self):
+        """
+        Verifies end-to-end post-booking email correction on BOTH VAPI workflows:
+        1. Live Client Audit (Appointment v2.xlsx / glennardtasico@gmail.com) with explicit previous_email/previous_event_id:
+           cancels wrong-email event FIRST -> schedules fresh invite to corrected email -> updates existing row in-place via match_column='D'.
+        2. Live Client Audit automatic detection WITHOUT previous_event_id/previous_email (via Call ID / phone on same slot):
+           still detects, cancels wrong-email booking, resends invite to corrected email, and updates row in-place.
+        3. SYS-05 Demo (Appointment.xlsx / glennard.tasico.va@gmail.com):
+           check_calendar_availability recognizes caller's own same-call booking (does NOT block as NOT AVAILABLE),
+           and book_calendar_meeting cancels prior event, schedules corrected invite, and updates Appointment.xlsx in-place.
+        4. Safety invariant: a DIFFERENT client's overlapping booking is NEVER cancelled and strictly returns NOT AVAILABLE.
+        """
+        from datetime import datetime, timedelta
+        from core.config import MANILA_TZ
+
+        target_date = (datetime.now(MANILA_TZ) + timedelta(days=3)).strftime("%Y-%m-%d")
+
+        def _run_wf(wf_json, event_type, tool_name, arguments, cal_events, cal_accounts, call_id="call_corr_001"):
+            captured_cancels = []
+            captured_schedules = []
+            captured_appends = []
+            call_order = []
+
+            def _fake_delete(event_id, body_dict=None, owner_scope=""):
+                captured_cancels.append({"event_id": event_id, "body": dict(body_dict or {}), "owner_scope": owner_scope})
+                call_order.append(f"cancel:{event_id}")
+                return {
+                    "status": "success",
+                    "deleted_event_id": event_id,
+                    "message": f"Cancelled {event_id}",
+                }
+
+            def _fake_schedule(body_dict, owner_scope=""):
+                captured_schedules.append({"body": dict(body_dict), "owner_scope": owner_scope})
+                att0 = (body_dict.get("attendees") or [""])[0]
+                call_order.append(f"schedule:{att0}")
+                plat = body_dict.get("meeting_platform") or "google_meet"
+                join_url = "https://zoom.us/j/55544433322" if plat == "zoom" else "https://meet.google.com/new-corr-inv"
+                return {
+                    "status": "success",
+                    "event": {
+                        "id": "ev_corrected_new_001",
+                        "meeting_url": join_url,
+                        "html_link": join_url,
+                        "meeting_platform": plat,
+                    },
+                    "message": "Scheduled live!",
+                }
+
+            def _fake_append(body_dict):
+                captured_appends.append(dict(body_dict))
+                call_order.append(f"append:{(body_dict.get('row') or {}).get('D', '')}")
+                return {"status": "success", "appended_row_number": 2, "updated_existing_row": bool(body_dict.get("match_column"))}
+
+            event_data = {
+                "tool_name": tool_name,
+                "tool_call_id": f"tc_{tool_name}_corr",
+                "call_id": call_id,
+                "arguments": arguments,
+                **arguments,
+            }
+            with (
+                patch.object(cal_sync_routes, "_load_calendar_hub_state", return_value=None),
+                patch.object(cal_sync_routes, "_sync_external_composio_calendar_events", return_value=None),
+                patch.dict(
+                    cal_sync_routes.CALENDAR_HUB_STATE,
+                    {
+                        "accounts": list(cal_accounts),
+                        "events": list(cal_events),
+                        "last_live_sync_ts": 9999999999.0,
+                    },
+                    clear=False,
+                ),
+                patch.object(auto_routes, "_append_spreadsheet_row_sync", side_effect=_fake_append),
+                patch("routers.calendar_booking_routes._schedule_composio_calendar_event_sync", side_effect=_fake_schedule),
+                patch("routers.calendar_booking_routes._delete_composio_calendar_event_sync", side_effect=_fake_delete),
+            ):
+                res = auto_routes._execute_n8n_workflow_json_natively(
+                    wf_json,
+                    event_type,
+                    event_data,
+                    is_test_run=False,
+                )
+            return res, captured_cancels, captured_schedules, captured_appends, call_order
+
+        # ------------------------------------------------------------------
+        # Scenario A: Live Client Audit explicit email correction
+        # ------------------------------------------------------------------
+        live_accounts = [
+            {
+                "id": "cal_gcal_live_audit",
+                "provider": "google_calendar",
+                "email_address": LIVE_AUDIT_HOST_EMAIL,
+                "composio_connection_id": "ca_live_gcal_001",
+            }
+        ]
+        prior_live_event = {
+            "id": "ev_wrong_live_001",
+            "account_id": "cal_gcal_live_audit",
+            "provider": "google_calendar",
+            "email_address": LIVE_AUDIT_HOST_EMAIL,
+            "subject": "15-Min Automation Audit — Juan Dela Cruz (Acme Logistics)",
+            "description": (
+                "Booked live via GlennBot Automations AI Voice Assistant.\n"
+                "Call ID: call_corr_live_01\n"
+                "Client: Juan Dela Cruz\n"
+                "Phone: +639178889999\n"
+                "Email: juan.wrong@gmail.com"
+            ),
+            "attendees": ["juan.wrong@gmail.com"],
+            "start_iso": f"{target_date}T14:00:00+08:00",
+            "end_iso": f"{target_date}T14:15:00+08:00",
+            "status": "confirmed",
+            "availability": "busy",
+        }
+        res_a, cancels_a, scheds_a, appends_a, order_a = _run_wf(
+            self.live_audit_workflow_json,
+            "vapi.live_audit_tool_call",
+            "book_calendar_meeting",
+            {
+                "date": target_date,
+                "start_time": "14:00",
+                "end_time": "14:15",
+                "timezone": "Asia/Manila",
+                "meeting_platform": "google_meet",
+                "caller_name": "Juan Dela Cruz",
+                "phone": "+639178889999",
+                "email": "juan.correct@gmail.com",
+                "company_name": "Acme Logistics",
+                "bottleneck": "Manual invoice data entry",
+                "previous_email": "juan.wrong@gmail.com",
+                "previous_event_id": "ev_wrong_live_001",
+                "replace_previous_booking": True,
+            },
+            [prior_live_event],
+            live_accounts,
+            call_id="call_corr_live_01",
+        )
+        wh_a = res_a.get("webhook_response") or {}
+        self.assertTrue(wh_a.get("booked"))
+        self.assertTrue(wh_a.get("email_corrected"))
+        self.assertEqual(wh_a.get("cancelled_previous_event_id"), "ev_wrong_live_001")
+        self.assertEqual(wh_a.get("event_id"), "ev_corrected_new_001")
+        self.assertIn("PREVIOUS BOOKING CANCELLED & NEW INVITE SENT", wh_a.get("result", ""))
+        self.assertIn("juan.correct@gmail.com", wh_a.get("result", ""))
+        self.assertEqual(order_a, [
+            "cancel:ev_wrong_live_001",
+            "schedule:juan.correct@gmail.com",
+            "append:juan.correct@gmail.com",
+        ])
+        self.assertEqual(len(cancels_a), 1)
+        self.assertEqual(cancels_a[0]["event_id"], "ev_wrong_live_001")
+        self.assertEqual(len(scheds_a), 1)
+        self.assertEqual(scheds_a[0]["body"]["attendees"], ["juan.correct@gmail.com"])
+        self.assertEqual(scheds_a[0]["body"]["account_id"], "cal_gcal_live_audit")
+        self.assertEqual(len(appends_a), 1)
+        self.assertEqual(appends_a[0]["workbook_id"], "Appointment v2.xlsx")
+        self.assertEqual(appends_a[0]["match_column"], "D")
+        self.assertEqual(appends_a[0]["match_value"], "juan.wrong@gmail.com")
+        self.assertEqual(appends_a[0]["row"]["D"], "juan.correct@gmail.com")
+        self.assertEqual(appends_a[0]["row"]["I"], "Booked & Invite Sent (Email Corrected)")
+
+        # ------------------------------------------------------------------
+        # Scenario B: Automatic detection WITHOUT previous_email / previous_event_id
+        # ------------------------------------------------------------------
+        prior_auto_event = {
+            "id": "ev_wrong_auto_002",
+            "account_id": "cal_gcal_live_audit",
+            "provider": "google_calendar",
+            "email_address": LIVE_AUDIT_HOST_EMAIL,
+            "subject": "15-Min Automation Audit — Liza Ramos",
+            "description": (
+                "Booked live via GlennBot Automations AI Voice Assistant.\n"
+                "Call ID: call_corr_auto_02\n"
+                "Client: Liza Ramos\n"
+                "Phone: +639175550101\n"
+                "Email: liza.typo@gmail.com"
+            ),
+            "attendees": ["liza.typo@gmail.com"],
+            "start_iso": f"{target_date}T15:00:00+08:00",
+            "end_iso": f"{target_date}T15:15:00+08:00",
+            "status": "confirmed",
+            "availability": "busy",
+        }
+        res_b, cancels_b, scheds_b, appends_b, order_b = _run_wf(
+            self.live_audit_workflow_json,
+            "vapi.live_audit_tool_call",
+            "book_calendar_meeting",
+            {
+                "date": target_date,
+                "start_time": "15:00",
+                "end_time": "15:15",
+                "timezone": "Asia/Manila",
+                "meeting_platform": "google_meet",
+                "caller_name": "Liza Ramos",
+                "phone": "+639175550101",
+                "email": "liza.ramos@gmail.com",
+            },
+            [prior_auto_event],
+            live_accounts,
+            call_id="call_corr_auto_02",
+        )
+        wh_b = res_b.get("webhook_response") or {}
+        self.assertTrue(wh_b.get("booked"))
+        self.assertTrue(wh_b.get("email_corrected"))
+        self.assertEqual(wh_b.get("cancelled_previous_event_id"), "ev_wrong_auto_002")
+        self.assertEqual(order_b, [
+            "cancel:ev_wrong_auto_002",
+            "schedule:liza.ramos@gmail.com",
+            "append:liza.ramos@gmail.com",
+        ])
+        self.assertEqual(appends_b[0]["match_column"], "D")
+        self.assertEqual(appends_b[0]["match_value"], "liza.typo@gmail.com")
+        self.assertEqual(appends_b[0]["row"]["D"], "liza.ramos@gmail.com")
+
+        # ------------------------------------------------------------------
+        # Scenario C: SYS-05 Demo (Appointment.xlsx) availability check + cancel & rebook
+        # ------------------------------------------------------------------
+        sys05_accounts = [
+            {
+                "id": "cal_gcal_sys05",
+                "provider": "google_calendar",
+                "email_address": DEMO_HOST_EMAIL,
+                "composio_connection_id": "ca_sys05_gcal_001",
+            }
+        ]
+        prior_sys05_event = {
+            "id": "ev_wrong_sys05_001",
+            "account_id": "cal_gcal_sys05",
+            "provider": "google_calendar",
+            "email_address": DEMO_HOST_EMAIL,
+            "subject": "Appointment with Maria Santos",
+            "description": (
+                "Booked live via VAPI AI Voice Assistant (GlennBot).\n"
+                "Call ID: call_sys05_corr_03\n"
+                "Caller: Maria Santos\n"
+                "Phone: +639171234567\n"
+                "Email: maria.typo@example.com"
+            ),
+            "attendees": ["maria.typo@example.com"],
+            "start_iso": f"{target_date}T10:00:00+08:00",
+            "end_iso": f"{target_date}T11:00:00+08:00",
+            "status": "confirmed",
+            "availability": "busy",
+        }
+        # C1: check_calendar_availability in the same call recognizes caller's own booking (doesn't false-block!)
+        res_c_chk, cancels_c_chk, scheds_c_chk, appends_c_chk, _ = _run_wf(
+            self.workflow_json,
+            "vapi.tool_call",
+            "check_calendar_availability",
+            {
+                "date": target_date,
+                "start_time": "10:00",
+                "end_time": "11:00",
+                "timezone": "Asia/Manila",
+                "meeting_platform": "google_meet",
+            },
+            [prior_sys05_event],
+            sys05_accounts,
+            call_id="call_sys05_corr_03",
+        )
+        wh_c_chk = res_c_chk.get("webhook_response") or {}
+        self.assertTrue(wh_c_chk.get("available"))
+        self.assertTrue(wh_c_chk.get("is_own_booking"))
+        self.assertEqual(wh_c_chk.get("previous_event_id"), "ev_wrong_sys05_001")
+        self.assertEqual(len(cancels_c_chk), 0)
+        self.assertEqual(len(scheds_c_chk), 0)
+        self.assertEqual(len(appends_c_chk), 0)
+
+        # C2: book_calendar_meeting cancels wrong-email booking and sends fresh invite to corrected email
+        res_c, cancels_c, scheds_c, appends_c, order_c = _run_wf(
+            self.workflow_json,
+            "vapi.tool_call",
+            "book_calendar_meeting",
+            {
+                "date": target_date,
+                "start_time": "10:00",
+                "end_time": "11:00",
+                "timezone": "Asia/Manila",
+                "meeting_platform": "google_meet",
+                "caller_name": "Maria Santos",
+                "phone": "+639171234567",
+                "email": "maria.correct@example.com",
+                "previous_email": "maria.typo@example.com",
+                "previous_event_id": "ev_wrong_sys05_001",
+                "replace_previous_booking": True,
+            },
+            [prior_sys05_event],
+            sys05_accounts,
+            call_id="call_sys05_corr_03",
+        )
+        wh_c = res_c.get("webhook_response") or {}
+        self.assertTrue(wh_c.get("booked"))
+        self.assertTrue(wh_c.get("email_corrected"))
+        self.assertEqual(wh_c.get("cancelled_previous_event_id"), "ev_wrong_sys05_001")
+        self.assertIn("PREVIOUS BOOKING CANCELLED & NEW INVITE SENT", wh_c.get("result", ""))
+        self.assertEqual(order_c, [
+            "cancel:ev_wrong_sys05_001",
+            "schedule:maria.correct@example.com",
+            "append:maria.correct@example.com",
+        ])
+        self.assertEqual(appends_c[0]["workbook_id"], "Appointment.xlsx")
+        self.assertEqual(appends_c[0]["match_column"], "D")
+        self.assertEqual(appends_c[0]["match_value"], "maria.typo@example.com")
+        self.assertEqual(appends_c[0]["row"]["D"], "maria.correct@example.com")
+        self.assertEqual(appends_c[0]["row"]["I"], "Booked & Invite Sent (Email Corrected)")
+
+        # ------------------------------------------------------------------
+        # Scenario D: SAFETY INVARIANT — NEVER cancel a DIFFERENT client's event!
+        # ------------------------------------------------------------------
+        other_client_event = {
+            "id": "ev_other_vip_999",
+            "account_id": "cal_gcal_live_audit",
+            "provider": "google_calendar",
+            "email_address": LIVE_AUDIT_HOST_EMAIL,
+            "subject": "VIP Strategy Call — Existing Client",
+            "description": "Call ID: call_different_person_999\nClient: VIP Boss\nPhone: +639170001111\nEmail: vip.boss@othercorp.com",
+            "attendees": ["vip.boss@othercorp.com"],
+            "start_iso": f"{target_date}T16:00:00+08:00",
+            "end_iso": f"{target_date}T16:15:00+08:00",
+            "status": "confirmed",
+            "availability": "busy",
+        }
+        res_d, cancels_d, scheds_d, appends_d, _ = _run_wf(
+            self.live_audit_workflow_json,
+            "vapi.live_audit_tool_call",
+            "book_calendar_meeting",
+            {
+                "date": target_date,
+                "start_time": "16:00",
+                "end_time": "16:15",
+                "timezone": "Asia/Manila",
+                "meeting_platform": "google_meet",
+                "caller_name": "New Unrelated Caller",
+                "phone": "+639189990000",
+                "email": "unrelated@gmail.com",
+                "previous_email": "nonexistent.typo@gmail.com",
+                "replace_previous_booking": True,
+            },
+            [other_client_event],
+            live_accounts,
+            call_id="call_unrelated_caller_777",
+        )
+        wh_d = res_d.get("webhook_response") or {}
+        self.assertFalse(wh_d.get("booked"))
+        self.assertIn("NOT AVAILABLE", wh_d.get("result", ""))
+        self.assertEqual(len(cancels_d), 0, "MUST NEVER cancel another client's calendar event!")
+        self.assertEqual(len(scheds_d), 0)
+        self.assertEqual(len(appends_d), 0)
+
+    def test_17_vapi_email_correction_tools_prompts_and_auto_upgrade(self):
+        """
+        Verifies VAPI tool schemas, voice prompts, and Automations Modal DB auto-upgrade for both workflows.
+        """
+        # 1. Both live_audit and sys05 tool schemas expose email correction parameters on book_calendar_meeting
+        for track in ("live_audit", "sys05"):
+            tools = vapi_routes._build_vapi_calendar_booking_tools(
+                "https://glennbot.2.29.196.54.sslip.io/api/webhooks/vapi/tool-calls",
+                "test_secret",
+                track=track,
+            )
+            book_tool = next(t for t in tools if t["function"]["name"] == "book_calendar_meeting")
+            props = book_tool["function"]["parameters"]["properties"]
+            self.assertIn("previous_email", props)
+            self.assertIn("previous_event_id", props)
+            self.assertIn("replace_previous_booking", props)
+            self.assertIn("cancel", book_tool["function"]["description"].lower())
+
+        # 2. Both voice prompts include explicit POST-BOOKING EMAIL CORRECTION instructions
+        sys05_prompt = vapi_routes._build_default_voice_script_template("Test KB")
+        live_prompt = vapi_routes._build_live_audit_interview_template("Test KB")
+        self.assertIn("POST-BOOKING EMAIL CORRECTION", sys05_prompt)
+        self.assertIn("previous_email", sys05_prompt)
+        self.assertIn("POST-BOOKING EMAIL CORRECTION", live_prompt)
+        self.assertIn("previous_email", live_prompt)
+
+        # 3. Auto-upgrade upgrades legacy stored VAPI workflows lacking /api/v1/calendar/cancel
+        legacy_live = copy.deepcopy(self.live_audit_workflow_json)
+        legacy_live["nodes"] = [n for n in legacy_live["nodes"] if "Cancel Previous Booking" not in n.get("name", "")]
+        legacy_sys05 = copy.deepcopy(self.workflow_json)
+        legacy_sys05["nodes"] = [n for n in legacy_sys05["nodes"] if "Cancel Previous Booking" not in n.get("name", "")]
+
+        fake_db_state = {
+            "workflows": [
+                {
+                    "id": "auto_wf_glennbot_live_audit_vapi_booking",
+                    "name": "VAPI Live 15-Min Client Audit & Appointment v2.xlsx (GlennBot Automations)",
+                    "active": True,
+                    "workflow_json": legacy_live,
+                },
+                {
+                    "id": "auto_wf_glennbot_portfolio_sys05_vapi_booking",
+                    "name": "VAPI Live Calendar Booking & Appointment.xlsx (SYS-05 Demo)",
+                    "active": True,
+                    "workflow_json": legacy_sys05,
+                },
+            ],
+            "execution_history": [],
+        }
+        orig_state = copy.deepcopy(auto_routes.AUTOMATIONS_CANVAS_STATE)
+        try:
+            auto_routes.AUTOMATIONS_CANVAS_STATE["loaded"] = False
+            with (
+                patch.object(auto_routes, "db_load_kv_state", return_value=copy.deepcopy(fake_db_state)),
+                patch.object(auto_routes, "db_save_kv_state", return_value=None),
+                patch.object(auto_routes, "_save_automations_canvas_state", return_value=None),
+                patch.object(auto_routes, "LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH", "/tmp/__nonexistent_automations_canvas_test__.json"),
+            ):
+                loaded = auto_routes._load_automations_canvas_state(force_cloud=True)
+            wf_by_id = {w["id"]: w for w in (loaded.get("workflows") or [])}
+            self.assertIn(
+                "/api/v1/calendar/cancel",
+                json.dumps(wf_by_id["auto_wf_glennbot_live_audit_vapi_booking"]["workflow_json"]),
+            )
+            self.assertIn(
+                "/api/v1/calendar/cancel",
+                json.dumps(wf_by_id["auto_wf_glennbot_portfolio_sys05_vapi_booking"]["workflow_json"]),
+            )
+        finally:
+            auto_routes.AUTOMATIONS_CANVAS_STATE.clear()
+            auto_routes.AUTOMATIONS_CANVAS_STATE.update(orig_state)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 
 
 
