@@ -550,16 +550,16 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
         seeded_or_healed = True
     except Exception:
      pass
-   # Auto-upgrade bundled VAPI booking workflows in DB once so post-booking email corrections cancel & rebook cleanly
+   # Auto-upgrade bundled VAPI booking workflows in DB once so post-booking email corrections & mid-call reschedules cancel & rebook cleanly
    _vapi_email_corr_upgrades = {
-    "glennbot_vapi_live_audit_booking": ("VAPI_Live_Client_Audit_Booking_Workflow.json", "/api/v1/calendar/cancel"),
-    "glennbot_vapi_calendar_booking": ("VAPI_Calendar_Appointment_Booking_Workflow.json", "/api/v1/calendar/cancel"),
+    "glennbot_vapi_live_audit_booking": ("VAPI_Live_Client_Audit_Booking_Workflow.json", ("/api/v1/calendar/cancel", "Rescheduled & Invite Sent")),
+    "glennbot_vapi_calendar_booking": ("VAPI_Calendar_Appointment_Booking_Workflow.json", ("/api/v1/calendar/cancel", "Rescheduled & Invite Sent")),
    }
    if slot in _vapi_email_corr_upgrades and isinstance(w_item.get("workflow_json"), dict):
     try:
-     _vapi_upg_fname, _required_marker = _vapi_email_corr_upgrades[slot]
+     _vapi_upg_fname, _required_markers = _vapi_email_corr_upgrades[slot]
      _cur_vapi_str = json.dumps(w_item["workflow_json"], ensure_ascii=False)
-     if _required_marker not in _cur_vapi_str:
+     if any(_rm not in _cur_vapi_str for _rm in _required_markers):
       _vapi_upg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), _vapi_upg_fname)
       if os.path.isfile(_vapi_upg_path):
        with open(_vapi_upg_path, "r", encoding="utf-8") as _vf:

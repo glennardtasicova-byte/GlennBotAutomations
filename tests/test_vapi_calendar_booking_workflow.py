@@ -1923,13 +1923,317 @@ class TestVapiCalendarBookingWorkflow(unittest.TestCase):
                 "/api/v1/calendar/cancel",
                 json.dumps(wf_by_id["auto_wf_glennbot_portfolio_sys05_vapi_booking"]["workflow_json"]),
             )
+            self.assertIn(
+                "Rescheduled & Invite Sent",
+                json.dumps(wf_by_id["auto_wf_glennbot_live_audit_vapi_booking"]["workflow_json"]),
+            )
         finally:
             auto_routes.AUTOMATIONS_CANVAS_STATE.clear()
             auto_routes.AUTOMATIONS_CANVAS_STATE.update(orig_state)
 
+    def test_18_mid_call_reschedule_cancels_old_slot_updates_excel_and_protects_on_conflict(self):
+        """
+        Verifies end-to-end mid-call rescheduling on BOTH VAPI workflows:
+        1. Live Client Audit: caller books Day+3 14:00, then reschedules to Day+4 16:00 during the same call
+           (even WITHOUT passing previous_event_id or replace_previous_booking) -> check_calendar_availability
+           detects the earlier slot without cancelling it -> book_calendar_meeting cancels old slot FIRST,
+           schedules new slot SECOND, and updates Appointment v2.xlsx in-place (match_column='D', same email,
+           status='Rescheduled & Invite Sent').
+        2. SYS-05 Demo: simultaneous reschedule + platform switch (Google Meet -> Zoom) + email correction
+           -> updates Appointment.xlsx in-place with status='Rescheduled & Email Corrected'.
+        3. SAFETY INVARIANT: if caller asks to reschedule into a slot occupied by ANOTHER client,
+           NEITHER the caller's old booking NOR the other client's booking is cancelled!
+        4. Voice prompt templates include POST-BOOKING RESCHEDULE rules.
+        """
+        from datetime import datetime, timedelta
+        from core.config import MANILA_TZ
+
+        old_date = (datetime.now(MANILA_TZ) + timedelta(days=3)).strftime("%Y-%m-%d")
+        new_date = (datetime.now(MANILA_TZ) + timedelta(days=4)).strftime("%Y-%m-%d")
+
+        def _run_wf(wf_json, event_type, tool_name, arguments, cal_events, cal_accounts, call_id="call_resched_01"):
+            captured_cancels = []
+            captured_schedules = []
+            captured_appends = []
+            call_order = []
+
+            def _fake_delete(event_id, body_dict=None, owner_scope=""):
+                captured_cancels.append({"event_id": event_id, "body": dict(body_dict or {})})
+                call_order.append(f"cancel:{event_id}")
+                return {"status": "success", "deleted_event_id": event_id, "message": f"Cancelled {event_id}"}
+
+            def _fake_schedule(body_dict, owner_scope=""):
+                captured_schedules.append({"body": dict(body_dict)})
+                call_order.append(f"schedule:{body_dict.get('date')}@{body_dict.get('start_time')}:{body_dict.get('meeting_platform')}")
+                plat = body_dict.get("meeting_platform") or "google_meet"
+                join_url = "https://zoom.us/j/77788899900" if plat == "zoom" else "https://meet.google.com/res-che-dul"
+                return {
+                    "status": "success",
+                    "event": {
+                        "id": "ev_rescheduled_new_001",
+                        "meeting_url": join_url,
+                        "html_link": join_url,
+                        "meeting_platform": plat,
+                    },
+                    "message": "Rescheduled live!",
+                }
+
+            def _fake_append(body_dict):
+                captured_appends.append(dict(body_dict))
+                call_order.append(f"append:{(body_dict.get('row') or {}).get('E', '')}")
+                return {"status": "success", "appended_row_number": 2, "updated_existing_row": bool(body_dict.get("match_column"))}
+
+            event_data = {
+                "tool_name": tool_name,
+                "tool_call_id": f"tc_{tool_name}_resched",
+                "call_id": call_id,
+                "arguments": arguments,
+                **arguments,
+            }
+            with (
+                patch.object(cal_sync_routes, "_load_calendar_hub_state", return_value=None),
+                patch.object(cal_sync_routes, "_sync_external_composio_calendar_events", return_value=None),
+                patch.dict(
+                    cal_sync_routes.CALENDAR_HUB_STATE,
+                    {
+                        "accounts": list(cal_accounts),
+                        "events": list(cal_events),
+                        "last_live_sync_ts": 9999999999.0,
+                    },
+                    clear=False,
+                ),
+                patch.object(auto_routes, "_append_spreadsheet_row_sync", side_effect=_fake_append),
+                patch("routers.calendar_booking_routes._schedule_composio_calendar_event_sync", side_effect=_fake_schedule),
+                patch("routers.calendar_booking_routes._delete_composio_calendar_event_sync", side_effect=_fake_delete),
+            ):
+                res = auto_routes._execute_n8n_workflow_json_natively(
+                    wf_json,
+                    event_type,
+                    event_data,
+                    is_test_run=False,
+                )
+            return res, captured_cancels, captured_schedules, captured_appends, call_order
+
+        # ------------------------------------------------------------------
+        # 1. Live Client Audit: mid-call reschedule to DIFFERENT date & time (same email, auto-detected via Call ID)
+        # ------------------------------------------------------------------
+        live_accounts = [
+            {
+                "id": "cal_gcal_live_audit",
+                "provider": "google_calendar",
+                "email_address": LIVE_AUDIT_HOST_EMAIL,
+                "composio_connection_id": "ca_live_gcal_001",
+            }
+        ]
+        existing_same_call_ev = {
+            "id": "ev_old_slot_001",
+            "account_id": "cal_gcal_live_audit",
+            "provider": "google_calendar",
+            "email_address": LIVE_AUDIT_HOST_EMAIL,
+            "meeting_platform": "google_meet",
+            "subject": "15-Min Automation Audit with Carlo Mendoza",
+            "description": (
+                "Booked via Live AI Receptionist (Free 15-Min Automation Audit & Initial Interview)\n"
+                "Call ID: call_resched_live_01\n"
+                "Full Name: Carlo Mendoza\n"
+                "Phone Number: +639171112233\n"
+                "Email Address: carlo.mendoza@gmail.com"
+            ),
+            "attendees": ["carlo.mendoza@gmail.com"],
+            "start_iso": f"{old_date}T14:00:00+08:00",
+            "end_iso": f"{old_date}T14:15:00+08:00",
+            "status": "confirmed",
+            "availability": "busy",
+        }
+        # 1a. Check availability on the NEW date/time -> AVAILABLE + reschedule hint (zero cancels!)
+        res_chk, cancels_chk, scheds_chk, appends_chk, _ = _run_wf(
+            self.live_audit_workflow_json,
+            "vapi.live_audit_tool_call",
+            "check_calendar_availability",
+            {
+                "date": new_date,
+                "start_time": "16:00",
+                "end_time": "16:15",
+                "timezone": "Asia/Manila",
+                "meeting_platform": "google_meet",
+            },
+            [existing_same_call_ev],
+            live_accounts,
+            call_id="call_resched_live_01",
+        )
+        wh_chk = res_chk.get("webhook_response") or {}
+        self.assertTrue(wh_chk.get("available"))
+        self.assertEqual(wh_chk.get("previous_event_id"), "ev_old_slot_001")
+        self.assertIn("RESCHEDULE READY FOR THIS CALL", wh_chk.get("result", ""))
+        self.assertEqual(len(cancels_chk), 0)
+        self.assertEqual(len(scheds_chk), 0)
+
+        # 1b. Book new date/time (even without passing previous_event_id / replace_previous_booking)
+        res_mv, cancels_mv, scheds_mv, appends_mv, order_mv = _run_wf(
+            self.live_audit_workflow_json,
+            "vapi.live_audit_tool_call",
+            "book_calendar_meeting",
+            {
+                "date": new_date,
+                "start_time": "16:00",
+                "end_time": "16:15",
+                "timezone": "Asia/Manila",
+                "meeting_platform": "google_meet",
+                "caller_name": "Carlo Mendoza",
+                "phone": "+639171112233",
+                "email": "carlo.mendoza@gmail.com",
+            },
+            [existing_same_call_ev],
+            live_accounts,
+            call_id="call_resched_live_01",
+        )
+        wh_mv = res_mv.get("webhook_response") or {}
+        self.assertTrue(wh_mv.get("booked"))
+        self.assertTrue(wh_mv.get("rescheduled"))
+        self.assertFalse(wh_mv.get("email_corrected"))
+        self.assertEqual(wh_mv.get("cancelled_previous_event_id"), "ev_old_slot_001")
+        self.assertIn("RESCHEDULED & NEW INVITE SENT", wh_mv.get("result", ""))
+        self.assertEqual(order_mv, [
+            "cancel:ev_old_slot_001",
+            f"schedule:{new_date}@16:00:google_meet",
+            f"append:{new_date}",
+        ])
+        self.assertEqual(appends_mv[0]["workbook_id"], "Appointment v2.xlsx")
+        self.assertEqual(appends_mv[0]["match_column"], "D")
+        self.assertEqual(appends_mv[0]["match_value"], "carlo.mendoza@gmail.com")
+        self.assertEqual(appends_mv[0]["row"]["E"], new_date)
+        self.assertEqual(appends_mv[0]["row"]["I"], "Rescheduled & Invite Sent")
+        self.assertIn("Rescheduled from", appends_mv[0]["row"]["N"])
+
+        # ------------------------------------------------------------------
+        # 2. SYS-05 Demo: simultaneous reschedule + platform switch (Meet -> Zoom) + email correction
+        # ------------------------------------------------------------------
+        sys05_accounts = [
+            {
+                "id": "cal_gcal_sys05",
+                "provider": "google_calendar",
+                "email_address": DEMO_HOST_EMAIL,
+                "composio_connection_id": "ca_sys05_gcal",
+            },
+            {
+                "id": "cal_zoom_sys05",
+                "provider": "zoom",
+                "email_address": DEMO_HOST_EMAIL,
+                "composio_connection_id": "ca_sys05_zoom",
+            },
+        ]
+        old_sys05_ev = {
+            "id": "ev_sys05_old_1000",
+            "account_id": "cal_gcal_sys05",
+            "provider": "google_calendar",
+            "email_address": DEMO_HOST_EMAIL,
+            "meeting_platform": "google_meet",
+            "subject": "Meeting with Elena Cruz (GlennBot SYS-05 Demo)",
+            "description": (
+                "Booked via VAPI Voice Assistant (GlennBot SYS-05 Demo)\n"
+                "Call ID: call_resched_sys05_02\n"
+                "Full Name: Elena Cruz\n"
+                "Phone Number: +639181234567\n"
+                "Email Address: elena.typo@example.com"
+            ),
+            "attendees": ["elena.typo@example.com"],
+            "start_iso": f"{old_date}T10:00:00+08:00",
+            "end_iso": f"{old_date}T10:30:00+08:00",
+            "status": "confirmed",
+            "availability": "busy",
+        }
+        res_both, cancels_both, scheds_both, appends_both, order_both = _run_wf(
+            self.workflow_json,
+            "vapi.tool_call",
+            "book_calendar_meeting",
+            {
+                "date": old_date,
+                "start_time": "15:00",
+                "end_time": "15:30",
+                "timezone": "Asia/Manila",
+                "meeting_platform": "zoom",
+                "caller_name": "Elena Cruz",
+                "phone": "+639181234567",
+                "email": "elena.cruz@example.com",
+                "previous_email": "elena.typo@example.com",
+                "previous_event_id": "ev_sys05_old_1000",
+                "replace_previous_booking": True,
+            },
+            [old_sys05_ev],
+            sys05_accounts,
+            call_id="call_resched_sys05_02",
+        )
+        wh_both = res_both.get("webhook_response") or {}
+        self.assertTrue(wh_both.get("booked"))
+        self.assertTrue(wh_both.get("rescheduled"))
+        self.assertTrue(wh_both.get("email_corrected"))
+        self.assertIn("RESCHEDULED & EMAIL UPDATED", wh_both.get("result", ""))
+        self.assertEqual(order_both, [
+            "cancel:ev_sys05_old_1000",
+            f"schedule:{old_date}@15:00:zoom",
+            f"append:{old_date}",
+        ])
+        self.assertEqual(appends_both[0]["workbook_id"], "Appointment.xlsx")
+        self.assertEqual(appends_both[0]["match_column"], "D")
+        self.assertEqual(appends_both[0]["match_value"], "elena.typo@example.com")
+        self.assertEqual(appends_both[0]["row"]["D"], "elena.cruz@example.com")
+        self.assertEqual(appends_both[0]["row"]["G"], "Zoom")
+        self.assertEqual(appends_both[0]["row"]["I"], "Rescheduled & Email Corrected")
+
+        # ------------------------------------------------------------------
+        # 3. SAFETY INVARIANT: Reschedule to a CONFLICTING slot MUST NOT cancel caller's existing slot!
+        # ------------------------------------------------------------------
+        other_client_ev = {
+            "id": "ev_other_client_1600",
+            "account_id": "cal_gcal_live_audit",
+            "provider": "google_calendar",
+            "email_address": LIVE_AUDIT_HOST_EMAIL,
+            "subject": "Another Client Audit",
+            "description": "Call ID: call_other_999\nFull Name: Other Client\nEmail Address: other@corp.com",
+            "attendees": ["other@corp.com"],
+            "start_iso": f"{new_date}T16:00:00+08:00",
+            "end_iso": f"{new_date}T16:15:00+08:00",
+            "status": "confirmed",
+            "availability": "busy",
+        }
+        res_conf, cancels_conf, scheds_conf, appends_conf, _ = _run_wf(
+            self.live_audit_workflow_json,
+            "vapi.live_audit_tool_call",
+            "book_calendar_meeting",
+            {
+                "date": new_date,
+                "start_time": "16:00",
+                "end_time": "16:15",
+                "timezone": "Asia/Manila",
+                "meeting_platform": "google_meet",
+                "caller_name": "Carlo Mendoza",
+                "phone": "+639171112233",
+                "email": "carlo.mendoza@gmail.com",
+                "previous_event_id": "ev_old_slot_001",
+                "replace_previous_booking": True,
+            },
+            [existing_same_call_ev, other_client_ev],
+            live_accounts,
+            call_id="call_resched_live_01",
+        )
+        wh_conf = res_conf.get("webhook_response") or {}
+        self.assertFalse(wh_conf.get("booked"))
+        self.assertIn("NOT AVAILABLE", wh_conf.get("result", ""))
+        self.assertIn("remains active and was NOT cancelled", wh_conf.get("result", ""))
+        self.assertEqual(len(cancels_conf), 0, "MUST NOT cancel caller's old booking when the new slot conflicts!")
+        self.assertEqual(len(scheds_conf), 0)
+        self.assertEqual(len(appends_conf), 0)
+
+        # ------------------------------------------------------------------
+        # 4. Voice prompts include POST-BOOKING RESCHEDULE instructions
+        # ------------------------------------------------------------------
+        self.assertIn("POST-BOOKING RESCHEDULE", vapi_routes._build_default_voice_script_template("Test KB"))
+        self.assertIn("POST-BOOKING RESCHEDULE", vapi_routes._build_live_audit_interview_template("Test KB"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 
 
 
