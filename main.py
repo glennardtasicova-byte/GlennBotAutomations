@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import threading
 sys.dont_write_bytecode = True
@@ -367,7 +368,10 @@ async def _dynamic_origin_auto_detect_middleware(request: Request, call_next):
   pass
  response = await call_next(request)
  if request.url.path.startswith("/static/") and response.status_code == 200:
-  if request.query_params.get("v"):
+  v_param = str(request.query_params.get("v") or "")
+  if "_hr_" in v_param:
+   response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+  elif v_param:
    response.headers.setdefault("Cache-Control", "public, max-age=604800")
   else:
    response.headers.setdefault("Cache-Control", "public, max-age=3600")
@@ -447,11 +451,15 @@ def _build_home_auth_template_context(request: Request) -> dict:
   "last_name": str(sess.get("last_name") or ""),
   "display_name": str(sess.get("display_name") or ""),
   }
+ raw_hard_reload = str(request.query_params.get("_hard_reload") or "").strip()
+ clean_hard_reload = re.sub(r"[^0-9A-Za-z]", "", raw_hard_reload)[:24]
+ hard_reload_bust = f"_hr_{clean_hard_reload}" if clean_hard_reload else ""
  return {
  "request": request,
  "initial_auth_authenticated": bool(safe_user),
  "initial_is_popout": is_popout,
  "initial_auth_user": safe_user,
+ "hard_reload_bust": hard_reload_bust,
  "popout_lean_mode": popout_profile["lean"],
  "popout_views": popout_profile["views"],
  "popout_modals": popout_profile["modals"],
@@ -473,7 +481,9 @@ async def home(request: Request):
    )
   except TypeError:
    resp = templates.TemplateResponse("index.html", ctx)
-  resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+  resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private, max-age=0"
+  resp.headers["Pragma"] = "no-cache"
+  resp.headers["Expires"] = "0"
   return resp
  # Fallback to root index.html if templates/index.html is not yet generated
  html_path = os.path.join(BASE_DIR, "index.html")

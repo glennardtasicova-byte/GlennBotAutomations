@@ -3846,47 +3846,107 @@
     showGlennBotLoginAlert(data.message || 'Google Sign-In failed. Please try again.');
    }
   });
+  async function _clearAllClientBrowserCachesForLogout() {
+   try {
+    localStorage.clear();
+   } catch (_) {
+    try { localStorage.removeItem('gb_auth_session_token'); } catch (__) {}
+   }
+   try {
+    sessionStorage.clear();
+   } catch (_) {}
+   try {
+    if (typeof document !== 'undefined' && document.cookie) {
+     const parts = document.cookie.split(';');
+     for (let i = 0; i < parts.length; i++) {
+      const eqIdx = parts[i].indexOf('=');
+      const name = (eqIdx > -1 ? parts[i].slice(0, eqIdx) : parts[i]).trim();
+      if (!name) continue;
+      document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+      if (window.location && window.location.hostname) {
+       document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=${window.location.hostname}`;
+      }
+     }
+    }
+   } catch (_) {}
+   try {
+    if (typeof window !== 'undefined' && 'caches' in window && window.caches && typeof window.caches.keys === 'function') {
+     const cacheKeys = await window.caches.keys();
+     await Promise.allSettled(cacheKeys.map((k) => window.caches.delete(k)));
+    }
+   } catch (_) {}
+   try {
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
+     const regs = await navigator.serviceWorker.getRegistrations();
+     await Promise.allSettled(regs.map((r) => r.unregister()));
+    }
+   } catch (_) {}
+   try {
+    if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
+     const dbs = await Promise.race([
+      indexedDB.databases(),
+      new Promise((resolve) => setTimeout(() => resolve([]), 500))
+     ]);
+     if (Array.isArray(dbs)) {
+      await Promise.allSettled(
+       dbs.filter((d) => d && d.name).map((d) => new Promise((resolve) => {
+        try {
+         const req = indexedDB.deleteDatabase(d.name);
+         req.onsuccess = req.onerror = req.onblocked = () => resolve();
+         setTimeout(resolve, 400);
+        } catch (_) {
+         resolve();
+        }
+       }))
+      );
+     }
+    }
+   } catch (_) {}
+  }
   async function logoutGlennBotDashboard() {
-   const wasAdminLogout = Boolean(window.gbCurrentAuthUser && window.gbCurrentAuthUser.role === 'admin');
+   if (window.__gbLoggingOutInProgress) return;
+   window.__gbLoggingOutInProgress = true;
+   const wasAdminLogout = Boolean(window.gbCurrentAuthUser && (window.gbCurrentAuthUser.role === 'admin' || window.gbCurrentAuthUser.is_admin));
+   const logoutBtn = document.getElementById('header-logout-btn');
+   if (logoutBtn) {
+    logoutBtn.disabled = true;
+    logoutBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i><span class="hidden lg:inline">Clearing cache...</span>';
+   }
    try {
-    await fetch('/api/auth/logout', { method: 'POST' });
+    if (typeof gbAdminOAuthPollTimer !== 'undefined' && gbAdminOAuthPollTimer) {
+     clearInterval(gbAdminOAuthPollTimer);
+     gbAdminOAuthPollTimer = null;
+    }
    } catch (_) {}
    try {
-    localStorage.removeItem('gb_auth_session_token');
+    if (typeof stopVapiWebCall === 'function') {
+     stopVapiWebCall();
+    }
    } catch (_) {}
+   try {
+    await fetch('/api/auth/logout', {
+     method: 'POST',
+     credentials: 'same-origin',
+     cache: 'no-store'
+    });
+   } catch (_) {}
+   // Wipe all browser storage, CacheStorage, Service Workers, IndexedDB, and cookies (CTRL+SHIFT+R equivalent)
+   await _clearAllClientBrowserCachesForLogout();
    window.gbCurrentAuthUser = null;
    window.gbDashboardInitialized = false;
-   // Reset client-side cached data so switching accounts never leaks stale UI state
-   vaultFilesList = [];
-   vaultAdminFolders = [];
-   vaultIsAdmin = false;
-   vaultActiveFolderFilter = 'all';
-   spreadsheetsIsAdmin = false;
-   renderVaultAdminFolderFilterBar();
-   if (typeof savedSpreadsheetsList !== 'undefined') savedSpreadsheetsList = [];
-   if (typeof crmContactsList !== 'undefined') crmContactsList = [];
-   if (typeof socialAccounts !== 'undefined') socialAccounts = [];
-   if (typeof allScheduledPosts !== 'undefined') allScheduledPosts = [];
-   if (typeof conversationsList !== 'undefined') conversationsList = [];
-   if (typeof commentsList !== 'undefined') commentsList = [];
-   if (typeof automationsCanvasCurrentId !== 'undefined') automationsCanvasCurrentId = '';
-   if (typeof automationsCanvasCurrentJson !== 'undefined') automationsCanvasCurrentJson = null;
-   if (typeof automationsCanvasServerReadOnly !== 'undefined') automationsCanvasServerReadOnly = null;
-   if (typeof emailAccountsList !== 'undefined' && Array.isArray(emailAccountsList)) {
-    emailAccountsList = [];
-    activeEmailAccountId = '';
-    activeEmailMessages = [];
-    if (typeof renderEmailPlatformColumnCards === 'function') renderEmailPlatformColumnCards();
-    if (typeof updateEmailBadgesAndSelectors === 'function') updateEmailBadgesAndSelectors();
-    if (typeof renderEmailMessagesList === 'function') renderEmailMessagesList();
-   }
    window.__GB_INITIAL_AUTH__ = { authenticated: false, is_popout: false, user: null };
-   showGlennBotLoginGateForm();
-   const alertBox = document.getElementById('gb-login-alert-box');
-   if (alertBox) alertBox.classList.add('hidden');
-   showToast(wasAdminLogout
-    ? '🔒 Logged out of Admin account & disconnected glennardtasico@gmail.com from Email Modal.'
-    : '🔒 Logged out of GlennBot Automations.');
+   // Perform a true cache-busted hard reload to the clean login gate so zero JS memory, timers, or HTTP cache survive
+   const hardReloadTs = String(Date.now());
+   const logoutKind = wasAdminLogout ? 'admin' : 'user';
+   const basePath = (window.location && window.location.pathname && window.location.pathname !== '/')
+    ? window.location.pathname
+    : '/';
+   const hardReloadUrl = `${basePath}?_hard_reload=${encodeURIComponent(hardReloadTs)}&_logged_out=${encodeURIComponent(logoutKind)}`;
+   try {
+    window.location.replace(hardReloadUrl);
+   } catch (_) {
+    window.location.href = hardReloadUrl;
+   }
   }
   async function initializeGlennBotDashboardDataOnce() {
    if (window.gbDashboardInitialized) return;
@@ -4011,6 +4071,21 @@
     window.gbCurrentAuthUser = null;
     showGlennBotLoginGateForm();
    };
+   // Clean up one-shot post-logout hard-reload query params and show confirmation toast
+   let postLogoutKind = '';
+   try {
+    const bootParams = new URLSearchParams(window.location.search || '');
+    if (bootParams.has('_hard_reload') || bootParams.has('_logged_out')) {
+     postLogoutKind = String(bootParams.get('_logged_out') || '').trim();
+     bootParams.delete('_hard_reload');
+     bootParams.delete('_logged_out');
+     const nextQuery = bootParams.toString();
+     const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash || ''}`;
+     if (window.history && typeof window.history.replaceState === 'function') {
+      window.history.replaceState({}, document.title, cleanUrl);
+     }
+    }
+   } catch (_) {}
    if (ssrAuth && ssrAuth.authenticated && ssrAuth.user) {
     await unlockGlennBotDashboardWithSession(null, ssrAuth.user);
     hydrateFromSessionEndpoint(true);
@@ -4033,6 +4108,11 @@
     }
    } else {
     await hydrateFromSessionEndpoint(false);
+    if (postLogoutKind && typeof showToast === 'function') {
+     showToast(postLogoutKind === 'admin'
+      ? '🔒 Logged out of Admin account, disconnected glennardtasico@gmail.com, & cleared all browser cache.'
+      : '🔒 Logged out & cleared all browser cache.');
+    }
    }
    setInterval(() => {
     if (!window.gbCurrentAuthUser || window.gbActivePopoutMode === 'comment_thread' || window.gbActivePopoutMode === 'message_thread') return;

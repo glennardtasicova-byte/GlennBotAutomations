@@ -17,7 +17,8 @@
    }
   }
  </script>
- <link rel="stylesheet" href="/static/css/style.css?v=20261216">
+{% set _hr = hard_reload_bust|default('') %}
+ <link rel="stylesheet" href="/static/css/style.css?v=20261216{{ _hr }}">
 </head>
 <!-- MOBILE-ADAPTIVE BODY: Scrollable on mobile/tablet, locked full-screen dashboard on desktop -->
 <body class="min-h-screen lg:h-screen w-full max-w-none overflow-x-hidden overflow-y-auto lg:overflow-hidden flex flex-col p-2 sm:p-3 lg:px-4 lg:py-3">
@@ -35,7 +36,7 @@
   <div id="gb-tooltip" class="fixed z-[9999] hidden opacity-0 bg-slate-950/95 backdrop-blur-md border border-gb-cyan/60 rounded-xl p-3 text-xs text-white w-64"></div>
   <audio id="gb-notification-sound" src="/coin.mp3" preload="none"></audio>
   <div id="gb-live-notification-stack" class="fixed top-16 right-4 sm:right-6 z-[9999] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"></div>
-  <div id="gb-toast" class="fixed bottom-5 right-5 z-[9999] hidden bg-slate-900/95 border border-gb-cyan text-white px-4 py-3 rounded-xl shadow-[0_0_25px_rgba(0,240,255,0.4)] text-xs md:text-sm font-medium flex items-center gap-2.5">
+  <div id="gb-toast" class="fixed bottom-5 right-5 z-[10050] hidden bg-slate-900/95 border border-gb-cyan text-white px-4 py-3 rounded-xl shadow-[0_0_25px_rgba(0,240,255,0.4)] text-xs md:text-sm font-medium flex items-center gap-2.5">
    <i class="fas fa-bolt text-gb-cyan"></i>
    <span id="gb-toast-text">Action completed!</span>
   </div>
@@ -89,19 +90,19 @@
    {% if 'logs' in _views %}{% include 'partials/view_logs.html' %}{% endif %}
   </main>
  </div>
- {% if 'timezone_utils' in _scripts %}<script src="/static/js/timezone_utils.js?v=20261118"></script>{% endif %}
- {% if 'app_core' in _scripts %}<script src="/static/js/app_core.js?v=20261225_triggers_v1"></script>{% endif %}
- {% if 'app_calendar_queue' in _scripts %}<script src="/static/js/app_calendar_queue.js?v=20261224_fastpopout"></script>{% endif %}
- {% if 'app_comments_inbox' in _scripts %}<script src="/static/js/app_comments_inbox.js?v=20261224_fastpopout"></script>{% endif %}
- {% if 'app_post_media' in _scripts %}<script src="/static/js/app_post_media.js?v=20261113"></script>{% endif %}
- {% if 'app_accounts_analytics' in _scripts %}<script src="/static/js/app_accounts_analytics.js?v=20261219"></script>{% endif %}
- {% if 'app_email' in _scripts %}<script src="/static/js/app_email.js?v=20261215"></script>{% endif %}
- {% if 'app_contacts_crm' in _scripts %}<script src="/static/js/app_contacts_crm.js?v=20261215"></script>{% endif %}
- {% if 'app_internal_api_n8n' in _scripts %}<script src="/static/js/app_internal_api_n8n.js?v=20261221_vapi_tools"></script>{% endif %}
- {% if 'app_spreadsheet_formulas' in _scripts %}<script src="/static/js/app_spreadsheet_formulas.js?v=20261113"></script>{% endif %}
- {% if 'app_files_sheets_sms' in _scripts %}<script src="/static/js/app_files_sheets_sms.js?v=20261225_triggers_v1"></script>{% endif %}
- {% if 'app_automations' in _scripts %}<script src="/static/js/app_automations.js?v=20261224_n8n_docked_v5"></script>{% endif %}
- {% if 'app_vapi_calls' in _scripts %}<script src="/static/js/app_vapi_calls.js?v=20261224_vapi_live_audit"></script>{% endif %}
- {% if 'app_triggers' in _scripts %}<script src="/static/js/app_triggers.js?v=20261226_triggers_kie_v7"></script>{% endif %}
+ {% if 'timezone_utils' in _scripts %}<script src="/static/js/timezone_utils.js?v=20261118{{ _hr }}"></script>{% endif %}
+ {% if 'app_core' in _scripts %}<script src="/static/js/app_core.js?v=20261225_triggers_v1{{ _hr }}"></script>{% endif %}
+ {% if 'app_calendar_queue' in _scripts %}<script src="/static/js/app_calendar_queue.js?v=20261224_fastpopout{{ _hr }}"></script>{% endif %}
+ {% if 'app_comments_inbox' in _scripts %}<script src="/static/js/app_comments_inbox.js?v=20261224_fastpopout{{ _hr }}"></script>{% endif %}
+ {% if 'app_post_media' in _scripts %}<script src="/static/js/app_post_media.js?v=20261113{{ _hr }}"></script>{% endif %}
+ {% if 'app_accounts_analytics' in _scripts %}<script src="/static/js/app_accounts_analytics.js?v=20261219{{ _hr }}"></script>{% endif %}
+ {% if 'app_email' in _scripts %}<script src="/static/js/app_email.js?v=20261215{{ _hr }}"></script>{% endif %}
+ {% if 'app_contacts_crm' in _scripts %}<script src="/static/js/app_contacts_crm.js?v=20261215{{ _hr }}"></script>{% endif %}
+ {% if 'app_internal_api_n8n' in _scripts %}<script src="/static/js/app_internal_api_n8n.js?v=20261221_vapi_tools{{ _hr }}"></script>{% endif %}
+ {% if 'app_spreadsheet_formulas' in _scripts %}<script src="/static/js/app_spreadsheet_formulas.js?v=20261113{{ _hr }}"></script>{% endif %}
+ {% if 'app_files_sheets_sms' in _scripts %}<script src="/static/js/app_files_sheets_sms.js?v=20261227_hard_logout_v1{{ _hr }}"></script>{% endif %}
+ {% if 'app_automations' in _scripts %}<script src="/static/js/app_automations.js?v=20261224_n8n_docked_v5{{ _hr }}"></script>{% endif %}
+ {% if 'app_vapi_calls' in _scripts %}<script src="/static/js/app_vapi_calls.js?v=20261224_vapi_live_audit{{ _hr }}"></script>{% endif %}
+ {% if 'app_triggers' in _scripts %}<script src="/static/js/app_triggers.js?v=20261226_triggers_kie_v7{{ _hr }}"></script>{% endif %}
 </body>
 </html>

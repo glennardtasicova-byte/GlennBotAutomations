@@ -1410,13 +1410,18 @@ async def api_dashboard_logout(request: Request):
  resp = JSONResponse(content={
  "status": "success",
  "disconnected_admin_email": disconnected_admin_email,
+ "hard_reload_recommended": True,
  "message": (
-  "Logged out successfully and disconnected Administrator Gmail from Email Hub."
+  "Logged out successfully, disconnected Administrator Gmail from Email Hub, and cleared browser cache."
   if disconnected_admin_email
-  else "Logged out successfully."
+  else "Logged out successfully and cleared browser cache."
  )
  })
  resp.delete_cookie(key=AUTH_SESSION_COOKIE_NAME, path="/")
+ resp.headers["Clear-Site-Data"] = '"cache", "cookies", "storage"'
+ resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+ resp.headers["Pragma"] = "no-cache"
+ resp.headers["Expires"] = "0"
  return resp
 def _create_composio_admin_google_oauth_link(request: Request, state: str = "") -> Dict[str, Any]:
  """
