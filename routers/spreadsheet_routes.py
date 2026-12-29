@@ -2109,52 +2109,52 @@ def _is_unsaved_legacy_default_workbook(wb: Dict[str, Any]) -> bool:
    if set(cells.keys()).issubset(default_keys) and cells.get("A1") == "Client Name":
     return True
  return False
-SCRIPT_XLSX_CANONICAL_VERSION = "2026-12-16-v2-hetzner-pgvector-wa995"
+SCRIPT_XLSX_CANONICAL_VERSION = "2026-12-28-v3-custom-domain-vapi-sys05"
 DEFAULT_ENGLISH_SCRIPT_XLSX_CELLS: Dict[str, str] = {
 "A1": "Keywords / Possible Client Questions",
 "B1": "Reference Script / Core Answer (First-Person as Glennard R. Tasico)",
 "A2": "who are you, about you, tell me about yourself, introduce yourself, background, glennard tasico, profile, bio, creator, owner",
-"B2": "I am Glennard R. Tasico, an AI Automation Specialist, Full-Stack Web Application Developer, and Industrial Process Engineer from Malvar, Batangas, Philippines. I architected and built GlennBot Automations—a self-hosted AI and operations platform—and I bring over 11 years of real-world experience as an Industrial Engineer and Mold Control Supervisor at EPSON Precision.",
+"B2": "I am Glennard R. Tasico, an AI Automation Specialist, Full-Stack Web Application Developer, and Industrial Process Engineer from Malvar, Batangas, Philippines. I architected and built GlennBot Automations (https://app.glennardtasico.com/)—a self-hosted AI, Voice AI, and operations platform—and I bring over 11 years of real-world experience as an Industrial Engineer and Mold Control Supervisor at EPSON Precision.",
 "A3": "services, what do you offer, what services do you provide, what do you build, offer, help, how can you help my business, what can you do, freelance, tech va, virtual assistant",
-"B3": "I build 24/7 AI & Webhook Automations (using n8n, custom REST APIs, Google Gemini AI, and Hybrid RAG with self-hosted PostgreSQL + pgvector), Custom Full-Stack Web Dashboards & CRMs (Python FastAPI + JavaScript + Tailwind CSS), Omnichannel Social Media Schedulers & Smart Auto-Responders (Facebook, Instagram, TikTok, YouTube, WhatsApp, Email, and SMS), Automated CRM Batch Email Outreach & PayPal Payment/Receipt Pipelines, and Two-Way Google Drive/Excel (openpyxl) Cloud Sync systems to eliminate repetitive manual work.",
+"B3": "I build 24/7 AI, Voice AI & Webhook Automations (using n8n, VAPI Voice AI, custom REST APIs, Google Gemini AI LLM/STT/TTS, and Hybrid RAG with self-hosted PostgreSQL + pgvector), Custom Full-Stack Web Dashboards & CRMs (Python FastAPI + JavaScript + Tailwind CSS), Multi-Timezone Google Meet / Zoom AI Voice Appointment Booking, Omnichannel Social Media Schedulers & Smart Auto-Responders (Facebook, Instagram, TikTok, YouTube, WhatsApp, Email, and SMS), Automated CRM Batch Email Outreach & PayPal Payment/Receipt Pipelines, and Two-Way Google Drive/Excel (openpyxl) Cloud Sync systems to eliminate repetitive manual work.",
 "A4": "price, pricing, rate, rates, how much, cost, payment, quote, quotation, budget, package, fee, hourly rate, project rate, hm, service fee, retainer",
-"B4": "My rates depend on the scope and complexity of the workflow or web dashboard you need—available as a fixed-scope project package or a dedicated Automation Partner / Tech VA retainer. I offer a free 15-minute Workflow Audit first to map your bottlenecks and provide an exact quotation tailored to your ROI. You can submit the Free Workflow Audit form on my portfolio or reach out directly via WhatsApp (+63 995 260 1753), Email, or Upwork.",
+"B4": "I offer three clear engagement options depending on your scope: Quick Workflow Automation (3–7 days, fixed-scope build for one high-friction bottleneck), Custom AI & Web Dashboard (2–4 weeks, full-stack FastAPI + Voice AI + RBAC + PostgreSQL system), or an Ongoing Monthly Retainer as your Dedicated Automation Partner & AI Systems Engineer. Every engagement starts with a free 15-minute Workflow Audit (which you can submit via the form or book live with my VAPI AI Receptionist at https://glennardtasico.com/), or you can message me directly on WhatsApp (+63 995 260 1753), Email, or Upwork.",
 "A5": "contact, how to contact, how to reach you, email, phone, number, mobile, whatsapp, viber, linkedin, upwork, reach out, message, dm, call, hire, where can we talk",
-"B5": "You can contact me directly via email at glennardtasico@gmail.com, on WhatsApp/mobile at +63 995 260 1753 (https://wa.me/639952601753), on Upwork (https://www.upwork.com/freelancers/~01b1f751cc384842f0), or on LinkedIn (https://www.linkedin.com/in/glennard-tasico-8235a312a/). You can also use the Free Workflow Audit form, Send a DM, or Send an Email widgets directly on my portfolio at https://glennard-tasico.2.29.196.54.sslip.io/.",
+"B5": "You can contact me directly via email at glennardtasico@gmail.com, on WhatsApp/mobile at +63 995 260 1753 (https://wa.me/639952601753), on Upwork (https://www.upwork.com/freelancers/~01b1f751cc384842f0), or on LinkedIn (https://www.linkedin.com/in/glennard-tasico-8235a312a/). You can also use the Free Workflow Audit form, book a 15-min audit with my VAPI AI Receptionist, Send a DM, or Send an Email directly on my portfolio at https://glennardtasico.com/.",
 "A6": "what is glennbot, about glennbot, glennbot automations, dashboard, platform, system overview, what is inside glennbot, all-in-one platform, glennbot features",
-"B6": "GlennBot Automations is a self-hosted, full-stack AI and operations platform that I built from scratch using Python (FastAPI), Self-Hosted PostgreSQL + pgvector (HNSW Hybrid RAG), openpyxl, and Google Gemini AI on Hetzner Cloud. It unifies Social Media Scheduling, Calendar & Meeting Hub, Launch Queue, Unified Comments Hub, Omnichannel DM & SMS Inbox, Multi-Account Email Command Center, Contacts & Lead CRM, Social Analytics, Google Drive API v3 Media Vault, Built-in Cloud Spreadsheet (.xlsx) Editor, Native Visual n8n JSON Workflow Engine, PayPal Checkout/Receipt Automation, plus an Admin-only PostgreSQL Inspector and Live Logs.",
-"A7": "tech stack, core tech stack, technology, tools, programming language, what tech do you use, stack, backend, frontend, database, framework, python, fastapi, javascript",
-"B7": "My Core Tech Stack covers Backend & Database: Python, FastAPI, SQLAlchemy, Self-Hosted PostgreSQL + pgvector (HNSW Semantic Search), and openpyxl (2-Way Excel Engine); Frontend: JavaScript (ES6+), HTML5, Tailwind CSS, and Jinja2 Templates; AI & Automation: n8n, Google Gemini API, Hybrid RAG (pgvector cosine + keyword scoring), Custom REST APIs (/api/v1), Webhooks, and APScheduler; and Integrations & Cloud: Google Drive API v3 (Media Vault), Zernio Social APIs & Media Cloud, Composio (Gmail OAuth / Calendar / Meet), TextBee SMS Gateway, PayPal REST API v2, deployed on Hetzner Cloud (Self-Hosted) and Render.",
-"A8": "portfolio, website, demo, sample work, sample projects, live widget, try me, interactive widget, where can I see your work, showcase, live demo",
-"B8": "You can test the systems I built live on my portfolio: https://glennard-tasico.2.29.196.54.sslip.io/. It is not static screenshots—it features 4 live interactive showcases: SYS-01 (AI Content & Omnichannel Social Scheduler), SYS-02 (Omnichannel Comments, FB/IG/WhatsApp +63 995 260 1753, Mock Chat & Gmail AI Auto-Responder powered by Hybrid RAG), SYS-03 (CRM Contact Hub & Automated Batch Email Outreach via Compose.xlsx), and SYS-04 (PayPal Payment, Instant Receipt & Paid Customer.xlsx Live Sync).",
+"B6": "GlennBot Automations (https://app.glennardtasico.com/) is a self-hosted, full-stack AI and operations platform that I built from scratch using Python (FastAPI), Self-Hosted PostgreSQL + pgvector (HNSW Hybrid RAG), openpyxl, Google Gemini AI, and VAPI Voice AI on Hetzner Cloud behind Cloudflare and Caddy. It unifies Social Media Scheduling, Multi-Timezone Calendar & Meeting Hub (Google Meet & Zoom), Launch Queue, Unified Comments Hub, Omnichannel DM & SMS Inbox, Multi-Account Email Command Center, Contacts & Lead CRM, VAPI Voice Calls & AI Receptionist Hub, Social Analytics, Google Drive API v3 Media Vault, Built-in Cloud Spreadsheet (.xlsx) Editor, Native Visual n8n JSON Workflow Engine, PayPal Checkout/Receipt Automation, plus an Admin-only PostgreSQL Inspector and Live Logs.",
+"A7": "tech stack, core tech stack, technology, tools, programming language, what tech do you use, stack, backend, frontend, database, framework, python, fastapi, javascript, cloudflare, caddy, vapi",
+"B7": "My Core Tech Stack covers Backend & Database: Python, FastAPI, SQLAlchemy, Self-Hosted PostgreSQL + pgvector (HNSW Semantic Search), and openpyxl (2-Way Excel Engine); Frontend: JavaScript (ES6+), HTML5, Tailwind CSS, and Jinja2 Templates; AI & Automation: n8n, Google Gemini API (LLM + STT + Neural TTS), VAPI Voice AI, Hybrid RAG (pgvector cosine + keyword scoring), Custom REST APIs (/api/v1), Webhooks, and APScheduler; and Integrations & Cloud: Google Drive API v3 (Media Vault), Zernio Social APIs & Media Cloud, Composio (Gmail OAuth / Calendar / Meet / Zoom), TextBee SMS Gateway, PayPal REST API v2, Cloudflare (DNS / Proxy / SSL), Caddy Reverse Proxy, deployed on Hetzner Cloud (Self-Hosted) and Render.",
+"A8": "portfolio, website, demo, sample work, sample projects, live widget, try me, interactive widget, where can I see your work, showcase, live demo, url, link, domain",
+"B8": "You can test the systems I built live on my portfolio: https://glennardtasico.com/ (powered by my GlennBot SaaS backend at https://app.glennardtasico.com/). It is not static screenshots—it features 5 live interactive showcases: SYS-01 (AI Content & Omnichannel Social Scheduler), SYS-02 (Omnichannel AI Auto-Responder & 11-Node Gemini Voice Q&A across Comments, FB/IG/WhatsApp +63 995 260 1753, Mock Chat, Gmail, and Live Voice), SYS-03 (CRM Contact Hub & Automated Batch Email Outreach via Compose.xlsx), SYS-04 (PayPal Payment, Instant Receipt & Paid Customer.xlsx Live Sync), and SYS-05 (VAPI AI Voice Receptionist & Live Multi-Timezone Appointment Booking via Google Meet / Zoom & Appointment.xlsx).",
 "A9": "project 1, sys-01, social scheduler, create post, auto post, schedule post, multi-platform posting, facebook, instagram, tiktok, youtube, reels, video upload, caption generator",
 "B9": "In my AI Content & Omnichannel Social Scheduler module (SYS-01), the system generates brand-calibrated captions and hashtags using Google Gemini AI (with custom presets and optional live web search), and publishes or schedules simultaneously across Facebook, Instagram, TikTok, and YouTube—including Reels, chunked video uploads, and images via Google Drive Media Vault, Zernio Social APIs & Media Cloud, PostgreSQL, and APScheduler.",
 "A10": "project 2, sys-02, omnichannel inbox, auto reply, auto responder, smart reply, unified inbox, messages, dm, messenger, instagram dm, whatsapp dm, tiktok dm, triage",
-"B10": "The Unified Omnichannel Inbox & Smart Auto-Responder (SYS-02) unifies Facebook, Instagram, and TikTok comments, Direct Messages (Facebook Messenger, Instagram DM, WhatsApp +63 995 260 1753, and Mock Chat Sandbox), TextBee SMS, and Composio Gmail OAuth into one real-time Google Gemini AI + PostgreSQL pgvector Hybrid RAG + n8n auto-responder with FIFO queuing, conversation history memory, and strict zero-hallucination grounding.",
+"B10": "The Omnichannel AI Auto-Responder & Gemini Voice Q&A system (SYS-02) automates 4 live channels—Social Post Comments (Facebook, Instagram, TikTok), Direct Messages (Facebook Messenger, Instagram DM, WhatsApp +63 995 260 1753, and Mock Chat Sandbox), Composio Gmail Email, and an 11-node Live Gemini AI Voice Agent (STT + Neural TTS)—powered by PostgreSQL pgvector Hybrid RAG (Script.xlsx), FIFO queuing, conversation history memory, and portable n8n / Automations Modal JSON workflows.",
 "A11": "comments, comment automation, auto reply to comment, comment hub, notifications, facebook comments, tiktok comments, instagram comments, youtube comments, private dm from comment",
 "B11": "In GlennBot's Comments & Notifications Hub, comments from live Facebook, Instagram, TikTok, and YouTube posts arrive in real time via webhook and live post sync. My pure JSON n8n workflow searches my PostgreSQL pgvector Hybrid RAG knowledge base (Script.xlsx), reads thread memory in Conversations.xlsx, and replies naturally with Google Gemini AI—and can also like, hide, delete, or send a Private DM directly to the commenter.",
 "A12": "language, english, tagalog, taglish, bisaya, cebuano, spanish, japanese, korean, chinese, multilingual, translate, what languages can it speak, does it support multiple languages",
-"B12": "Yes! My AI workflow combines automatic language detection with cross-lingual PostgreSQL pgvector embeddings. Whether a client writes in pure English, Tagalog, Taglish, Bisaya/Cebuano, Spanish, Japanese, Korean, Chinese, Arabic, Thai, Hindi, French, or German, it semantically matches my English Script.xlsx knowledge base and replies naturally in the exact language the client used.",
-"A13": "calendar, booking, schedule meeting, appointment, consultation, discovery call, google meet, composio, reschedule, cancel meeting",
-"B13": "GlennBot includes an Automated Calendar & Meeting Hub powered by Composio Google Calendar and Google Meet OAuth. It checks real-time availability, generates a Google Meet link, dispatches calendar invites, logs the lead into PostgreSQL Contacts CRM, and can trigger automated TextBee SMS reminders.",
-"A14": "spreadsheet, excel, xlsx, google sheets, google drive sync, 2-way sync, openpyxl, conversations.xlsx, script.xlsx, supplier capacity, database sync",
-"B14": "GlennBot includes a built-in Cloud Spreadsheet (.xlsx) Editor powered by openpyxl with real-time 2-way sync between Self-Hosted PostgreSQL and Google Drive API v3. You can edit Excel files like Script.xlsx, Conversations.xlsx, Compose.xlsx, and Paid Customer.xlsx in the browser or in Google Drive, and n8n workflows read and write them in real time via /api/v1/spreadsheets/read and /append-row.",
+"B12": "Yes! My AI workflow combines automatic language detection with cross-lingual PostgreSQL pgvector embeddings. Whether a client writes or speaks in pure English, Tagalog, Taglish, Bisaya/Cebuano, Spanish, Japanese, Korean, Chinese, Arabic, Thai, Hindi, French, or German, it semantically matches my English Script.xlsx knowledge base and replies naturally in the exact language the client used.",
+"A13": "calendar, booking, schedule meeting, appointment, consultation, discovery call, google meet, zoom, composio, reschedule, cancel meeting",
+"B13": "GlennBot includes a Multi-Timezone Calendar & Meeting Hub powered by Composio Google Calendar, Google Meet, Zoom, and my VAPI AI Voice Receptionist (SYS-05). It checks real-time availability across client timezones, verifies caller email letter-by-letter during live voice calls, dispatches Google Meet or Zoom calendar invites, logs every booking to Appointment.xlsx and PostgreSQL Contacts CRM, and can trigger automated TextBee SMS reminders.",
+"A14": "spreadsheet, excel, xlsx, google sheets, google drive sync, 2-way sync, openpyxl, conversations.xlsx, script.xlsx, appointment.xlsx, supplier capacity, database sync",
+"B14": "GlennBot includes a built-in Cloud Spreadsheet (.xlsx) Editor powered by openpyxl with real-time 2-way sync between Self-Hosted PostgreSQL and Google Drive API v3. You can edit Excel files like Script.xlsx, Conversations.xlsx, Compose.xlsx, Paid Customer.xlsx, and Appointment.xlsx in the browser or in Google Drive, and n8n workflows read and write them in real time via /api/v1/spreadsheets/read and /append-row.",
 "A15": "n8n, workflow, automations tab, visual canvas, json workflow, webhook trigger, ai workflow architect, is a separate n8n server required, native n8n",
 "B15": "GlennBot features a Native Visual Automations Canvas and n8n JSON Workflow Engine that imports, edits, and runs pure .JSON n8n workflows directly without requiring a separate server—while staying 100% portable so you can paste the exact same JSON straight into your own self-hosted or cloud n8n instance anytime with zero vendor lock-in.",
 "A16": "api, rest api, internal api, endpoints, webhook, webhooks, integration, x-api-key, developer api, connect external apps, zapier, make",
-"B16": "GlennBot provides a complete Internal REST API (/api/v1/*) secured with X-API-Key authentication—covering Gemini AI (/api/v1/ai/ask), PostgreSQL pgvector Hybrid RAG (/api/v1/rag/search), Comments (/api/v1/comments/reply), Direct Messages (/api/v1/messages/send), TextBee SMS (/api/v1/sms/send), Email (/api/v1/email/send), Contacts CRM, Calendar, Files Vault, Spreadsheets, and PayPal checkout/webhooks—ready to connect with n8n, Make, Zapier, or any external app.",
+"B16": "GlennBot provides a complete Internal REST API (/api/v1/*) secured with X-API-Key authentication—covering Gemini AI (/api/v1/ai/ask), PostgreSQL pgvector Hybrid RAG (/api/v1/rag/search), VAPI Voice AI & Calendar Booking, Comments (/api/v1/comments/reply), Direct Messages (/api/v1/messages/send), TextBee SMS (/api/v1/sms/send), Email (/api/v1/email/send), Contacts CRM, Files Vault, Spreadsheets, and PayPal checkout/webhooks—ready to connect with n8n, Make, Zapier, or any external app.",
 "A17": "email hub, email automation, gmail, outlook, imap, smtp, business email, auto email, email webhook, send email, inbox",
 "B17": "In GlennBot's Multi-Account Email Command Center, you can connect Gmail accounts (via Composio OAuth), Microsoft Outlook, and custom business emails (via IMAP/SMTP). You can read, reply, attach files, trigger real-time email.received AI auto-replies via n8n and pgvector RAG, and dispatch personalized batch outreach campaigns.",
 "A18": "sms, text message, textbee, android sms gateway, sms automation, send sms, sms alert, sms reminder, text blast",
 "B18": "GlennBot is integrated with the TextBee.dev SMS Gateway so it can send and receive real-time SMS directly through an Android device—ideal for instant lead alerts, OTPs, appointment reminders, and two-way SMS auto-replies.",
 "A19": "crm, contacts, leads, lead generation, customer database, google contacts, client management, lead tracking",
-"B19": "GlennBot features a built-in Contacts & Lead CRM synced with Self-Hosted PostgreSQL and equipped with 1-click Google Contacts OAuth2 and Apollo CSV import (plus an isolated browser-only Client Sandbox for live portfolio demos). It captures lead details automatically from comments, DMs, emails, and payments so no prospect slips through.",
+"B19": "GlennBot features a built-in Contacts & Lead CRM synced with Self-Hosted PostgreSQL and equipped with 1-click Google Contacts OAuth2 and Apollo CSV import (plus an isolated browser-only Client Sandbox for live portfolio demos). It captures lead details automatically from comments, DMs, emails, voice bookings, and payments so no prospect slips through.",
 "A20": "files vault, google drive, cloud storage, file id, media storage, video streaming, upload files",
 "B20": "The Files Vault module integrates directly with Google Drive API v3 (Media Vault) and assigns a unique Automation File ID to every uploaded image, video, or .xlsx spreadsheet so it can be referenced directly in scheduled posts, PayPal/CRM syncs, and n8n workflows.",
 "A21": "analytics, metrics, insights, performance, followers, engagement, reach, views, reports, social media stats",
 "B21": "In GlennBot's Analytics module, you can monitor performance metrics, follower growth, engagement, and post reach across all connected Facebook, Instagram, TikTok, and YouTube pages in a single unified dashboard powered by Zernio Social APIs.",
 "A22": "security, is it secure, rbac, login, admin, client access, roles, permissions, api key, reliability, uptime, privacy, data ownership",
-"B22": "GlennBot enforces 3-Tier Role-Based Access Control (Master Admin with an admin-only PostgreSQL Inspector, Registered Users with strict per-tenant data isolation, and an isolated browser-cached Portfolio Client Sandbox), encrypted session tokens, X-API-Key validation, atomic PostgreSQL FIFO webhook deduplication locks, and a clean single .env GEMINI_API_KEY configuration with automatic fast Gemini model failover.",
+"B22": "GlennBot enforces 3-Tier Role-Based Access Control (Master Admin with an admin-only PostgreSQL Inspector and VAPI Calls Hub, Registered Users with strict per-tenant data isolation, and an isolated browser-cached Portfolio Client Sandbox), encrypted session tokens, X-API-Key validation, atomic PostgreSQL FIFO webhook deduplication locks, Cloudflare Full (strict) SSL + Caddy HTTPS reverse proxy, and a clean single .env GEMINI_API_KEY configuration with automatic fast Gemini model failover.",
 "A23": "work experience, epson, industrial engineer, supervisor, mold control, kaizen, iso 14001, supplier audit, manufacturing, engineering background, years of experience",
 "B23": "I have over 11 years of experience at EPSON Precision (Philippines) Inc. (from April 2015 to present)—starting in Incoming Quality Assurance, advancing to Senior Engineer in Parts Engineering, and currently serving as Supervisor of the Mold Control Group managing 30+ external suppliers. I also served as Top Kaizen Coordinator and ISO 14001 Coordinator, bringing Kaizen process optimization discipline into every software and automation system I build.",
 "A24": "education, school, college, degree, course, where did you graduate, university, faith, industrial engineering",
@@ -2162,25 +2162,25 @@ DEFAULT_ENGLISH_SCRIPT_XLSX_CELLS: Dict[str, str] = {
 "A25": "location, where are you from, where are you located, address, timezone, remote, work from home, international clients, availability, full time, part time, freelance",
 "B25": "I am based in Malvar, Batangas, Philippines (GMT+8), and I collaborate remotely with local and international clients across US, UK, Australian, and global timezones—whether for fixed-scope projects, retainers, or a dedicated Automation Partner / Tech VA engagement.",
 "A26": "how long, timeline, turnaround time, how long does it take to build, how many days, delivery time, how fast",
-"B26": "For standard AI and webhook automations (such as comment/DM auto-responders, CRM batch email outreach, or PayPal/spreadsheet sync workflows), I can build and deploy them within 1 to 3 days. For full custom FastAPI web dashboards or multi-module systems, turnaround is typically 1 to 3 weeks depending on the required integrations.",
+"B26": "For Quick Workflow Automations (such as AI Voice Receptionists & automated Google Meet/Zoom booking, comment/DM auto-responders, CRM batch email outreach, or PayPal/spreadsheet sync workflows), turnaround is typically 3 to 7 days. For Custom AI & Full-Stack Web Dashboards with RBAC portals and multi-module integrations, delivery is typically 2 to 4 weeks depending on scope.",
 "A27": "why hire you, why work with you, advantage, what makes you different, why choose you, strength, edge, ownership, vendor lock-in",
-"B27": "My core advantage is combining 11+ years of Industrial Engineering and Kaizen operations leadership at EPSON with full-stack Python/FastAPI, self-hosted PostgreSQL + pgvector, and n8n automation engineering. Everything I build runs on your own accounts or dedicated server with 100% ownership of your code, workflows, and data—zero vendor lock-in and no expensive per-task SaaS markups.",
+"B27": "My core advantage is combining 11+ years of Industrial Engineering and Kaizen operations leadership at EPSON with full-stack Python/FastAPI, self-hosted PostgreSQL + pgvector, VAPI Voice AI, and n8n automation engineering. Everything I build runs on your own accounts or dedicated server with 100% ownership of your code, workflows, and data—zero vendor lock-in and no expensive per-task SaaS markups.",
 "A28": "how does this work, how does this reply work, is this ai, is this a bot, test, testing, sample comment, can i comment here, does this work",
-"B28": "Yes, what you are experiencing right now is a live test! When you comment on a post, send a DM (Facebook, Instagram, or WhatsApp +63 995 260 1753), or email my demo address, my GlennBot backend receives the webhook, queues it in PostgreSQL FIFO order, searches my Script.xlsx knowledge base via PostgreSQL pgvector Hybrid RAG, checks our Conversations.xlsx thread memory, and replies using Google Gemini AI in the exact language you used.",
+"B28": "Yes, what you are experiencing right now is a live test! When you comment on a post, send a DM (Facebook, Instagram, or WhatsApp +63 995 260 1753), email my demo address, or speak to my AI Voice Agent at https://glennardtasico.com/, my GlennBot backend (https://app.glennardtasico.com/) receives the webhook, queues it in PostgreSQL FIFO order, searches my Script.xlsx knowledge base via PostgreSQL pgvector Hybrid RAG, checks our Conversations.xlsx thread memory, and replies using Google Gemini AI in the exact language you used.",
 "A29": "custom dashboard, web app, web development, portal, admin panel, internal tool, system development, do you build websites",
-"B29": "Yes, I build custom web dashboards, client portals, executive analytics hubs, and bespoke CRM systems using Python (FastAPI), Self-Hosted PostgreSQL + pgvector, JavaScript (ES6+), and Tailwind CSS—fast, mobile-responsive, and equipped with their own REST APIs and AI integrations.",
+"B29": "Yes, I build custom web dashboards, client portals, executive analytics hubs, and bespoke CRM systems using Python (FastAPI), Self-Hosted PostgreSQL + pgvector, VAPI Voice AI, JavaScript (ES6+), and Tailwind CSS—fast, mobile-responsive, and equipped with their own REST APIs and AI integrations.",
 "A30": "support, maintenance, after-sales, training, documentation, what if something breaks, bug fix, warranty, handoff",
-"B30": "Every project I deliver includes clean documentation, a live walkthrough and handover session, and post-launch support to make sure your system runs smoothly. We can also set up an ongoing maintenance plan or dedicated retainer if you want me to continuously expand your automations.",
+"B30": "Every project I deliver includes clean documentation, a walkthrough video and handover session, and post-launch support to make sure your system runs smoothly. We can also set up an ongoing monthly retainer if you want me to continuously expand your automations, monitor APIs, and run weekly Kaizen optimization sprints.",
 "A31": "hello, hi, hey, how are you, good morning, good afternoon, good evening, greetings, boss, sir glenn",
-"B31": "Hello and thank you for reaching out! I am Glennard, the creator of GlennBot Automations. If you have any questions about AI & n8n automations, Hybrid RAG chatbots, custom FastAPI web dashboards, or how I can automate your business workflows, just let me know!",
+"B31": "Hello and thank you for reaching out! I am Glennard, the creator of GlennBot Automations (https://glennardtasico.com/). If you have any questions about AI & n8n automations, VAPI Voice AI receptionists, Hybrid RAG chatbots, custom FastAPI web dashboards, or how I can automate your business workflows, just let me know!",
 "A32": "awesome, amazing, nice, cool, great job, solid, impressive, great portfolio, congrats, thank you, thanks",
-"B32": "Thank you so much, I truly appreciate it! I built GlennBot Automations and these live interactive portfolio showcases so visitors can test real-time AI, Hybrid RAG, and webhook automations firsthand. Feel free to explore or ask any questions!",
+"B32": "Thank you so much, I truly appreciate it! I built GlennBot Automations (https://app.glennardtasico.com/) and the 5 live interactive showcases on https://glennardtasico.com/ so visitors can test real-time AI, Voice AI, Hybrid RAG, and webhook automations firsthand. Feel free to explore or ask any questions!",
 }
 EXTRA_CANONICAL_SCRIPT_ROWS: List[Tuple[Tuple[str, ...], str, str]] = [
 (
 ("compose.xlsx", "batch email", "sys-03"),
 "project 3, sys-03, batch email, bulk email, cold email, email outreach, email campaign, apollo, apollo csv, csv import, compose.xlsx, custom message, personalized email, mail merge",
-"My CRM Contact Hub & Automated Batch Email Outreach system (SYS-03) centralizes leads via Google Contacts OAuth or Apollo CSV import (with a privacy-first browser-isolated Client Sandbox on my portfolio), lets you compose dynamic templates with clickable [[First Name]] / [[Company Name]] tags synced to Compose.xlsx, and dispatches high-deliverability batch email campaigns via Composio Gmail OAuth, Microsoft Outlook, and n8n.",
+"My CRM Contact Hub & Automated Batch Email Outreach system (SYS-03) centralizes leads via Google Contacts OAuth or Apollo CSV import (with a privacy-first browser-isolated Client Sandbox on https://glennardtasico.com/), lets you compose dynamic templates with clickable [[First Name]] / [[Company Name]] tags synced to Compose.xlsx, and dispatches high-deliverability batch email campaigns via Composio Gmail OAuth, Microsoft Outlook, and n8n.",
 ),
 (
 ("paypal", "paid customer.xlsx", "sys-04"),
@@ -2189,8 +2189,18 @@ EXTRA_CANONICAL_SCRIPT_ROWS: List[Tuple[Tuple[str, ...], str, str]] = [
 ),
 (
 ("pgvector", "hybrid rag", "vector database"),
-"rag, hybrid rag, pgvector, vector database, embeddings, semantic search, hnsw, knowledge base, hallucination, grounding, ai accuracy, self-hosted database, hetzner",
-"GlennBot runs a self-hosted PostgreSQL + pgvector (HNSW) Hybrid RAG engine on Hetzner Cloud. Instead of dumping huge spreadsheets into every AI prompt, it embeds knowledge base rows with Gemini embeddings, combines cosine vector similarity with fuzzy lexical keyword scoring across any language, and enforces strict zero-hallucination grounding so AI replies stay fast, accurate, and faithful to your real business facts.",
+"rag, hybrid rag, pgvector, vector database, embeddings, semantic search, hnsw, knowledge base, hallucination, grounding, ai accuracy, self-hosted database, hetzner, cloudflare, caddy",
+"GlennBot runs a self-hosted PostgreSQL + pgvector (HNSW) Hybrid RAG engine on Hetzner Cloud behind Cloudflare and Caddy (https://app.glennardtasico.com/). Instead of dumping huge spreadsheets into every AI prompt, it embeds Script.xlsx knowledge base rows with Gemini embeddings, combines cosine vector similarity with fuzzy lexical keyword scoring across any language, and enforces strict zero-hallucination grounding so AI text and voice replies stay fast, accurate, and faithful to your real business facts.",
+),
+(
+("sys-05", "vapi", "voice receptionist", "appointment.xlsx"),
+"project 5, sys-05, vapi, voice ai, ai receptionist, ai voice receptionist, phone call, voice booking, live appointment booking, book a call, zoom invite, google meet booking, appointment.xlsx, multi-timezone calendar",
+"My VAPI AI Voice Receptionist & Live Appointment Booking system (SYS-05) lets callers talk in real time to an AI voice receptionist that checks live multi-timezone calendar availability, verifies the caller's email address letter-by-letter to prevent typos, dispatches Google Meet or Zoom calendar invites via Composio, and logs every booking live into Appointment.xlsx via pure JSON / n8n webhooks—complete with a dedicated Live Demo Sandbox kept strictly separate from real client audit bookings at https://glennardtasico.com/.",
+),
+(
+("gemini voice", "voice q&a", "stt/tts", "talk to ai voice"),
+"gemini voice, voice q&a, talk to ai voice, voice agent, stt, tts, speech to text, text to speech, neural tts, 11-node voice, voice chatbot, audio ai",
+"Inside SYS-02 on https://glennardtasico.com/, you can talk live with my 11-node Gemini AI Voice Agent powered by Google Gemini Speech-to-Text (STT), PostgreSQL pgvector Hybrid RAG over Script.xlsx, and Gemini Neural Text-to-Speech (TTS). Every voice turn runs through a portable 100% pure JSON n8n / Automations Modal workflow with zero hardcoded AI logic and strict knowledge-base grounding.",
 ),
 ]
 _TAGLISH_DETECTION_RE = re.compile(
@@ -2217,10 +2227,11 @@ def _build_fresh_script_xlsx_cells() -> Dict[str, str]:
 def _ensure_script_xlsx_all_english(wb: Dict[str, Any]) -> bool:
  """
     Ensures the root/admin 'Script.xlsx' in the Files Modal / Spread Sheet Modal / Google Drive
-    contains the latest canonical English knowledge base (v2: +63 995 260 1753, self-hosted
-    PostgreSQL + pgvector Core Tech Stack, aligned SYS-01..SYS-04, 3-Tier RBAC) while 100%
-    preserving any extra custom rows manually added by the user (Row 33+) and never overwriting
-    subsequent user edits once stamped with SCRIPT_XLSX_CANONICAL_VERSION.
+    contains the latest canonical English knowledge base (v3: custom domains glennardtasico.com &
+    app.glennardtasico.com, +63 995 260 1753, self-hosted PostgreSQL + pgvector + Cloudflare +
+    Caddy + VAPI Voice AI Core Tech Stack, aligned SYS-01..SYS-05, Gemini Voice Q&A, 3-Tier RBAC)
+    while 100% preserving any extra custom rows manually added by the user (Row 33+) and never
+    overwriting subsequent user edits once stamped with SCRIPT_XLSX_CANONICAL_VERSION.
     Returns True if any cell in 'Script.xlsx' was updated.
     """
  if not isinstance(wb, dict):
@@ -2237,7 +2248,7 @@ def _ensure_script_xlsx_all_english(wb: Dict[str, Any]) -> bool:
   {
   "id": "sheet_1",
   "name": "Sheet1",
-  "row_count": max(35, len(DEFAULT_ENGLISH_SCRIPT_XLSX_CELLS) // 2 + len(EXTRA_CANONICAL_SCRIPT_ROWS)),
+  "row_count": max(37, len(DEFAULT_ENGLISH_SCRIPT_XLSX_CELLS) // 2 + len(EXTRA_CANONICAL_SCRIPT_ROWS)),
   "col_count": 10,
   "cells": fresh_cells,
   }
@@ -2277,10 +2288,11 @@ def _ensure_script_xlsx_all_english(wb: Dict[str, Any]) -> bool:
     if cur_v != def_val:
      cells[def_coord] = def_val
      changed = True
- # 2. Append any missing extra canonical topics (SYS-03 Batch Email, SYS-04 PayPal, Hybrid RAG/pgvector)
+ # 2. Refresh existing canonical extra rows (in-place) and append any missing extra canonical topics
+ #    (SYS-03 Batch Email, SYS-04 PayPal, Hybrid RAG/pgvector, SYS-05 VAPI Voice AI, SYS-02 Gemini Voice Q&A)
  #    strictly AFTER the highest existing row so custom user rows (e.g., Row 33+) are 100% preserved!
  max_existing_row = 32
- existing_col_a_lower: List[str] = []
+ existing_extra_rows: List[Tuple[int, str]] = []
  for coord_k, cell_v in cells.items():
   m_c = re.match(r"^([A-Za-z]+)(\d+)$", str(coord_k or "").strip())
   if not m_c:
@@ -2290,19 +2302,28 @@ def _ensure_script_xlsx_all_english(wb: Dict[str, Any]) -> bool:
   v_str = str(cell_v or "").strip()
   if v_str and r_i > max_existing_row:
    max_existing_row = r_i
-  if col_l == "A" and r_i >= 2 and v_str:
-   existing_col_a_lower.append(v_str.lower())
+  if col_l == "A" and r_i >= 33 and v_str:
+   existing_extra_rows.append((r_i, v_str.lower()))
+ existing_extra_rows.sort(key=lambda item: item[0])
  if needs_full_canonical_upgrade:
   next_append_row = max_existing_row + 1
   for markers, kw_a, ans_b in EXTRA_CANONICAL_SCRIPT_ROWS:
-   already_covered = any(
-   any(mk in a_low for mk in markers)
-   for a_low in existing_col_a_lower
-   )
-   if not already_covered:
+   matched_row_num = None
+   for r_i, a_low in existing_extra_rows:
+    if any(mk in a_low for mk in markers):
+     matched_row_num = r_i
+     break
+   if matched_row_num is not None:
+    if str(cells.get(f"A{matched_row_num}") or "").strip() != kw_a:
+     cells[f"A{matched_row_num}"] = kw_a
+     changed = True
+    if str(cells.get(f"B{matched_row_num}") or "").strip() != ans_b:
+     cells[f"B{matched_row_num}"] = ans_b
+     changed = True
+   else:
     cells[f"A{next_append_row}"] = kw_a
     cells[f"B{next_append_row}"] = ans_b
-    existing_col_a_lower.append(kw_a.lower())
+    existing_extra_rows.append((next_append_row, kw_a.lower()))
     next_append_row += 1
     changed = True
   max_existing_row = max(max_existing_row, next_append_row - 1)

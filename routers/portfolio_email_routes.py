@@ -106,6 +106,8 @@ def _sanitize_callback_origin(raw_origin: str) -> str:
             return origin
         if host in ("localhost", "127.0.0.1"):
             return origin
+        if host == "glennardtasico.com" or host.endswith(".glennardtasico.com"):
+            return origin
         if host.endswith(".sslip.io") and "2.29.196.54" in host:
             return origin
         if host.endswith(".run.app") or host.endswith(".onrender.com"):
@@ -234,7 +236,7 @@ def _resolve_oauth_base_url(request: Request) -> str:
         pass
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:3000"
     proto = request.headers.get("x-forwarded-proto") or (
-        "https" if any(d in host.lower() for d in ("sslip.io", "run.app", "onrender.com", "ngrok")) else "http"
+        "https" if any(d in host.lower() for d in ("glennardtasico.com", "sslip.io", "run.app", "onrender.com", "ngrok")) else "http"
     )
     return f"{proto}://{host}".rstrip("/")
 
@@ -542,7 +544,7 @@ async def api_portfolio_email_oauth_callback(request: Request):
 
     res = await run_in_threadpool(lambda: _resolve_visitor_connected_account(provider, conn_id, entity_id))
     is_ok = res.get("status") == "success"
-    target_origin = cb_origin or "https://glennard-tasico.2.29.196.54.sslip.io"
+    target_origin = cb_origin or "https://glennardtasico.com"
 
     payload_for_opener = {
         "type": "GLENNBOT_PORTFOLIO_EMAIL_OAUTH_DONE",

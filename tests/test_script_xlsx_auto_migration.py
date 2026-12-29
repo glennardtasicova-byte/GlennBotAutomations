@@ -26,6 +26,7 @@ class TestScriptXlsxAutoMigration(unittest.TestCase):
             "Jinja2",
             "n8n",
             "Google Gemini API",
+            "VAPI Voice AI",
             "Hybrid RAG",
             "APScheduler",
             "Google Drive API v3",
@@ -33,16 +34,28 @@ class TestScriptXlsxAutoMigration(unittest.TestCase):
             "Composio",
             "TextBee SMS Gateway",
             "PayPal REST API v2",
+            "Cloudflare",
+            "Caddy Reverse Proxy",
             "Hetzner Cloud",
             "Render",
         ):
             self.assertIn(token, fresh["B7"], f"Missing Core Tech Stack item: {token}")
 
-        # SYS-01..SYS-04 aligned with live Portfolio
+        # Custom domain URLs everywhere & zero sslip.io / onrender.com URLs
+        self.assertIn("https://glennardtasico.com/", fresh["B5"])
+        self.assertIn("https://glennardtasico.com/", fresh["B8"])
+        self.assertIn("https://app.glennardtasico.com/", fresh["B6"])
+        self.assertIn("https://app.glennardtasico.com/", fresh["B8"])
+        self.assertNotIn("sslip.io", joined)
+        self.assertNotIn("onrender.com", joined)
+
+        # SYS-01..SYS-05 aligned with live Portfolio
         self.assertIn("SYS-03", fresh["B8"])
         self.assertIn("SYS-04", fresh["B8"])
+        self.assertIn("SYS-05", fresh["B8"])
         self.assertIn("Compose.xlsx", fresh["B8"])
         self.assertIn("Paid Customer.xlsx", fresh["B8"])
+        self.assertIn("Appointment.xlsx", fresh["B8"])
         self.assertNotIn("SYS-03", fresh["B13"])
         self.assertNotIn("SYS-04", fresh["B14"])
 
@@ -50,10 +63,15 @@ class TestScriptXlsxAutoMigration(unittest.TestCase):
         self.assertIn("3-Tier Role-Based Access Control", fresh["B22"])
         self.assertIn("GEMINI_API_KEY", fresh["B22"])
 
-        # Extra canonical rows present (33, 34, 35)
+        # Extra canonical rows present (33..37: SYS-03, SYS-04, pgvector, SYS-05 VAPI, Gemini Voice Q&A)
         self.assertIn("sys-03", fresh["A33"].lower())
         self.assertIn("paypal", fresh["A34"].lower())
         self.assertIn("pgvector", fresh["A35"].lower())
+        self.assertIn("sys-05", fresh["A36"].lower())
+        self.assertIn("vapi", fresh["A36"].lower())
+        self.assertIn("Appointment.xlsx", fresh["B36"])
+        self.assertIn("gemini voice", fresh["A37"].lower())
+        self.assertIn("11-node Gemini AI Voice Agent", fresh["B37"])
 
         # Zero outdated legacy tokens anywhere
         self.assertNotIn("+63 917 549 7760", joined)
@@ -63,27 +81,30 @@ class TestScriptXlsxAutoMigration(unittest.TestCase):
         self.assertNotIn("Multi-Key Gemini API Pool", joined)
 
     def test_02_upgrade_preserves_custom_rows_and_respects_future_manual_edits(self):
-        # Simulate live Hetzner Script.xlsx with old v1 data + 2 custom user rows at Row 33 & Row 34
+        # Simulate live Hetzner Script.xlsx with old v2 data (including rows 33-35 + 2 custom user rows)
         old_cells = {
             "A1": "Keywords / Possible Client Questions",
             "B1": "Reference Script / Core Answer (First-Person as Glennard R. Tasico)",
             "A5": "contact, phone, whatsapp",
-            "B5": "You can contact me on WhatsApp/mobile at +63 917 549 7760.",
+            "B5": "Visit https://glennard-tasico.2.29.196.54.sslip.io/ or WhatsApp +63 995 260 1753.",
             "A7": "tech stack",
             "B7": "I use PostgreSQL (Supabase) and Cloudinary.",
             "A33": "custom topic one, my secret promo",
             "B33": "Custom answer row 33 added by Glennard directly in Files Modal.",
             "A34": "custom topic two, special faq",
             "B34": "Custom answer row 34 added by Glennard directly in Google Drive.",
+            "A35": "rag, hybrid rag, pgvector, vector database",
+            "B35": "Old v2 pgvector row without custom domain.",
         }
         wb = {
             "workbook_id": "wb_script_live",
             "title": "Script.xlsx",
+            "script_canonical_version": "2026-12-16-v2-hetzner-pgvector-wa995",
             "sheets": [
                 {
                     "id": "sheet_1",
                     "name": "Sheet1",
-                    "row_count": 34,
+                    "row_count": 35,
                     "col_count": 10,
                     "cells": old_cells,
                 }
@@ -97,17 +118,21 @@ class TestScriptXlsxAutoMigration(unittest.TestCase):
         cells = wb["sheets"][0]["cells"]
         # Updated canonical rows
         self.assertIn("+63 995 260 1753", cells["B5"])
-        self.assertIn("Self-Hosted PostgreSQL + pgvector", cells["B7"])
+        self.assertIn("https://glennardtasico.com/", cells["B5"])
+        self.assertIn("VAPI Voice AI", cells["B7"])
         # Custom user rows 33 and 34 are 100% preserved untouched!
         self.assertEqual(cells["A33"], "custom topic one, my secret promo")
         self.assertEqual(cells["B33"], "Custom answer row 33 added by Glennard directly in Files Modal.")
         self.assertEqual(cells["A34"], "custom topic two, special faq")
         self.assertEqual(cells["B34"], "Custom answer row 34 added by Glennard directly in Google Drive.")
-        # 3 new topics cleanly appended at rows 35, 36, 37
-        self.assertIn("sys-03", cells["A35"].lower())
-        self.assertIn("paypal", cells["A36"].lower())
-        self.assertIn("pgvector", cells["A37"].lower())
-        self.assertGreaterEqual(wb["sheets"][0]["row_count"], 37)
+        # Existing canonical extra row 35 (pgvector) refreshed in-place with custom domain!
+        self.assertIn("https://app.glennardtasico.com/", cells["B35"])
+        # Remaining 4 missing extra canonical topics cleanly appended at rows 36..39
+        self.assertIn("sys-03", cells["A36"].lower())
+        self.assertIn("paypal", cells["A37"].lower())
+        self.assertIn("sys-05", cells["A38"].lower())
+        self.assertIn("gemini voice", cells["A39"].lower())
+        self.assertGreaterEqual(wb["sheets"][0]["row_count"], 39)
 
         # Idempotent: second call does nothing
         self.assertFalse(sr._ensure_script_xlsx_all_english(wb))
@@ -172,10 +197,45 @@ class TestScriptXlsxAutoMigration(unittest.TestCase):
                 self.assertEqual(sync_calls, ["Script.xlsx"])
                 upgraded_cells = store["workbooks"][0]["sheets"][0]["cells"]
                 self.assertIn("+63 995 260 1753", upgraded_cells["B5"])
+                self.assertIn("https://glennardtasico.com/", upgraded_cells["B5"])
                 self.assertIn("Self-Hosted PostgreSQL + pgvector", upgraded_cells["B7"])
+                self.assertIn("VAPI Voice AI", upgraded_cells["B7"])
         finally:
             sr.SPREADSHEETS_STORE["loaded"] = orig_loaded
             sr.SPREADSHEETS_STORE["workbooks"] = orig_wbs
+
+    def test_05_rag_extraction_normalizes_legacy_urls_and_indexes_all_36_canonical_rows(self):
+        from services import rag_vector_service as rvs
+
+        wb = {
+            "workbook_id": "wb_script_rag",
+            "title": "Script.xlsx",
+            "sheets": [
+                {
+                    "id": "sheet_1",
+                    "name": "Sheet1",
+                    "row_count": 37,
+                    "col_count": 10,
+                    "cells": sr._build_fresh_script_xlsx_cells(),
+                }
+            ],
+        }
+        entries = rvs.extract_script_rows_from_workbook(wb)
+        self.assertEqual(len(entries), 36)  # Rows 2..37 inclusive
+        all_answers = "\n".join(e["answerGuide"] for e in entries)
+        self.assertIn("https://glennardtasico.com/", all_answers)
+        self.assertIn("https://app.glennardtasico.com/", all_answers)
+        self.assertIn("VAPI AI Voice Receptionist", all_answers)
+        self.assertNotIn("sslip.io", all_answers)
+
+        # Verify legacy sslip.io URL in any custom row is also normalized during extraction
+        wb["sheets"][0]["cells"]["A38"] = "legacy link test"
+        wb["sheets"][0]["cells"]["B38"] = "Check https://glennard-tasico.2.29.196.54.sslip.io/ and https://glennbot.2.29.196.54.sslip.io/."
+        entries2 = rvs.extract_script_rows_from_workbook(wb)
+        row38 = [e for e in entries2 if e["rowNumber"] == 38][0]
+        self.assertIn("https://glennardtasico.com/", row38["answerGuide"])
+        self.assertIn("https://app.glennardtasico.com/", row38["answerGuide"])
+        self.assertNotIn("sslip.io", row38["answerGuide"])
 
 
 if __name__ == "__main__":

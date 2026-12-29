@@ -385,13 +385,18 @@ def _search_script_knowledge(query_text: str, top_k: int = 4) -> Tuple[List[Dict
 
     # Lightweight keyword fallback against canonical Script.xlsx rows (e.g. offline/unit tests)
     try:
-        from routers.spreadsheet_routes import DEFAULT_ENGLISH_SCRIPT_XLSX_CELLS
+        from routers.spreadsheet_routes import _build_fresh_script_xlsx_cells
 
+        fresh_cells = _build_fresh_script_xlsx_cells()
         q_tokens = {w for w in re.findall(r"[a-z0-9+]+", clean_q.lower()) if len(w) >= 3}
         scored: List[Tuple[float, Dict[str, Any]]] = []
-        for row_num in range(2, 40):
-            kw = str(DEFAULT_ENGLISH_SCRIPT_XLSX_CELLS.get(f"A{row_num}") or "").strip()
-            ans = str(DEFAULT_ENGLISH_SCRIPT_XLSX_CELLS.get(f"B{row_num}") or "").strip()
+        row_nums = sorted({
+            int(k[1:]) for k in fresh_cells.keys()
+            if len(k) >= 2 and k[0] in ("A", "B") and k[1:].isdigit() and int(k[1:]) >= 2
+        })
+        for row_num in row_nums:
+            kw = str(fresh_cells.get(f"A{row_num}") or "").strip()
+            ans = str(fresh_cells.get(f"B{row_num}") or "").strip()
             if not kw or not ans:
                 continue
             hay = f"{kw} {ans}".lower()

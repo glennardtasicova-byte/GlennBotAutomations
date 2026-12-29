@@ -10,17 +10,19 @@ I am continuing development on **GlennBot Automations** (`main.py` FastAPI SaaS 
 
 ### 1. Overall Ecosystem Purpose, Dependencies & URLs
 **GlennBot Automations** is the central omnichannel automation backend & dashboard. **It is tightly coupled to two sibling projects** — any API, auth, `.env`, webhook, or schema change here MUST preserve compatibility with them:
-1. **Portfolio Website (SYS-01 ~ SYS-04)** — Live: `https://glennard-tasico.2.29.196.54.sslip.io/` | Repo: `https://github.com/glennardtasicova-byte/Glennard-Tasico`
+1. **Portfolio Website (SYS-01 ~ SYS-04)** — Primary Live: **`https://glennardtasico.com/`** *(legacy fallback still active in Caddy: `https://glennard-tasico.2.29.196.54.sslip.io/`, `https://portfolio.2.29.196.54.sslip.io/`)* | Repo: `https://github.com/glennardtasicova-byte/Glennard-Tasico`
    - Uses `.env` `DASHBOARD_USER=glennbot_client` / `DASHBOARD_USER_ID=glennbot_client` and `/api/v1/*` (`X-API-Key`) for live showcases, Portfolio live DMs (`fb_live_`, `ig_live_`, `wa_live_`, `portfolio_`), comments, email compose/batch (`SYS-03`), PayPal paid customer workflow (`SYS-04`), and calendar booking (`SYS-01 ~ SYS-02`).
    - **Critical rule**: Adding new registered users or user accounts in GlennBot MUST NEVER disrupt, clear, or pollute Portfolio `SYS-01 ~ SYS-04` or `.env` `DASHBOARD_USER` (`glennbot_client`).
    - **Critical `.env` rule**: Portfolio has its own `.env` on the Hetzner VPS. NEVER modify Portfolio's `.env` when updating GlennBot's `.env`. Always target `/opt/glennbot/.env` (confirm `routers/vapi_routes.py` exists in that directory first).
-2. **Upwork Fit Engine (BidFit) / n8n Workflows & Internal API (`/api/internal-api/*` + `/api/v1/*`)** — Live: `https://bidfit.2.29.196.54.sslip.io/` | Repo: `https://github.com/glennardtasicova-byte/Upwork-Job-Analyzer`
+2. **Upwork Fit Engine (BidFit) / n8n Workflows & Internal API (`/api/internal-api/*` + `/api/v1/*`)** — Live: `https://bidfit.2.29.196.54.sslip.io/` *(port `3010`; ready to add `bidfit.glennardtasico.com` anytime)* | Repo: `https://github.com/glennardtasicova-byte/Upwork-Job-Analyzer`
    - Sibling automation project dependent on GlennBot's visual n8n workflows (`View 11: Automations`), Internal API keys, webhooks, CRM lead ingestion, email/social triggers, and job-fit pipelines.
-3. **Production URLs, Repositories, Workspace & Infrastructure (Hetzner VPS `2.29.196.54`)**:
-   - **GlennBot Production URL**: `https://glennbot.2.29.196.54.sslip.io/`
-   - **Portfolio Production URL**: `https://glennard-tasico.2.29.196.54.sslip.io/`
+3. **Production URLs, Custom Domain, Repositories & Infrastructure (Hetzner VPS `2.29.196.54` — `ubuntu-1gb-hel1-1`, 1GB RAM)**:
+   - **Custom Domain (Cloudflare Registrar)**: **`glennardtasico.com`** (Active, expires Dec 29, 2027; DNS managed on Cloudflare; SSL/TLS mode **`Full (strict)`** when orange-cloud Proxied is enabled so Caddy never redirect-loops).
+   - **Reverse Proxy**: **Caddy** (`/etc/caddy/Caddyfile`, backup at `/etc/caddy/Caddyfile.bak`):
+     - **Portfolio (`127.0.0.1:8000`)**: **`https://glennardtasico.com/`** (`www.glennardtasico.com` → 301 redirect to `https://glennardtasico.com`; legacy `glennard-tasico.2.29.196.54.sslip.io` & `portfolio.2.29.196.54.sslip.io` also kept active)
+     - **GlennBot Automations SaaS (`127.0.0.1:3000`)**: **`https://app.glennardtasico.com/`** *(legacy `https://glennbot.2.29.196.54.sslip.io/` kept active in parallel so existing webhooks, n8n callbacks, and OAuth redirect URIs never break during transition)*
+     - **Upwork Fit Engine / BidFit (`127.0.0.1:3010`)**: `https://bidfit.2.29.196.54.sslip.io/`
    - **Portfolio GitHub Repo**: `https://github.com/glennardtasicova-byte/Glennard-Tasico`
-   - **Upwork Fit Engine (BidFit) Live URL**: `https://bidfit.2.29.196.54.sslip.io/`
    - **Upwork Fit Engine GitHub Repo**: `https://github.com/glennardtasicova-byte/Upwork-Job-Analyzer`
    - **Previous AI Studio Workspace** (from `README.md`): `https://ai.studio/apps/ed1f999a-2991-45d0-914c-3bd76f0a0307`
    - **VPS App Directory & Service (GlennBot)**: `/opt/glennbot` running under systemd unit **`glennbot.service`**
@@ -237,6 +239,48 @@ Implemented endpoints & features:
      - `POST /api/v1/calendar/schedule` (`routers/calendar_booking_routes.py`)
   4. Optional polish if user asks: add `assistantId` filtering on `GET /api/vapi/calls` so logs & total cost strictly reflect the configured `VAPI_ASSISTANT_ID`.
 
-#### C. Quick Copy-Paste Prompt for Continuing the VAPI "Calls" Modal
-> *"Read `/GLENNBOT_HANDOFF_PROMPT.md` (especially Sections 1, 1A, and 6). We are continuing on **GlennBot Automations**' **Calls → VAPI** modal (`routers/vapi_routes.py`, `templates/partials/view_calls.html`, `static/js/app_vapi_calls.js`, `tests/test_vapi_calls.py`). Remember that GlennBot is dependent on our Portfolio site (`https://glennard-tasico.2.29.196.54.sslip.io/`, repo: `https://github.com/glennardtasicova-byte/Glennard-Tasico`) and Upwork Fit Engine / BidFit (`https://bidfit.2.29.196.54.sslip.io/`, repo: `https://github.com/glennardtasicova-byte/Upwork-Job-Analyzer`), and every Hetzner deployment goes to `ssh root@2.29.196.54` in `/opt/glennbot` with `git pull && systemctl restart glennbot.service && systemctl is-active glennbot.service` (NOT `glennbot-autodeploy.service`, and never touch Portfolio's `.env`). We just switched `/opt/glennbot/.env` to a fresh VAPI account (`0` calls) and are ready to: (1) verify the live Calls modal synced cleanly after restarting `glennbot.service`, (2) push the `Script.xlsx` + 3-step Stop-and-Spell prompt template to the new VAPI assistant and test a live call, and (3) design & wire **VAPI Tools** to GlennBot's existing calendar booking endpoints (`/api/calendar/events` & `/api/v1/calendar/schedule`) so the voice agent can check availability and book appointments directly into our Calendar modal."*
+#### C. Historical Quick Prompt (VAPI "Calls" Modal)
+> *(See Section 7 below for the latest December 2026 handoff state — VAPI calendar booking tools, Triggers, Hard Logout, Lazy Tab Performance Optimization, and Custom Domain `glennardtasico.com`.)*
+
+---
+
+### 7. Latest Completed Milestones & Exact Current State (Dec 28, 2026 — Where We Left Off)
+
+#### A. Frontend Lazy Tab Loading + Live Badge-Counts API + GPU CSS Optimization (COMPLETED & VERIFIED IN REPO — Pending Push/Pull to Hetzner VPS)
+Built specifically to eliminate GUI lag and protect the 1GB RAM Hetzner VPS (`ubuntu-1gb-hel1-1`) as multi-user SaaS traffic grows — with **ZERO impact on 24/7 backend automations** and **100% live sidebar badges/unread alerts**:
+1. **Ultra-Lightweight Live Badge-Counts API (`routers/settings_rbac_routes.py`, `routers/health.py`)**:
+   - Added `GET /api/dashboard/badge-counts` (`_compute_dashboard_badge_counts_snapshot`) bypassing `_build_registered_user_isolated_response` via `"/api/dashboard/"` in `bypass_prefixes` so it enforces its own strict per-module multi-tenant RBAC isolation.
+   - Pure in-memory / fast local state counts (**ZERO external Google Drive, Zernio, or Composio HTTP calls**). Returns `queue_count`, `comments_unread`, `comments_total`, `messages_unread`, `messages_total`, `email_accounts_count`, `email_unread`, `email_latest_seq`, `email_events`, `contacts_count`, `files_count`, `spreadsheets_count`, `social_accounts_count`, `isolated`, `ts`.
+   - Excluded `/api/dashboard/badge-counts` from noisy runtime log capture in `routers/health.py` (`append_python_runtime_log`).
+2. **True Lazy Tab Loading & Active-Tab-Only Polling (`static/js/app_files_sheets_sms.js`, `static/js/app_automations.js`, `templates/index.html`)**:
+   - **Boot Waterfall Eliminated**: Replaced the 10-call startup waterfall in `unlockGlennBotDashboardWithSession` with `pollDashboardBadgeCounts(true)` + ONLY the active tab's loader (default `scheduler` only calls `fetchSocialAccounts()`). All other tabs lazy-load on click via `switchTab()` in `static/js/app_core.js`.
+   - **Live Badges & Cross-Tab Alerts Preserved**: Single lightweight `pollDashboardBadgeCounts(false)` runs every `6000ms` (only when `!document.hidden` and authenticated), updating all sidebar badges (`#queue-badge`, `#comments-unread-badge`, `#comments-total-badge`, `#messages-unread-badge`, `#messages-total-badge`, `#email-unread-badge`, `#email-accounts-badge`, `#contacts-total-badge`, `#files-total-badge`, `#spreadsheet-total-badge`, `#analytics-pages-badge`, `#header-connected-badge`) and triggering `playNotificationSound(false)` + toast / `handleIncomingRealtimeEmailEvent(evt)` whenever new unread Comments, Messages, or Emails arrive while on another tab.
+   - **Active-Tab-Only Pollers + `document.hidden` Guards**:
+     - Eliminated the old `650ms` busy-loop poller and off-tab Google Drive sync storm!
+     - `startSpreadsheetLiveAutoSyncPoller` now enforces `_isSpreadsheetTabVisibleForAutoSync()` (`!document.hidden` AND `activeTab === 'spreadsheet'` or popout `spreadsheet`) at `2500ms`.
+     - Comments (`2500ms`), Messages (`2500ms`), Email Inbox (`15000ms`), Email Realtime Webhooks (`4000ms`), Calendar/Queue/Analytics (`15000ms`), and Automations Live Executions (`pollAutomationsCanvasLiveExecutions` in `static/js/app_automations.js`) all pause when `document.hidden` or when on a different tab.
+3. **Lighter GPU Compositing (`static/css/style.css`, `templates/index.html`)**:
+   - Removed `background-attachment: fixed;` from `body` and replaced expensive `backdrop-filter: blur(16px)` on persistent `.glass-panel` panels with crisp `background: rgba(15, 23, 42, 0.92)` while retaining `backdrop-filter: blur(12px)` only on `.gb-modal-box.glass-panel` modals.
+   - Bumped asset cache-busting query versions in `templates/index.html`: `style.css?v=20261228_perf_v1`, `app_files_sheets_sms.js?v=20261228_lazy_perf_v1`, `app_automations.js?v=20261228_lazy_perf_v1`.
+4. **Tests & Browser Verification (ALL PASSING)**:
+   - Added `tests/test_dashboard_badge_counts_perf.py` and updated version assertions in `tests/test_logout_hard_reload.py`.
+   - Verified `15/15` tests pass (`test_dashboard_badge_counts_perf.py`, `test_popout_performance_optimization.py`, `test_rbac_3tier_isolation.py`, `test_logout_hard_reload.py`) and verified in headless Chromium (`playwright-cli`) with `0` console errors and live sidebar badges rendering cleanly.
+
+#### B. Custom Domain Migration (`glennardtasico.com` & `app.glennardtasico.com`) — LIVE ON HETZNER CADDY
+- User purchased **`glennardtasico.com`** on **Cloudflare Registrar** ($11.17/yr, active until Dec 29, 2027) and configured Cloudflare `A` records (`@`, `www`, `app` → `2.29.196.54`).
+- Updated `/etc/caddy/Caddyfile` on Hetzner VPS (`root@2.29.196.54`, backup at `/etc/caddy/Caddyfile.bak`) so:
+  - **`https://glennardtasico.com`** → Portfolio (`127.0.0.1:8000`, with `www.glennardtasico.com` permanently redirecting to apex)
+  - **`https://app.glennardtasico.com`** → GlennBot Automations SaaS (`127.0.0.1:3000`)
+  - All legacy `sslip.io` hostnames (`glennbot.2.29.196.54.sslip.io`, `glennard-tasico.2.29.196.54.sslip.io`, `portfolio.2.29.196.54.sslip.io`, `bidfit.2.29.196.54.sslip.io`) remain active in parallel for zero downtime.
+- **Pending / Optional Next Tasks** (do only when user requests):
+  1. **Deploy latest GlennBot lazy-loading optimization to Hetzner VPS**: push repo changes to GitHub, then run:
+     ```bash
+     ssh root@2.29.196.54 "cd /opt/glennbot && git pull && systemctl restart glennbot.service && systemctl is-active glennbot.service"
+     ```
+  2. **Switch internal default URLs from `sslip.io` to `glennardtasico.com` / `app.glennardtasico.com`** when user is ready to migrate OAuth/Webhooks (`core/config.py` `HETZNER_PRODUCTION_URL` / `HETZNER_PORTFOLIO_URL`, `static/js/app_automations.js`, `/opt/glennbot/.env` `PUBLIC_APP_URL`, plus external OAuth/Webhook callbacks in Composio/Google, Zernio/Meta, VAPI, PayPal).
+  3. **Optional**: Add `bidfit.glennardtasico.com` (Cloudflare `A` record `bidfit` → `2.29.196.54` + add to `127.0.0.1:3010` Caddy block) and/or free Cloudflare Email Routing (`contact@glennardtasico.com`).
+
+#### C. Latest Copy-Paste Prompt for New AI Studio Account
+> *"Read `/GLENNBOT_HANDOFF_PROMPT.md` (especially Sections 1, 1A, 1B, and 7). We are continuing work on **GlennBot Automations** (`main.py` FastAPI SaaS, port `3000` dev, Hetzner VPS `2.29.196.54` at `/opt/glennbot`, unit **`glennbot.service`** — never restart `glennbot-autodeploy.service` and never touch Portfolio's `.env`). Our live custom domain on Cloudflare + Hetzner Caddy is now **`https://glennardtasico.com`** (Portfolio, port `8000`, repo `Glennard-Tasico`) and **`https://app.glennardtasico.com`** (GlennBot SaaS, port `3000`), with legacy `sslip.io` URLs (`glennbot.2.29.196.54.sslip.io`, `glennard-tasico.2.29.196.54.sslip.io`, `bidfit.2.29.196.54.sslip.io` on port `3010` / repo `Upwork-Job-Analyzer`) still active in parallel for zero-downtime compatibility. We just completed and verified the Frontend Lazy Tab Loading + Active-Tab-Only Polling + `/api/dashboard/badge-counts` live badge API + lighter GPU CSS optimization (`tests/test_dashboard_badge_counts_perf.py` passing) and migrated the VPS Caddyfile to `glennardtasico.com` / `app.glennardtasico.com`. Wait for my next instruction before editing any files."*
+
 

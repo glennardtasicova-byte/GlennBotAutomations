@@ -1562,8 +1562,8 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
   f"• Date & Time (Manila): {date_manila_val}\n"
   f"• Status: {status_val}\n\n"
   f"YOUR DIGITAL PRODUCT ACCESS:\n"
-  f"• Live Portfolio & Interactive Automation Suite: https://glennard-tasico.2.29.196.54.sslip.io/\n"
-  f"• GlennBot Automations Cloud Platform: https://glennbot.2.29.196.54.sslip.io/\n\n"
+  f"• Live Portfolio & Interactive Automation Suite: https://glennardtasico.com/\n"
+  f"• GlennBot Automations Cloud Platform: https://app.glennardtasico.com/\n\n"
   f"If you have any questions or would like to customize an automated payment & digital fulfillment workflow like this for your business, simply reply to this email anytime!\n\n"
   f"Regards,\n"
   f"Glennard R. Tasico\n"
@@ -2068,8 +2068,12 @@ def _execute_n8n_code_node(node: Dict[str, Any], current_json: Dict[str, Any], n
      continue
     if rn_s == 1 and (any(h in ca_s.lower() for h in header_tokens_a) or any(h in cb_s.lower() for h in header_tokens_b)):
      continue
-    # Auto-upgrade any old Render portfolio URL in Script.xlsx Column B to the live Hetzner custom domain
-    cb_s = cb_s.replace("https://glennard-tasico-rdqz.onrender.com", "https://glennard-tasico.2.29.196.54.sslip.io")
+    # Auto-upgrade any old Render or sslip.io URLs in Script.xlsx Column B to live custom domains
+    cb_s = (
+     cb_s.replace("https://glennard-tasico-rdqz.onrender.com", "https://glennardtasico.com")
+     .replace("https://glennard-tasico.2.29.196.54.sslip.io", "https://glennardtasico.com")
+     .replace("https://glennbot.2.29.196.54.sslip.io", "https://app.glennardtasico.com")
+    )
     valid_entries.append({"rowNumber": rn_s, "keywordsRaw": ca_s, "answerGuide": cb_s})
    q_clean = re.sub(r"[^a-z0-9\u00c0-\u024f\s]+", " ", str(query_text or "").lower())
    q_clean = re.sub(r"\s+", " ", q_clean).strip()
@@ -5705,8 +5709,8 @@ def _build_paypal_receipt_metadata(payment_record: Dict[str, Any]) -> Dict[str, 
  f"• Date & Time (Manila): {paid_at}\n"
  f"• Status: COMPLETED\n\n"
  f"YOUR DIGITAL PRODUCT ACCESS:\n"
- f"• Live Portfolio & Interactive Automation Suite: https://glennard-tasico.2.29.196.54.sslip.io/\n"
- f"• GlennBot Automations Cloud Platform: https://glennbot.2.29.196.54.sslip.io/\n\n"
+ f"• Live Portfolio & Interactive Automation Suite: https://glennardtasico.com/\n"
+ f"• GlennBot Automations Cloud Platform: https://app.glennardtasico.com/\n\n"
  f"If you have any questions or would like to customize an automated payment & digital fulfillment workflow like this for your business, simply reply to this email anytime!\n\n"
  f"Regards,\n"
  f"Glennard R. Tasico\n"

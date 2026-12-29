@@ -655,7 +655,11 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
      p_clean_fb = _sanitize_outbound_social_or_email_text(p_raw)
      p_parsed = {"reply": p_clean_fb, "caption": p_clean_fb, "title": user_topic[:80]}
     p_reply_cand = str(p_parsed.get("reply") or p_parsed.get("caption") or "").strip()
-    p_reply_cand = p_reply_cand.replace("https://glennard-tasico-rdqz.onrender.com", "https://glennard-tasico.2.29.196.54.sslip.io")
+    p_reply_cand = (
+     p_reply_cand.replace("https://glennard-tasico-rdqz.onrender.com", "https://glennardtasico.com")
+     .replace("https://glennard-tasico.2.29.196.54.sslip.io", "https://glennardtasico.com")
+     .replace("https://glennbot.2.29.196.54.sslip.io", "https://app.glennardtasico.com")
+    )
     p_reply_text = _sanitize_outbound_social_or_email_text(p_reply_cand)
     if p_reply_text:
      p_caption_text = _sanitize_outbound_social_or_email_text(str(p_parsed.get("caption") or p_reply_text).strip()) if is_reply_mode else str(p_parsed.get("caption") or p_reply_text).strip()
@@ -708,7 +712,12 @@ You MUST respond ONLY with a raw JSON object (no markdown formatting, no extra e
   re.search(r"\b(ano|anong|bakit|paano|pano|magkano|kaya|naman|lang|ung|yung|ba|po|opo|sakin|sayo|ikaw|ako|mo|ko|kita|dyan|diyan|pwede|puwede|gusto|kailangan|tulong|tulungan|saan|tiga)\b", latest_low)
   )
   if m_guide and m_guide.group(1).strip():
-   fallback_reply = m_guide.group(1).strip().replace("https://glennard-tasico-rdqz.onrender.com", "https://glennard-tasico.2.29.196.54.sslip.io")
+   fallback_reply = (
+    m_guide.group(1).strip()
+    .replace("https://glennard-tasico-rdqz.onrender.com", "https://glennardtasico.com")
+    .replace("https://glennard-tasico.2.29.196.54.sslip.io", "https://glennardtasico.com")
+    .replace("https://glennbot.2.29.196.54.sslip.io", "https://app.glennardtasico.com")
+   )
   elif re.fullmatch(r"[\s?!.]*(?:what|ha|huh|ano|excuse me|pardon|why|bakit)[\s?!.]*", latest_low):
    fallback_reply = (
    "Pasensya na kung medyo nakakalito yung naunang message ko! May gusto lang sana akong itanong o maitulong—ano po ba yung nasa isip ninyo?"

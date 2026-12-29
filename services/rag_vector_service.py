@@ -134,9 +134,10 @@ def extract_script_rows_from_workbook(wb: Dict[str, Any], sheet_filter: str = ""
                 or any(h in cb_s.lower() for h in header_tokens_b)
             ):
                 continue
-            cb_s = cb_s.replace(
-                "https://glennard-tasico-rdqz.onrender.com",
-                "https://glennard-tasico.2.29.196.54.sslip.io",
+            cb_s = (
+                cb_s.replace("https://glennard-tasico-rdqz.onrender.com", "https://glennardtasico.com")
+                .replace("https://glennard-tasico.2.29.196.54.sslip.io", "https://glennardtasico.com")
+                .replace("https://glennbot.2.29.196.54.sslip.io", "https://app.glennardtasico.com")
             )
             extracted.append({
                 "rowNumber": rn,
