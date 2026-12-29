@@ -1941,6 +1941,7 @@
    const table = document.getElementById('ss-grid-table');
    const domRowsCount = table ? table.querySelectorAll('tbody tr').length : 0;
    if (table && table.querySelector('tbody') && domRowsCount === rowCount && colCount === prevColCount) {
+    const dirtyRows = new Set();
     for (let r = 1; r <= rowCount; r++) {
      for (let c = 0; c < colCount; c++) {
       const coord = `${ssColIdxToLetter(c)}${r}`;
@@ -1952,10 +1953,12 @@
        if (inputEl.value !== dispVal) {
         inputEl.value = dispVal;
         ssSyncWrapMirror(inputEl);
+        dirtyRows.add(r);
        }
       }
      }
     }
+    dirtyRows.forEach(rNum => ssRefreshRowOverflow(rNum));
    } else {
     renderSpreadsheetGrid();
    }
@@ -2138,11 +2141,27 @@
  </th>
                 `;
    }
+   const overflowApi = window.GlennBotSpreadsheetOverflow || null;
+   const editingParsed = ssEditingCellCoord ? ssParseCoord(ssEditingCellCoord) : null;
    let tbodyRows = '';
    for (let r = 1; r <= rowCount; r++) {
     const customRowH = ssGetRowHeightPx(sheet, r);
     const trStyle = customRowH > 0 ? `height:${customRowH}px;` : '';
     const rowHdrStyle = customRowH > 0 ? `height:${customRowH}px;` : 'height:28px;';
+    const rowDisplayVals = new Array(colCount);
+    const rowWrapFlags = new Array(colCount);
+    for (let c = 0; c < colCount; c++) {
+     const colLetter = ssColIdxToLetter(c);
+     const coord = `${colLetter}${r}`;
+     const rawVal = cells[coord] ?? '';
+     const isEditingThis = ssEditingCellCoord === coord;
+     rowDisplayVals[c] = isEditingThis ? ssNormalizeCellValue(rawVal) : ssEvaluateCellDisplay(rawVal, cells);
+     rowWrapFlags[c] = Boolean(wrapMap[coord]);
+    }
+    const editingColInRow = (editingParsed && editingParsed.rowNum === r) ? editingParsed.colIndex : -1;
+    const rowSpans = overflowApi
+     ? overflowApi.computeRowOverflowSpans(rowDisplayVals, colWidthsPx, rowWrapFlags, editingColInRow)
+     : colWidthsPx.map(w => ({ canOverflow: false, spanCols: 1, maxWidthPx: w }));
     let rowCells = `
  <td
                         id="ss-row-hdr-${r}"
@@ -2151,7 +2170,7 @@
                         onmouseenter="onSpreadsheetRowHeaderMouseEnter(event, ${r})"
                         style="${rowHdrStyle}"
                         title="Click or Drag to select Row ${r} (Ctrl+Click for multiple rows) • Drag bottom border to resize row height"
-                        class="sticky left-0 z-10 bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-700 px-1.5 py-1 text-center font-mono font-bold text-[11px] cursor-pointer select-none align-middle relative"
+                        class="sticky left-0 z-[15] bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-700 px-1.5 py-1 text-center font-mono font-bold text-[11px] cursor-pointer select-none align-middle relative"
                     >
  <span>${r}</span>
  <div
@@ -2165,10 +2184,9 @@
     for (let c = 0; c < colCount; c++) {
      const colLetter = ssColIdxToLetter(c);
      const coord = `${colLetter}${r}`;
-     const rawVal = cells[coord] ?? '';
      const isEditingThis = ssEditingCellCoord === coord;
-     const displayVal = isEditingThis ? ssNormalizeCellValue(rawVal) : ssEvaluateCellDisplay(rawVal, cells);
-     const isWrapped = Boolean(wrapMap[coord]);
+     const displayVal = rowDisplayVals[c];
+     const isWrapped = rowWrapFlags[c];
      const wPx = colWidthsPx[c];
      const tdHeightStyle = customRowH > 0 ? `height:${customRowH}px;` : '';
      const inputStateCls = isEditingThis ? 'ss-cell-input-editing' : 'ss-cell-input-locked';
@@ -2202,6 +2220,7 @@
  </td>
                         `;
      } else {
+      const spanInfo = rowSpans[c] || { canOverflow: false, spanCols: 1, maxWidthPx: wPx };
       rowCells += `
  <td
                                 id="ss-td-${coord}"
@@ -2212,7 +2231,7 @@
                                 onmouseenter="onSpreadsheetCellMouseEnter(event, '${coord}')"
                                 ondblclick="onSpreadsheetCellDblClick(event, '${coord}')"
                                 style="width:${wPx}px; min-width:${wPx}px; max-width:${wPx}px; ${tdHeightStyle}"
-                                class="ss-data-cell border border-slate-800 p-0 align-middle overflow-hidden hover:bg-slate-900/60"
+                                class="ss-data-cell ss-unwrap-td border border-slate-800 p-0 align-middle hover:bg-slate-900/60"
                             >
  <input
                                     type="text"
@@ -2226,6 +2245,12 @@
                                     style="${customRowH > 0 ? `height:${customRowH}px;` : ''}"
                                     class="ss-unwrap-cell-input text-white ${inputStateCls}"
                                 >
+ <div
+                                    id="ss-disp-${coord}"
+                                    class="ss-cell-overflow-display"
+                                    aria-hidden="true"
+                                    style="max-width:${spanInfo.maxWidthPx}px;${customRowH > 0 ? `height:${customRowH}px;` : ''}"
+                                >${escapeHTML(displayVal)}</div>
  </td>
                         `;
      }
@@ -2234,7 +2259,121 @@
    }
    table.innerHTML = `<colgroup>${colGroupHTML}</colgroup><thead><tr>${theadCols}</tr></thead><tbody>${tbodyRows}</tbody>`;
    ssRefreshSelectionHighlights();
+   ssRefreshAllRowsOverflow();
    updateSpreadsheetWrapTextButtonUI();
+  }
+  function ssGetSheetColWidthsPx(sheet) {
+   const colCount = sheet?.col_count || 10;
+   const widths = new Array(colCount);
+   for (let c = 0; c < colCount; c++) {
+    widths[c] = ssGetColumnWidthPx(sheet, c);
+   }
+   return widths;
+  }
+  function ssMeasureTextWidthPx(text) {
+   const str = String(text ?? '');
+   if (!str) return 0;
+   if (!window._ssTextMeasureCanvas) {
+    window._ssTextMeasureCanvas = document.createElement('canvas');
+   }
+   const ctx = window._ssTextMeasureCanvas.getContext('2d');
+   if (!ctx) return Math.ceil(str.length * 7.2);
+   ctx.font = '12px Inter, sans-serif';
+   return Math.ceil(ctx.measureText(str).width);
+  }
+  function ssRefreshRowOverflow(rowNum) {
+   const r = Number(rowNum || 0);
+   if (r < 1) return;
+   const sheet = ssGetActiveSheet();
+   if (!sheet) return;
+   const overflowApi = window.GlennBotSpreadsheetOverflow;
+   if (!overflowApi) return;
+   const colCount = sheet.col_count || 10;
+   const cells = sheet.cells || {};
+   const wrapMap = sheet.wrap_cells || {};
+   const colWidthsPx = ssGetSheetColWidthsPx(sheet);
+   const editingParsed = ssEditingCellCoord ? ssParseCoord(ssEditingCellCoord) : null;
+   const editingColInRow = (editingParsed && editingParsed.rowNum === r) ? editingParsed.colIndex : -1;
+   const rowDisplayVals = new Array(colCount);
+   const rowWrapFlags = new Array(colCount);
+   const tdList = new Array(colCount);
+   const dispList = new Array(colCount);
+   for (let c = 0; c < colCount; c++) {
+    const coord = `${ssColIdxToLetter(c)}${r}`;
+    const rawVal = cells[coord] ?? '';
+    const isEdit = ssEditingCellCoord === coord;
+    rowDisplayVals[c] = isEdit ? ssNormalizeCellValue(rawVal) : ssEvaluateCellDisplay(rawVal, cells);
+    rowWrapFlags[c] = Boolean(wrapMap[coord]);
+    const tdEl = document.getElementById(`ss-td-${coord}`);
+    tdList[c] = tdEl;
+    dispList[c] = document.getElementById(`ss-disp-${coord}`);
+    if (tdEl) {
+     tdEl.classList.remove('ss-overflow-cross-right', 'ss-overflow-cross-left');
+    }
+   }
+   const spans = overflowApi.computeRowOverflowSpans(rowDisplayVals, colWidthsPx, rowWrapFlags, editingColInRow);
+   for (let c = 0; c < colCount; c++) {
+    const dispEl = dispList[c];
+    const span = spans[c];
+    if (!dispEl || !span) continue;
+    const displayVal = rowDisplayVals[c];
+    if (dispEl.textContent !== displayVal) {
+     dispEl.textContent = displayVal;
+    }
+    dispEl.style.maxWidth = `${span.maxWidthPx}px`;
+    if (span.canOverflow && displayVal.trim() !== '' && c !== editingColInRow) {
+     // Use live DOM scrollWidth when visible, fallback to canvas font measurement
+     const measuredW = (dispEl.scrollWidth > 0 ? dispEl.scrollWidth : (ssMeasureTextWidthPx(displayVal) + 16));
+     const crossedCols = overflowApi.computeCrossedBorderIndices(c, measuredW, colWidthsPx, span.spanCols);
+     for (let i = 0; i < crossedCols.length; i++) {
+      const leftIdx = crossedCols[i];
+      if (tdList[leftIdx]) tdList[leftIdx].classList.add('ss-overflow-cross-right');
+      if (tdList[leftIdx + 1]) tdList[leftIdx + 1].classList.add('ss-overflow-cross-left');
+     }
+    }
+   }
+   if (editingColInRow >= 0 && ssEditingCellCoord) {
+    ssUpdateEditingInputOverflowWidth(ssEditingCellCoord, spans[editingColInRow], colWidthsPx[editingColInRow]);
+   }
+  }
+  function ssRefreshAllRowsOverflow() {
+   const sheet = ssGetActiveSheet();
+   if (!sheet) return;
+   const rowCount = sheet.row_count || 25;
+   for (let r = 1; r <= rowCount; r++) {
+    ssRefreshRowOverflow(r);
+   }
+  }
+  function ssUpdateEditingInputOverflowWidth(coord, precomputedSpan = null, precomputedBaseW = 0) {
+   const inputEl = document.getElementById(`ss-cell-${coord}`);
+   if (!inputEl || inputEl.tagName !== 'INPUT') return;
+   if (ssEditingCellCoord !== coord) {
+    inputEl.style.width = '';
+    return;
+   }
+   const overflowApi = window.GlennBotSpreadsheetOverflow;
+   const parsed = ssParseCoord(coord);
+   const sheet = ssGetActiveSheet();
+   if (!overflowApi || !parsed || !sheet) {
+    inputEl.style.width = '';
+    return;
+   }
+   const baseW = precomputedBaseW || ssGetColumnWidthPx(sheet, parsed.colIndex);
+   let availW = precomputedSpan ? precomputedSpan.maxWidthPx : baseW;
+   if (!precomputedSpan) {
+    const colCount = sheet.col_count || 10;
+    const cells = sheet.cells || {};
+    const colWidthsPx = ssGetSheetColWidthsPx(sheet);
+    availW = baseW;
+    for (let c = parsed.colIndex + 1; c < colCount; c++) {
+     const nextCoord = `${ssColIdxToLetter(c)}${parsed.rowNum}`;
+     if (String(cells[nextCoord] ?? '').trim() !== '') break;
+     availW += colWidthsPx[c];
+    }
+   }
+   const textW = ssMeasureTextWidthPx(inputEl.value);
+   const editW = overflowApi.computeEditingInputWidthPx(baseW, textW, availW);
+   inputEl.style.width = editW > baseW ? `${editW}px` : '100%';
   }
   function ssRefreshSelectionHighlights() {
    const sheet = ssGetActiveSheet();
@@ -2278,11 +2417,11 @@
     const isFullRowSel = ssSelectedRows.has(rN);
     const isHighlighted = isFullRowSel || activeRowsSet.has(rN);
     if (isFullRowSel) {
-     td.className = 'sticky left-0 z-10 bg-gb-cyan text-slate-950 border border-gb-cyan px-1.5 py-1 text-center font-mono font-extrabold text-[11px] cursor-pointer select-none align-middle relative shadow-[0_0_10px_rgba(0,240,255,0.3)]';
+     td.className = 'sticky left-0 z-[15] bg-gb-cyan text-slate-950 border border-gb-cyan px-1.5 py-1 text-center font-mono font-extrabold text-[11px] cursor-pointer select-none align-middle relative shadow-[0_0_10px_rgba(0,240,255,0.3)]';
     } else if (isHighlighted) {
-     td.className = 'sticky left-0 z-10 bg-gb-cyan/20 text-gb-cyan border border-gb-cyan/60 px-1.5 py-1 text-center font-mono font-bold text-[11px] cursor-pointer select-none align-middle relative';
+     td.className = 'sticky left-0 z-[15] bg-gb-cyan/20 text-gb-cyan border border-gb-cyan/60 px-1.5 py-1 text-center font-mono font-bold text-[11px] cursor-pointer select-none align-middle relative';
     } else {
-     td.className = 'sticky left-0 z-10 bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-700 px-1.5 py-1 text-center font-mono font-bold text-[11px] cursor-pointer select-none align-middle relative';
+     td.className = 'sticky left-0 z-[15] bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-700 px-1.5 py-1 text-center font-mono font-bold text-[11px] cursor-pointer select-none align-middle relative';
     }
    });
    // 4. Update Coordinate Badge & Status Pill
@@ -2341,61 +2480,66 @@
    ssEditingCellCoord = null;
    const inputEl = document.getElementById(`ss-cell-${prevCoord}`);
    const sheet = ssGetActiveSheet();
-   if (inputEl) {
-    inputEl.readOnly = true;
-    inputEl.classList.remove('ss-cell-input-editing');
-    inputEl.classList.add('ss-cell-input-locked');
-    const rawVal = sheet.cells[prevCoord] ?? '';
-    inputEl.value = ssEvaluateCellDisplay(rawVal, sheet.cells);
+    if (inputEl) {
+     inputEl.readOnly = true;
+     inputEl.classList.remove('ss-cell-input-editing');
+     inputEl.classList.add('ss-cell-input-locked');
+     if (inputEl.tagName === 'INPUT') inputEl.style.width = '';
+     const rawVal = sheet.cells[prevCoord] ?? '';
+     inputEl.value = ssEvaluateCellDisplay(rawVal, sheet.cells);
+     ssSyncWrapMirror(inputEl);
+     inputEl.blur();
+    }
+    const tdEl = document.getElementById(`ss-td-${prevCoord}`);
+    if (tdEl) {
+     tdEl.classList.remove('ss-cell-editing-td');
+    }
+    const prevParsed = ssParseCoord(prevCoord);
+    if (prevParsed) ssRefreshRowOverflow(prevParsed.rowNum);
+    ssRefreshSelectionHighlights();
+   }
+   function ssEnterCellEditMode(coord, initialChar = null) {
+    if (!coord) return;
+    if (ssEditingCellCoord && ssEditingCellCoord !== coord) {
+     ssExitCellEditMode();
+    }
+    if (typeof window.ssResetFormulaPointToken === 'function') {
+     window.ssResetFormulaPointToken();
+    }
+    activeCellCoord = coord;
+    ssSelectedCells = new Set([coord]);
+    ssSelectedCols.clear();
+    ssSelectedRows.clear();
+    ssEditingCellCoord = coord;
+    const sheet = ssGetActiveSheet();
+    const inputEl = document.getElementById(`ss-cell-${coord}`);
+    if (!inputEl) return;
+    inputEl.readOnly = false;
+    inputEl.classList.remove('ss-cell-input-locked');
+    inputEl.classList.add('ss-cell-input-editing');
+    const rawVal = ssNormalizeCellValue(sheet.cells[coord] ?? '');
+    if (initialChar !== null) {
+     inputEl.value = initialChar;
+     onSpreadsheetCellInput(coord, initialChar);
+    } else {
+     inputEl.value = rawVal;
+    }
+    if (typeof window.ssHighlightFormulaReferencedCells === 'function') {
+     window.ssHighlightFormulaReferencedCells(inputEl.value);
+    }
     ssSyncWrapMirror(inputEl);
-    inputEl.blur();
+    ssRefreshSelectionHighlights();
+    const editParsed = ssParseCoord(coord);
+    if (editParsed) ssRefreshRowOverflow(editParsed.rowNum);
+    updateSpreadsheetWrapTextButtonUI();
+    setTimeout(() => {
+     inputEl.focus();
+     try {
+      const len = inputEl.value.length;
+      inputEl.setSelectionRange(len, len);
+     } catch (_) {}
+    }, 0);
    }
-   const tdEl = document.getElementById(`ss-td-${prevCoord}`);
-   if (tdEl) {
-    tdEl.classList.remove('ss-cell-editing-td');
-   }
-   ssRefreshSelectionHighlights();
-  }
-  function ssEnterCellEditMode(coord, initialChar = null) {
-   if (!coord) return;
-   if (ssEditingCellCoord && ssEditingCellCoord !== coord) {
-    ssExitCellEditMode();
-   }
-   if (typeof window.ssResetFormulaPointToken === 'function') {
-    window.ssResetFormulaPointToken();
-   }
-   activeCellCoord = coord;
-   ssSelectedCells = new Set([coord]);
-   ssSelectedCols.clear();
-   ssSelectedRows.clear();
-   ssEditingCellCoord = coord;
-   const sheet = ssGetActiveSheet();
-   const inputEl = document.getElementById(`ss-cell-${coord}`);
-   if (!inputEl) return;
-   inputEl.readOnly = false;
-   inputEl.classList.remove('ss-cell-input-locked');
-   inputEl.classList.add('ss-cell-input-editing');
-   const rawVal = ssNormalizeCellValue(sheet.cells[coord] ?? '');
-   if (initialChar !== null) {
-    inputEl.value = initialChar;
-    onSpreadsheetCellInput(coord, initialChar);
-   } else {
-    inputEl.value = rawVal;
-   }
-   if (typeof window.ssHighlightFormulaReferencedCells === 'function') {
-    window.ssHighlightFormulaReferencedCells(inputEl.value);
-   }
-   ssSyncWrapMirror(inputEl);
-   ssRefreshSelectionHighlights();
-   updateSpreadsheetWrapTextButtonUI();
-   setTimeout(() => {
-    inputEl.focus();
-    try {
-     const len = inputEl.value.length;
-     inputEl.setSelectionRange(len, len);
-    } catch (_) {}
-   }, 0);
-  }
   function ssEnsureGlobalDragMouseUpListener() {
    if (ssDragMouseUpAttached) return;
    ssDragMouseUpAttached = true;
@@ -2730,6 +2874,7 @@
      td.style.minWidth = `${newWidth}px`;
      td.style.maxWidth = `${newWidth}px`;
     });
+    ssRefreshAllRowsOverflow();
    };
    const onMouseUp = () => {
     window.removeEventListener('mousemove', onMouseMove);
@@ -2788,6 +2933,8 @@
      if (innerGrid) innerGrid.style.minHeight = `${newHeight}px`;
      const innerInput = td.querySelector('input.ss-unwrap-cell-input');
      if (innerInput) innerInput.style.height = `${newHeight}px`;
+     const innerDisp = td.querySelector('.ss-cell-overflow-display');
+     if (innerDisp) innerDisp.style.height = `${newHeight}px`;
     });
    };
    const onMouseUp = () => {
@@ -2827,6 +2974,8 @@
    if (fInput && activeCellCoord === coord && document.activeElement !== fInput) {
     fInput.value = String(val ?? '');
    }
+   const inputParsed = ssParseCoord(coord);
+   if (inputParsed) ssRefreshRowOverflow(inputParsed.rowNum);
    scheduleSpreadsheetAutoSyncToGoogleDrive();
   }
   function onSpreadsheetCellBlur(coord, inputEl) {
@@ -2852,6 +3001,7 @@
     inputEl.readOnly = true;
     inputEl.classList.remove('ss-cell-input-editing');
     inputEl.classList.add('ss-cell-input-locked');
+    if (inputEl.tagName === 'INPUT') inputEl.style.width = '';
     inputEl.value = ssEvaluateCellDisplay(rawVal, sheet.cells);
     ssSyncWrapMirror(inputEl);
    }
@@ -2862,6 +3012,9 @@
    if (ssIsBlockedImageFormula(rawVal)) {
     showToast('🚫 Image formulas (e.g. =IMAGE, =SPARKLINE) are not allowed in the Spread Sheet modal.');
    }
+   const dirtyRows = new Set();
+   const blurParsed = ssParseCoord(coord);
+   if (blurParsed) dirtyRows.add(blurParsed.rowNum);
    // Refresh any formula cells that depend on this cell
    Object.keys(sheet.cells).forEach(k => {
     if (String(sheet.cells[k] || '').startsWith('=')) {
@@ -2869,9 +3022,12 @@
      if (depInput && document.activeElement !== depInput) {
       depInput.value = ssEvaluateCellDisplay(sheet.cells[k], sheet.cells);
       ssSyncWrapMirror(depInput);
+      const depP = ssParseCoord(k);
+      if (depP) dirtyRows.add(depP.rowNum);
      }
     }
    });
+   dirtyRows.forEach(rNum => ssRefreshRowOverflow(rNum));
    ssRefreshSelectionHighlights();
    if (ssAutoSyncPushTimer || ssHasPendingSaveWhileInFlight) {
     scheduleSpreadsheetAutoSyncToGoogleDrive(true);
@@ -2907,6 +3063,9 @@
     cellInput.value = ssEvaluateCellDisplay(val, sheet.cells);
     ssSyncWrapMirror(cellInput);
    }
+   const dirtyRows = new Set();
+   const activeP = ssParseCoord(activeCellCoord);
+   if (activeP) dirtyRows.add(activeP.rowNum);
    // Refresh dependent formula cells live
    Object.keys(sheet.cells).forEach(k => {
     if (k !== activeCellCoord && String(sheet.cells[k] || '').startsWith('=')) {
@@ -2914,9 +3073,12 @@
      if (depInput && document.activeElement !== depInput) {
       depInput.value = ssEvaluateCellDisplay(sheet.cells[k], sheet.cells);
       ssSyncWrapMirror(depInput);
+      const depP = ssParseCoord(k);
+      if (depP) dirtyRows.add(depP.rowNum);
      }
     }
    });
+   dirtyRows.forEach(rNum => ssRefreshRowOverflow(rNum));
    scheduleSpreadsheetAutoSyncToGoogleDrive();
   }
   function onFormulaBarKeyDown(event) {
@@ -3038,6 +3200,7 @@
    } else if (event.key === 'Delete' || event.key === 'Backspace') {
     event.preventDefault();
     const coords = ssGetEffectiveSelectedCoords();
+    const dirtyRows = new Set();
     coords.forEach(c => {
      delete sheet.cells[c];
      const el = document.getElementById(`ss-cell-${c}`);
@@ -3045,7 +3208,10 @@
       el.value = '';
       ssSyncWrapMirror(el);
      }
+     const p = ssParseCoord(c);
+     if (p) dirtyRows.add(p.rowNum);
     });
+    dirtyRows.forEach(rNum => ssRefreshRowOverflow(rNum));
     syncFormulaBarWithActiveCell();
     scheduleSpreadsheetAutoSyncToGoogleDrive(true);
     return;
