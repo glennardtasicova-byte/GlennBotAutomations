@@ -874,6 +874,18 @@
      isTrigger: false
     };
    }
+   if (t.includes('scheduletrigger') || t.endsWith('.cron')) {
+    return {
+     category: 'SCHEDULE TRIGGER',
+     icon: 'fa-clock',
+     iconKind: 'wait',
+     badgeBg: 'rgba(16, 185, 129, 0.16)',
+     borderColor: '#52525b',
+     accentColor: '#10b981',
+     isIf: false,
+     isTrigger: true
+    };
+   }
    if (t.includes('webhook') || t.includes('trigger') || t.includes('manual')) {
     return {
      category: 'WEBHOOK TRIGGER',
@@ -1088,10 +1100,36 @@
      fsToggleLbl.textContent = 'PAUSED';
     }
    }
-   // Update Dashboard Webhook Bridge Info
+   // Update Dashboard Webhook / Schedule Bridge Info
+   const schedNode = nodes.find(n => {
+    const nt = String(n.type || '').toLowerCase();
+    return nt.includes('scheduletrigger') || nt.endsWith('.cron');
+   });
    const whNode = nodes.find(n => String(n.type || '').toLowerCase().includes('webhook'));
    if (bridgeInfo) {
-    if (whNode) {
+    if (schedNode) {
+     const sp = schedNode.parameters || {};
+     const tzLbl = sp.timezone || (wf.settings && wf.settings.timezone) || 'Asia/Manila';
+     const firstInt = (sp.rule && Array.isArray(sp.rule.interval) && sp.rule.interval[0]) || null;
+     let schedTxt = 'Scheduled Timer';
+     if (firstInt) {
+      const fLow = String(firstInt.field || 'days').toLowerCase();
+      if (fLow === 'cronexpression' && firstInt.expression) {
+       schedTxt = `Cron (${firstInt.expression})`;
+      } else if (fLow === 'minutes') {
+       schedTxt = `Every ${firstInt.minutesInterval || 15} min`;
+      } else if (fLow === 'hours') {
+       schedTxt = `Every ${firstInt.hoursInterval || 1} hr at :${String(firstInt.triggerAtMinute || 0).padStart(2, '0')}`;
+      } else {
+       const hr = Number.isFinite(Number(firstInt.triggerAtHour)) ? Number(firstInt.triggerAtHour) : 3;
+       const mn = Number.isFinite(Number(firstInt.triggerAtMinute)) ? Number(firstInt.triggerAtMinute) : 0;
+       const suf = hr < 12 ? 'AM' : 'PM';
+       const h12 = (hr % 12) || 12;
+       schedTxt = `Daily at ${String(h12).padStart(2, '0')}:${String(mn).padStart(2, '0')} ${suf}`;
+      }
+     }
+     bridgeInfo.innerHTML = `<span class="text-emerald-300 font-bold">● Native Schedule Trigger</span> • <strong class="text-white">${escapeHtml(schedTxt)}</strong> <span class="text-zinc-400">(${escapeHtml(tzLbl)})</span>`;
+    } else if (whNode) {
      const whPath = (whNode.parameters && whNode.parameters.path) || whNode.webhookId || 'auto-trigger';
      bridgeInfo.innerHTML = `<span class="text-emerald-300 font-bold">● Native In-Dashboard Trigger</span> • Node <strong class="text-white">"${escapeHtml(whNode.name)}"</strong> listens directly to GlennBot events + n8n path <code class="text-gb-cyan">/webhook/${escapeHtml(whPath)}</code>`;
     } else {
@@ -1735,8 +1773,49 @@
    const branch1Targets = (conns[1] || []).map(e => e.node);
    const otherNodes = nodes.filter(n => n.name !== node.name);
    let specificConfigHtml = '';
-   // 1. WEBHOOK / IN-DASHBOARD EVENT TRIGGER CONFIG
-   if (meta.isTrigger) {
+   // 1. SCHEDULE / CRON OR WEBHOOK TRIGGER CONFIG
+   if (meta.isTrigger && (tLow.includes('scheduletrigger') || tLow.endsWith('.cron'))) {
+    const tzVal = params.timezone || (automationsCanvasCurrentJson.settings && automationsCanvasCurrentJson.settings.timezone) || 'Asia/Manila';
+    const firstInt = (params.rule && Array.isArray(params.rule.interval) && params.rule.interval[0]) || null;
+    let schedDesc = 'Daily at 03:00 AM';
+    if (firstInt) {
+     const fLow = String(firstInt.field || 'days').toLowerCase();
+     if (fLow === 'cronexpression' && firstInt.expression) {
+      schedDesc = `Cron: ${firstInt.expression}`;
+     } else if (fLow === 'minutes') {
+      schedDesc = `Every ${firstInt.minutesInterval || 15} minute(s)`;
+     } else if (fLow === 'hours') {
+      schedDesc = `Every ${firstInt.hoursInterval || 1} hour(s) at :${String(firstInt.triggerAtMinute || 0).padStart(2, '0')}`;
+     } else {
+      const hr = Number.isFinite(Number(firstInt.triggerAtHour)) ? Number(firstInt.triggerAtHour) : 3;
+      const mn = Number.isFinite(Number(firstInt.triggerAtMinute)) ? Number(firstInt.triggerAtMinute) : 0;
+      const suf = hr < 12 ? 'AM' : 'PM';
+      const h12 = (hr % 12) || 12;
+      schedDesc = `Daily at ${String(h12).padStart(2, '0')}:${String(mn).padStart(2, '0')} ${suf}`;
+     }
+    }
+    specificConfigHtml = `
+     <div class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2">
+      <div class="text-[11px] font-extrabold text-emerald-300 flex items-center gap-1.5">
+       <i class="fas fa-clock"></i>
+       <span>In-Dashboard Native Schedule Trigger</span>
+      </div>
+      <p class="text-[11px] text-slate-300 leading-relaxed">
+       Automatic na tumatakbo ang workflow na ito sa built-in scheduler ng GlennBot server — i-toggle lang ang <strong>ACTIVE / PAUSED</strong> para i-on o i-pause ang schedule anytime, o i-click ang <strong>Test Run</strong> para i-sync agad!
+      </p>
+      <div class="grid grid-cols-2 gap-2 pt-1">
+       <div class="bg-slate-950/90 border border-slate-700 rounded-lg px-2.5 py-1.5">
+        <div class="text-[9px] font-bold text-slate-400 uppercase">Schedule</div>
+        <div class="text-xs font-mono text-emerald-300 mt-0.5">${escapeHtml(schedDesc)}</div>
+       </div>
+       <div class="bg-slate-950/90 border border-slate-700 rounded-lg px-2.5 py-1.5">
+        <div class="text-[9px] font-bold text-slate-400 uppercase">Timezone</div>
+        <div class="text-xs font-mono text-slate-200 mt-0.5">${escapeHtml(tzVal)}</div>
+       </div>
+      </div>
+     </div>
+    `;
+   } else if (meta.isTrigger) {
     const pathVal = params.path || node.webhookId || 'dashboard-event';
     specificConfigHtml = `
      <div class="p-3 rounded-xl bg-gb-cyan/10 border border-gb-cyan/30 space-y-2">

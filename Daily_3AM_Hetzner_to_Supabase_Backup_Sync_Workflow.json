@@ -1,0 +1,177 @@
+{
+  "name": "Daily 3AM Hetzner to Supabase PostgreSQL Backup Sync",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila"
+  },
+  "events": {
+    "schedule.triggered": true
+  },
+  "nodes": [
+    {
+      "id": "node-daily-3am-schedule-trigger",
+      "name": "Daily 3:00 AM Schedule (PH Time)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        300
+      ],
+      "parameters": {
+        "timezone": "Asia/Manila",
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 3,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-hetzner-supabase-backup-http",
+      "name": "Sync Hetzner PostgreSQL to Supabase",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://app.glennardtasico.com/api/v1/system/postgres-backup-sync",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"trigger_source\": \"daily_3am_automations_schedule\", \"dry_run\": false }",
+        "options": {
+          "timeout": 240000
+        }
+      }
+    },
+    {
+      "id": "node-backup-sync-status-check",
+      "name": "Sync Succeeded or Safely Skipped?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        840,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.status }}",
+              "operation": "notEqual",
+              "value2": "error"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-format-backup-summary",
+      "name": "Record Backup Sync Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1160,
+        240
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "sync_status",
+              "value": "={{ $json.status }}",
+              "type": "string"
+            },
+            {
+              "id": "a2",
+              "name": "tables_synced",
+              "value": "={{ $json.tables_synced }}",
+              "type": "number"
+            },
+            {
+              "id": "a3",
+              "name": "duration_ms",
+              "value": "={{ $json.duration_ms }}",
+              "type": "number"
+            },
+            {
+              "id": "a4",
+              "name": "target_host",
+              "value": "={{ $json.target_host }}",
+              "type": "string"
+            },
+            {
+              "id": "a5",
+              "name": "timestamp_manila",
+              "value": "={{ $json.timestamp_manila }}",
+              "type": "string"
+            },
+            {
+              "id": "a6",
+              "name": "summary",
+              "value": "={{ $json.reason }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily 3:00 AM Schedule (PH Time)": {
+      "main": [
+        [
+          {
+            "node": "Sync Hetzner PostgreSQL to Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync Hetzner PostgreSQL to Supabase": {
+      "main": [
+        [
+          {
+            "node": "Sync Succeeded or Safely Skipped?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync Succeeded or Safely Skipped?": {
+      "main": [
+        [
+          {
+            "node": "Record Backup Sync Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "meta": {
+    "instanceId": "glennbot-automations-daily-postgres-backup-v1"
+  }
+}

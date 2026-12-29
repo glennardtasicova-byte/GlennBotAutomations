@@ -3097,6 +3097,20 @@ is_test_run: bool = False
       err_hint = f": {str(out_json.get('message') or out_json.get('error') or '')[:180]}" if step_status == "error" and (out_json.get("message") or out_json.get("error")) else ""
       step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath){err_hint}"
       node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean in ("/api/v1/system/postgres-backup-sync", "/api/system/postgres-backup-sync"):
+      from services.postgres_backup_sync_service import run_hetzner_to_supabase_backup_sync
+      dry_run_flag = str(body_dict.get("dry_run", "")).strip().lower() in ("true", "1", "yes")
+      trig_src = str(body_dict.get("trigger_source") or ("manual_automations_modal_test" if is_test_run else "daily_schedule_trigger")).strip()
+      out_json = run_hetzner_to_supabase_backup_sync(dry_run=dry_run_flag, trigger_source=trig_src)
+      sync_st = str(out_json.get("status") or "error").lower()
+      step_status = "success" if sync_st in ("success", "skipped") else "error"
+      if sync_st == "success":
+       step_detail = f"POST {api_route_clean} (Synced {out_json.get('tables_synced', 0)} tables in {out_json.get('duration_ms', 0)}ms) -> HTTP 200"
+      elif sync_st == "skipped":
+       step_detail = f"POST {api_route_clean} (Skipped: {str(out_json.get('reason') or '')[:160]}) -> HTTP 200"
+      else:
+       step_detail = f"POST {api_route_clean} -> ERROR: {str(out_json.get('reason') or 'Backup sync failed')[:180]}"
+      node_outputs[curr_name] = out_json
      elif method_str == "POST" and api_route_clean in ("/api/v1/voice/transcribe", "/api/voice/transcribe"):
       from services.voice_agent_service import execute_voice_transcribe_tool
       out_json = execute_voice_transcribe_tool(
@@ -3850,6 +3864,7 @@ async def api_save_automations_canvas_workflow(request: Request):
   "events": evts,
   "detected_conditions": analysis.get("detected_conditions") or [],
   "webhook_path": analysis.get("webhook_path") or "",
+  "schedule_summary": analysis.get("schedule_summary") or "",
   "workflow_json": patched_json,
   "updated_at": now_str
   }
@@ -3874,6 +3889,7 @@ async def api_save_automations_canvas_workflow(request: Request):
     wfs.insert(0, record)
    AUTOMATIONS_CANVAS_STATE["workflows"] = wfs
   _save_automations_canvas_state()
+  sync_all_scheduled_automations_jobs()
   return record, None
  saved_rec, err_msg = await run_in_threadpool(_do_save)
  if err_msg:
@@ -4194,6 +4210,7 @@ async def api_delete_automations_canvas_workflow(workflow_id: str, request: Requ
    if isinstance(w, dict) and str(w.get("id")) != clean_id
    ]
   _save_automations_canvas_state()
+  sync_all_scheduled_automations_jobs()
   # Keep Automations Modal and Internal API (n8n) strictly independent:
   # Deleting a workflow from Automations Modal MUST NEVER delete the user's n8n card in Internal API (n8n)!
   return list(AUTOMATIONS_CANVAS_STATE.get("workflows") or [])
@@ -4203,6 +4220,43 @@ async def api_delete_automations_canvas_workflow(workflow_id: str, request: Requ
  "message": "Workflow removed from Automations Canvas.",
  "workflows": remaining
  }
+def sync_all_scheduled_automations_jobs() -> Dict[str, Any]:
+ """Reconciles all Active `scheduleTrigger` / `cron` Automations Modal workflows with APScheduler."""
+ try:
+  from core.database import scheduler as _app_scheduler
+  from services.automation_schedule_service import sync_scheduled_automation_workflows
+  with AUTOMATIONS_CANVAS_LOCK:
+   wfs_snapshot = list(AUTOMATIONS_CANVAS_STATE.get("workflows") or [])
+  return sync_scheduled_automation_workflows(wfs_snapshot, _app_scheduler)
+ except Exception as exc:
+  print(f"[⚠️ SCHEDULED AUTOMATIONS SYNC WARNING]: {exc}")
+  return {"status": "error", "reason": str(exc)}
+@router.post("/api/v1/system/postgres-backup-sync")
+async def api_v1_system_postgres_backup_sync(request: Request):
+ """
+ Authenticated system endpoint for Automations Modal / n8n scheduled Hetzner -> Supabase
+ PostgreSQL backup sync. Requires either a valid Admin dashboard session or Internal API Key.
+ Automatically skips on Render or when BACKUP_SUPABASE_DATABASE_URL is not configured.
+ """
+ sess = _get_authenticated_dashboard_session(request)
+ is_admin = bool(sess and sess.get("is_admin"))
+ key_obj = None
+ if not is_admin:
+  key_obj = await run_in_threadpool(lambda: _verify_internal_api_key(request))
+ if not is_admin and not key_obj:
+  return _unauthorized_v1_response()
+ try:
+  body = await request.json()
+ except Exception:
+  body = {}
+ if not isinstance(body, dict):
+  body = {}
+ dry_run_flag = str(body.get("dry_run", "")).strip().lower() in ("true", "1", "yes")
+ trig_src = str(body.get("trigger_source") or "api_v1_postgres_backup_sync").strip()[:100]
+ from services.postgres_backup_sync_service import run_hetzner_to_supabase_backup_sync
+ res = await run_in_threadpool(lambda: run_hetzner_to_supabase_backup_sync(dry_run=dry_run_flag, trigger_source=trig_src))
+ status_code = 200 if res.get("status") in ("success", "skipped") else 500
+ return JSONResponse(res, status_code=status_code)
 # =========================================================================
 # --- AUTHENTICATED EXTERNAL / N8N AUTOMATION ENDPOINTS (/api/v1/*) ---
 # =========================================================================

@@ -158,7 +158,8 @@ def _default_n8n_events_dict(default_val: bool = False) -> Dict[str, bool]:
  "vapi.tool_call": bool(default_val),
  "vapi.live_audit_tool_call": bool(default_val),
  "trigger.asmr_video": bool(default_val),
- "trigger.kie_kitten_video": bool(default_val)
+ "trigger.kie_kitten_video": bool(default_val),
+ "schedule.triggered": bool(default_val)
  }
 def _get_active_internal_api_key_token() -> str:
  with INTERNAL_API_LOCK:
@@ -729,6 +730,9 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
     explicit_trigger_events["trigger.kie_kitten_video"] = True
    if "post" in p_low and "comment" not in p_low and not explicit_trigger_events["trigger.asmr_video"] and not explicit_trigger_events["trigger.kie_kitten_video"]:
     explicit_trigger_events["post.scheduled"] = True
+  # 1b. Detect Schedule Trigger / Cron nodes so scheduled workflows never falsely bind to social/comment events
+  if "scheduletrigger" in n_type or n_type.endswith(".cron"):
+   explicit_trigger_events["schedule.triggered"] = True
   # 2. Detect IF node conditions (v1 & v2)
   if n_type.endswith(".if") or "if" in n_name.lower():
    conds = params.get("conditions")
@@ -918,11 +922,19 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
    seen_c.add(ck)
    unique_conds.append(c)
  primary_event = next((k for k, v in detected_events.items() if v), "comment.received")
+ detected_schedules: List[Dict[str, Any]] = []
+ try:
+  from services.automation_schedule_service import extract_schedule_triggers_from_workflow
+  detected_schedules = extract_schedule_triggers_from_workflow(wf_json)
+ except Exception:
+  detected_schedules = []
  return {
  "name": wf_name,
  "webhook_path": webhook_path,
  "events": detected_events,
  "primary_event": primary_event,
+ "schedules": detected_schedules,
+ "schedule_summary": ", ".join(s.get("label", "") for s in detected_schedules if s.get("label")),
  "detected_conditions": unique_conds,
  "target_endpoints": target_endpoints,
  "node_count": len(nodes)
@@ -1717,6 +1729,15 @@ def _build_dynamic_test_payload_for_workflow(event_type: str, wf_obj: Optional[D
    f_name = str(c["field"]).strip().lower()
    if f_name not in cond_map:
     cond_map[f_name] = str(c["value"]).strip()
+ if event_type == "schedule.triggered":
+  now_m = datetime.now(MANILA_TZ)
+  return {
+  "event": "schedule.triggered",
+  "trigger_source": "manual_automations_modal_test",
+  "scheduled_at_manila": now_m.strftime("%Y-%m-%d %I:%M:%S %p"),
+  "scheduled_at_iso": now_m.isoformat(),
+  "simulated_test": True
+  }
  if event_type == "email.received":
   _load_email_hub_state(force_cloud=False)
   email_accs = EMAIL_HUB_STATE.get("accounts") or []

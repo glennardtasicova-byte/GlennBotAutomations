@@ -625,6 +625,11 @@ def _start_scheduler_and_recovery_bg():
    scheduler.start()
   except Exception:
    pass
+ try:
+  from routers.automations_routes import sync_all_scheduled_automations_jobs
+  sync_all_scheduled_automations_jobs()
+ except Exception:
+  pass
  _startup_recover_recent_activity()
 threading.Thread(target=_start_scheduler_and_recovery_bg, daemon=True).start()
 if __name__ == "__main__":
