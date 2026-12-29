@@ -357,7 +357,7 @@
     renderVaultAdminFolderFilterBar();
     renderVaultFilesList();
     if (typeof fetchSavedSpreadsheets === 'function') {
-     fetchSavedSpreadsheets(true);
+     fetchSavedSpreadsheets(false, { syncGdrive: false });
     }
    } catch (e) {
     showToast('⚠️ ' + (e.message || 'Network error while uploading file to Google Drive.'));
@@ -397,7 +397,7 @@
       }
      }
      if (typeof fetchSavedSpreadsheets === 'function') {
-      fetchSavedSpreadsheets(true);
+      fetchSavedSpreadsheets(false, { syncGdrive: false });
      }
      showToast(`🗑️ ${data.message || 'Deleted file from Google Drive!'}`);
     } else {
@@ -1826,11 +1826,24 @@
     ssUpdateSyncBadgeStatus('Blank Worksheet • Select a file or click Save to Google Drive', 'neutral');
    }
   }
-  async function fetchSavedSpreadsheets(force = false) {
+  let _ssBgFollowupTimer = null;
+  async function fetchSavedSpreadsheets(force = false, options = {}) {
+   const opts = (options && typeof options === 'object') ? options : {};
+   const shouldSyncGdrive = (opts.syncGdrive !== undefined) ? Boolean(opts.syncGdrive) : Boolean(force);
+   window._gbInFlightPolls = window._gbInFlightPolls || {};
+   if (!force && window._gbInFlightPolls.spreadsheets) return;
+   window._gbInFlightPolls.spreadsheets = true;
+   // Show immediate loading indicator if dropdown has no items yet
+   const sel = document.getElementById('ss-saved-workbooks-select');
+   if (sel && (!Array.isArray(savedSpreadsheetsList) || savedSpreadsheetsList.length === 0)) {
+    sel.innerHTML = `<option value="" selected>⏳ Loading Spreadsheets...</option>`;
+   }
    try {
-    const res = await fetch(`/api/spreadsheets?force=${force ? 'true' : 'false'}&sync_gdrive=true&_ts=${Date.now()}`, {
-     cache: 'no-store'
-    });
+    const url = `/api/spreadsheets?force=${force ? 'true' : 'false'}&sync_gdrive=${shouldSyncGdrive ? 'true' : 'false'}&_ts=${Date.now()}`;
+    const fetcher = (typeof _gbFetchWithTimeout === 'function')
+     ? _gbFetchWithTimeout(url, { cache: 'no-store' }, shouldSyncGdrive ? 25000 : 8000)
+     : fetch(url, { cache: 'no-store' });
+    const res = await fetcher;
     const data = await res.json();
     if (data.status === 'success' && Array.isArray(data.workbooks)) {
      if ('is_admin' in data) spreadsheetsIsAdmin = Boolean(data.is_admin);
@@ -1846,9 +1859,24 @@
       }
      }
      updateSpreadsheetBadgesAndSelector();
+     // If backend kicked off a non-blocking Drive check in background, silently refresh dropdown once after 4.5s
+     if (!shouldSyncGdrive && !opts.isBgFollowup && data.bg_sync_started) {
+      if (_ssBgFollowupTimer) clearTimeout(_ssBgFollowupTimer);
+      _ssBgFollowupTimer = setTimeout(() => {
+       _ssBgFollowupTimer = null;
+       if (typeof activeTab !== 'undefined' && activeTab === 'spreadsheet' && !document.hidden) {
+        fetchSavedSpreadsheets(false, { syncGdrive: false, isBgFollowup: true });
+       }
+      }, 4500);
+     }
+    } else {
+     updateSpreadsheetBadgesAndSelector();
     }
    } catch (e) {
     console.warn('Could not fetch saved spreadsheets:', e);
+    updateSpreadsheetBadgesAndSelector();
+   } finally {
+    if (window._gbInFlightPolls) window._gbInFlightPolls.spreadsheets = false;
    }
   }
   function loadWorkbookObjectIntoEditor(wb) {
@@ -2028,7 +2056,7 @@
     renderSpreadsheetGrid();
     renderSpreadsheetSheetTabs();
     syncFormulaBarWithActiveCell();
-    fetchSavedSpreadsheets(true);
+    fetchSavedSpreadsheets(false, { syncGdrive: false });
    } else {
     renderSpreadsheetGrid();
     renderSpreadsheetSheetTabs();
@@ -2036,7 +2064,7 @@
     if (currentSpreadsheetWorkbook && currentSpreadsheetWorkbook.workbook_id) {
      syncActiveSpreadsheetFromGoogleDriveNow(false);
     } else {
-     fetchSavedSpreadsheets(true);
+     fetchSavedSpreadsheets(false, { syncGdrive: false });
     }
    }
   }

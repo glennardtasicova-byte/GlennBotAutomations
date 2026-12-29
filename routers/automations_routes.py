@@ -3654,105 +3654,135 @@ wait_for_completion: bool = False
     results.append({"status": "error", "error": str(exc)})
   return results
  return []
+_AUTOMATIONS_WF_VIEW_CACHE_LOCK = threading.Lock()
+_AUTOMATIONS_WF_VIEW_CACHE: Dict[str, Any] = {}
+
 @router.get("/api/automations/workflows")
-async def api_get_automations_canvas_workflows(request: Request):
+async def api_get_automations_canvas_workflows(
+ request: Request,
+ include_executions: bool = True,
+):
  """Returns all workflows saved in the In-Dashboard 'Automations' Canvas plus any imported n8n workflows."""
  from routers.internal_api_routes import _load_internal_api_state
  canvas_state = await run_in_threadpool(lambda: _load_automations_canvas_state(force_cloud=False))
  api_state = await run_in_threadpool(lambda: _load_internal_api_state(force_cloud=False))
- base_url = (get_dynamic_base_url(request=request, prefer_public=True) or "https://glennbot.2.29.196.54.sslip.io").rstrip("/")
+ base_url = (get_dynamic_base_url(request=request, prefer_public=True) or "https://app.glennardtasico.com").rstrip("/")
  if "onrender.com" in base_url.lower():
-  base_url = "https://glennbot.2.29.196.54.sslip.io"
+  base_url = "https://app.glennardtasico.com"
  live_base_api = f"{base_url}/api/v1"
- raw_canvas_wfs = list(canvas_state.get("workflows") or [])
- canvas_wfs: List[Dict[str, Any]] = []
- healed_any_render_url = False
- for cw in raw_canvas_wfs:
-  if not isinstance(cw, dict):
-   continue
-  cw_copy = copy.deepcopy(cw)
-  wf_json_obj = cw_copy.get("workflow_json")
-  if isinstance(wf_json_obj, dict):
-   orig_dump = json.dumps(wf_json_obj, ensure_ascii=False)
-   patched_wf = _auto_inject_credentials_into_workflow_json(wf_json_obj, live_base_api)
-   patched_dump = json.dumps(patched_wf, ensure_ascii=False)
-   if "onrender.com" in patched_dump.lower():
-    patched_dump = re.sub(
-     r"https?://[a-zA-Z0-9._-]*glennard-tasico[a-zA-Z0-9._-]*\.onrender\.com",
-     "https://glennard-tasico.2.29.196.54.sslip.io",
-     patched_dump,
-     flags=re.IGNORECASE,
-    )
-    patched_dump = re.sub(
-     r"https?://[a-zA-Z0-9._-]*onrender\.com",
-     base_url,
-     patched_dump,
-     flags=re.IGNORECASE,
-    )
-    try:
-     patched_wf = json.loads(patched_dump)
-    except Exception:
-     pass
-   cw_copy["workflow_json"] = patched_wf
-   if "onrender.com" in orig_dump.lower():
-    cw["workflow_json"] = patched_wf
-    healed_any_render_url = True
-  canvas_wfs.append(cw_copy)
- if healed_any_render_url:
-  await run_in_threadpool(lambda: _save_automations_canvas_state(sync_cloud=True))
- existing_ids = {str(w.get("id")) for w in canvas_wfs if isinstance(w, dict)}
- existing_slots = {_canonical_automation_slot(w) for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w)}
- # Also surface workflows from Internal API n8n list so user can load them into the Automations Canvas if desired
- for n8n_w in (api_state.get("n8n_workflows") or []):
-  if isinstance(n8n_w, dict) and isinstance(n8n_w.get("workflow_json"), dict) and n8n_w["workflow_json"].get("nodes"):
-   wid = str(n8n_w.get("id") or "")
-   wslot = _canonical_automation_slot(n8n_w)
-   if wslot and wslot in existing_slots:
-    continue
-   if wid and wid not in existing_ids:
-    patched = _auto_inject_credentials_into_workflow_json(n8n_w["workflow_json"], live_base_api)
-    canvas_wfs.append({
-    "id": wid,
-    "name": str(n8n_w.get("name") or patched.get("name") or "n8n Workflow"),
-    "active": bool(n8n_w.get("canvas_active", False)),
-    "events": n8n_w.get("events") or _analyze_n8n_workflow_json(patched).get("events") or {},
-    "detected_conditions": n8n_w.get("detected_conditions") or [],
-    "workflow_json": patched,
-    "updated_at": str(n8n_w.get("updated_at") or "")
-    })
-    if wslot:
-     existing_slots.add(wslot)
  sess = _get_authenticated_dashboard_session(request)
  is_admin_viewer = bool(sess and sess.get("is_admin"))
- if not is_admin_viewer:
-  redacted_wfs = []
-  for wf_item in canvas_wfs:
-   wf_c = dict(wf_item)
-   if isinstance(wf_c.get("workflow_json"), dict):
-    try:
-     dumped_wf = json.dumps(wf_c["workflow_json"])
-     dumped_wf = re.sub(r"gb_live_[A-Za-z0-9_\-]+", "gb_live_••••••••(admin-only)", dumped_wf)
-     wf_c["workflow_json"] = json.loads(dumped_wf)
-    except Exception:
-     pass
-   redacted_wfs.append(wf_c)
-  sanitized_execs = await run_in_threadpool(lambda: _get_merged_workflow_executions_sync(limit=60, for_public=True))
-  return {
-  "status": "success",
-  "read_only": True,
-  "base_api_url": live_base_api,
-  "active_api_key": "",
-  "workflows": redacted_wfs,
-  "execution_history": sanitized_execs
-  }
- merged_execs = await run_in_threadpool(lambda: _get_merged_workflow_executions_sync(limit=80, for_public=False))
+ active_key_tok = _get_active_internal_api_key_token() if is_admin_viewer else ""
+
+ raw_canvas_wfs = list(canvas_state.get("workflows") or [])
+ raw_n8n_wfs = list(api_state.get("n8n_workflows") or [])
+ wf_sig = "|".join([
+  str(canvas_state.get("_loaded_mtime") or 0),
+  str(len(raw_canvas_wfs)),
+  ",".join(f"{w.get('id','')}:{w.get('updated_at','')}:{w.get('active','')}" for w in raw_canvas_wfs if isinstance(w, dict)),
+  str(len(raw_n8n_wfs)),
+  live_base_api,
+  "admin" if is_admin_viewer else "public",
+  active_key_tok[:12],
+ ])
+ cached_workflows = None
+ with _AUTOMATIONS_WF_VIEW_CACHE_LOCK:
+  entry = _AUTOMATIONS_WF_VIEW_CACHE.get(wf_sig)
+  if entry and (time.time() - float(entry.get("ts") or 0.0)) < 15.0:
+   cached_workflows = entry.get("workflows")
+
+ if cached_workflows is None:
+  def _build_workflows_list() -> List[Dict[str, Any]]:
+   canvas_wfs: List[Dict[str, Any]] = []
+   healed_any_render_url = False
+   for cw in raw_canvas_wfs:
+    if not isinstance(cw, dict):
+     continue
+    cw_copy = dict(cw)
+    wf_json_obj = cw_copy.get("workflow_json")
+    if isinstance(wf_json_obj, dict):
+     orig_dump = json.dumps(wf_json_obj, ensure_ascii=False)
+     patched_wf = _auto_inject_credentials_into_workflow_json(wf_json_obj, live_base_api)
+     patched_dump = json.dumps(patched_wf, ensure_ascii=False)
+     if "onrender.com" in patched_dump.lower():
+      patched_dump = re.sub(
+       r"https?://[a-zA-Z0-9._-]*glennard-tasico[a-zA-Z0-9._-]*\.onrender\.com",
+       "https://glennardtasico.com",
+       patched_dump,
+       flags=re.IGNORECASE,
+      )
+      patched_dump = re.sub(
+       r"https?://[a-zA-Z0-9._-]*onrender\.com",
+       base_url,
+       patched_dump,
+       flags=re.IGNORECASE,
+      )
+      try:
+       patched_wf = json.loads(patched_dump)
+      except Exception:
+       pass
+     cw_copy["workflow_json"] = patched_wf
+     if "onrender.com" in orig_dump.lower():
+      cw["workflow_json"] = patched_wf
+      healed_any_render_url = True
+    canvas_wfs.append(cw_copy)
+   if healed_any_render_url:
+    # Never block the GET dropdown response on a synchronous Cloudinary upload
+    _schedule_debounced_automations_canvas_save(delay_seconds=0.8)
+   existing_ids = {str(w.get("id")) for w in canvas_wfs if isinstance(w, dict)}
+   existing_slots = {_canonical_automation_slot(w) for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w)}
+   for n8n_w in raw_n8n_wfs:
+    if isinstance(n8n_w, dict) and isinstance(n8n_w.get("workflow_json"), dict) and n8n_w["workflow_json"].get("nodes"):
+     wid = str(n8n_w.get("id") or "")
+     wslot = _canonical_automation_slot(n8n_w)
+     if wslot and wslot in existing_slots:
+      continue
+     if wid and wid not in existing_ids:
+      patched = _auto_inject_credentials_into_workflow_json(n8n_w["workflow_json"], live_base_api)
+      canvas_wfs.append({
+      "id": wid,
+      "name": str(n8n_w.get("name") or patched.get("name") or "n8n Workflow"),
+      "active": bool(n8n_w.get("canvas_active", False)),
+      "events": n8n_w.get("events") or _analyze_n8n_workflow_json(patched).get("events") or {},
+      "detected_conditions": n8n_w.get("detected_conditions") or [],
+      "workflow_json": patched,
+      "updated_at": str(n8n_w.get("updated_at") or "")
+      })
+      if wslot:
+       existing_slots.add(wslot)
+   if not is_admin_viewer:
+    redacted_wfs = []
+    for wf_item in canvas_wfs:
+     wf_c = dict(wf_item)
+     if isinstance(wf_c.get("workflow_json"), dict):
+      try:
+       dumped_wf = json.dumps(wf_c["workflow_json"])
+       dumped_wf = re.sub(r"gb_live_[A-Za-z0-9_\-]+", "gb_live_••••••••(admin-only)", dumped_wf)
+       wf_c["workflow_json"] = json.loads(dumped_wf)
+      except Exception:
+       pass
+     redacted_wfs.append(wf_c)
+    return redacted_wfs
+   return canvas_wfs
+
+  cached_workflows = await run_in_threadpool(_build_workflows_list)
+  with _AUTOMATIONS_WF_VIEW_CACHE_LOCK:
+   if len(_AUTOMATIONS_WF_VIEW_CACHE) > 8:
+    _AUTOMATIONS_WF_VIEW_CACHE.clear()
+   _AUTOMATIONS_WF_VIEW_CACHE[wf_sig] = {"ts": time.time(), "workflows": cached_workflows}
+
+ exec_history: List[Dict[str, Any]] = []
+ if include_executions:
+  exec_history = await run_in_threadpool(
+   lambda: _get_merged_workflow_executions_sync(limit=80 if is_admin_viewer else 60, for_public=not is_admin_viewer)
+  )
  return {
  "status": "success",
- "read_only": False,
+ "read_only": not is_admin_viewer,
  "base_api_url": live_base_api,
- "active_api_key": _get_active_internal_api_key_token(),
- "workflows": canvas_wfs,
- "execution_history": merged_execs
+ "active_api_key": active_key_tok if is_admin_viewer else "",
+ "workflows": cached_workflows,
+ "execution_history": exec_history
  }
 
 @router.get("/api/automations/executions")

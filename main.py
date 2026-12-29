@@ -613,6 +613,13 @@ def _start_scheduler_and_recovery_bg():
     break
  except Exception:
   pass
+ try:
+  from routers.automations_routes import _load_automations_canvas_state
+  from routers.internal_api_routes import _load_internal_api_state
+  _load_automations_canvas_state(force_cloud=False)
+  _load_internal_api_state(force_cloud=False)
+ except Exception:
+  pass
  if not scheduler.running:
   try:
    scheduler.start()

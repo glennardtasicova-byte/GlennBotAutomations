@@ -417,6 +417,79 @@ class TestDashboardBadgeCountsAndLazyPerf(unittest.TestCase):
         self.assertIn("window._gbBadgeMutationTs.messages = Date.now();", js_inbox)
         self.assertIn("const pollStartedAt = Date.now();", js_main)
 
+    def test_spreadsheet_fast_path_skips_blocking_gdrive_and_enforces_rbac(self):
+        import routers.spreadsheet_routes as sr
+
+        fake_store = {
+            "loaded": True,
+            "workbooks": [
+                {"workbook_id": "wb_admin", "title": "Script.xlsx", "owner_scope": "", "sheets": [{"name": "Sheet1", "cells": {}}]},
+                {"workbook_id": "wb_tenant", "title": "Tenant.xlsx", "owner_scope": "tenant_a", "sheets": [{"name": "Sheet1", "cells": {}}]},
+            ],
+        }
+        with patch.object(sr, "_resolve_drive_owner_scope", return_value=("", True)), \
+             patch.object(sr, "_load_spreadsheets_store", return_value=fake_store), \
+             patch.object(sr, "_trigger_background_spreadsheets_gdrive_sync", return_value=True) as mock_bg, \
+             patch.object(sr, "_discover_all_admin_drive_scopes", side_effect=AssertionError("Must NOT block on Drive folder discovery!")) as _, \
+             patch.object(sr, "_sync_spreadsheets_with_gdrive_and_vault", side_effect=AssertionError("Must NOT block on Drive sync!")) as _:
+            res_admin = asyncio.run(sr.api_list_spreadsheets(_DummyRequest(), force=False, sync_gdrive=False))
+        self.assertEqual(res_admin["status"], "success")
+        self.assertTrue(res_admin["cached_fast"])
+        self.assertTrue(res_admin["bg_sync_started"])
+        self.assertEqual(res_admin["count"], 2)
+        mock_bg.assert_called_once()
+
+        # Non-admin tenant must only see their own workbook on fast path
+        with patch.object(sr, "_resolve_drive_owner_scope", return_value=("tenant_a", False)), \
+             patch.object(sr, "_load_spreadsheets_store", return_value=fake_store), \
+             patch.object(sr, "_trigger_background_spreadsheets_gdrive_sync", return_value=False):
+            res_tenant = asyncio.run(sr.api_list_spreadsheets(_DummyRequest(), force=False, sync_gdrive=False))
+        self.assertEqual(res_tenant["status"], "success")
+        self.assertEqual(res_tenant["count"], 1)
+        self.assertEqual(res_tenant["workbooks"][0]["workbook_id"], "wb_tenant")
+
+    def test_automations_workflows_fast_path_skips_executions_and_redacts_for_non_admin(self):
+        import routers.automations_routes as ar
+        import routers.internal_api_routes as iar
+
+        fake_canvas = {
+            "loaded": True,
+            "_loaded_mtime": 1700000001.0,
+            "workflows": [
+                {
+                    "id": "wf_fast_1",
+                    "name": "Demo Fast Workflow",
+                    "active": True,
+                    "updated_at": "2026-12-29",
+                    "workflow_json": {
+                        "name": "Demo Fast Workflow",
+                        "nodes": [{"name": "HTTP", "type": "n8n-nodes-base.httpRequest", "parameters": {"url": "https://app.glennardtasico.com/api/v1/test", "headerParameters": {"parameters": [{"name": "X-API-Key", "value": "gb_live_secret_token_123"}]}}}],
+                        "connections": {},
+                    },
+                }
+            ],
+        }
+        with patch.object(ar, "_load_automations_canvas_state", return_value=fake_canvas), \
+             patch.object(iar, "_load_internal_api_state", return_value={"n8n_workflows": []}), \
+             patch.object(ar, "_get_authenticated_dashboard_session", return_value={"is_admin": False}), \
+             patch.object(ar, "_get_merged_workflow_executions_sync", side_effect=AssertionError("Must NOT load execution traces when include_executions=False!")):
+            res = asyncio.run(ar.api_get_automations_canvas_workflows(_DummyRequest(), include_executions=False))
+        self.assertEqual(res["status"], "success")
+        self.assertTrue(res["read_only"])
+        self.assertEqual(res["execution_history"], [])
+        self.assertEqual(len(res["workflows"]), 1)
+        self.assertNotIn("gb_live_secret_token_123", json.dumps(res["workflows"]))
+
+        # Verify frontend calls fast paths with loading indicators
+        with open(os.path.join(ROOT_DIR, "static/js/app_files_sheets_sms.js"), "r", encoding="utf-8") as f:
+            js_main = f.read()
+        with open(os.path.join(ROOT_DIR, "static/js/app_automations.js"), "r", encoding="utf-8") as f:
+            js_auto = f.read()
+        self.assertIn("fetchSavedSpreadsheets(false, { syncGdrive: false })", js_main)
+        self.assertIn("⏳ Loading Spreadsheets...", js_main)
+        self.assertIn("/api/automations/workflows?include_executions=false", js_auto)
+        self.assertIn("⏳ Loading Workflows...", js_auto)
+
 
 if __name__ == "__main__":
     unittest.main()

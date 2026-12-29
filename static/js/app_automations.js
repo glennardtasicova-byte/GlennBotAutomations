@@ -89,27 +89,61 @@
   }
   let automationsCanvasLivePollTimer = null;
   let automationsCanvasLastSeenExecId = '';
-   async function initAutomationsCanvasView() {
-   try {
-    const res = await fetch('/api/automations/workflows');
-    const data = await res.json();
-    if (data.status === 'success') {
-     automationsCanvasServerReadOnly = Boolean(data.read_only);
-     automationsCanvasSavedWorkflows = Array.isArray(data.workflows) ? data.workflows : [];
-     automationsCanvasExecutionHistory = Array.isArray(data.execution_history) ? data.execution_history : [];
-     if (automationsCanvasExecutionHistory.length > 0) {
-      automationsCanvasLastSeenExecId = String(automationsCanvasExecutionHistory[0].execution_id || '');
+  let _automationsWorkflowsInitInFlight = false;
+  let _automationsWorkflowsRetryTimer = null;
+   async function initAutomationsCanvasView(isRetry = false) {
+   const sel = document.getElementById('auto-canvas-saved-wf-select');
+   if (sel && (!Array.isArray(automationsCanvasSavedWorkflows) || automationsCanvasSavedWorkflows.length === 0)) {
+    sel.innerHTML = `<option value="">⏳ Loading Workflows...</option>`;
+   }
+   if (!_automationsWorkflowsInitInFlight) {
+    _automationsWorkflowsInitInFlight = true;
+    try {
+     const url = `/api/automations/workflows?include_executions=false&_ts=${Date.now()}`;
+     const fetcher = (typeof _gbFetchWithTimeout === 'function')
+      ? _gbFetchWithTimeout(url, { cache: 'no-store' }, 10000)
+      : fetch(url, { cache: 'no-store' });
+     const res = await fetcher;
+     const data = await res.json();
+     if (data && data.status === 'success') {
+      automationsCanvasServerReadOnly = Boolean(data.read_only);
+      automationsCanvasSavedWorkflows = Array.isArray(data.workflows) ? data.workflows : [];
+      if (Array.isArray(data.execution_history) && data.execution_history.length > 0) {
+       automationsCanvasExecutionHistory = data.execution_history;
+       automationsCanvasLastSeenExecId = String(automationsCanvasExecutionHistory[0].execution_id || '');
+      }
+      renderAutomationsSavedWorkflowSelect();
+      renderAutomationsExecutionHistoryPane();
+      renderAutomationsExecutionsLeftSidebar();
+      if (_automationsWorkflowsRetryTimer) {
+       clearTimeout(_automationsWorkflowsRetryTimer);
+       _automationsWorkflowsRetryTimer = null;
+      }
+     } else {
+      renderAutomationsSavedWorkflowSelect();
      }
+    } catch (e) {
+     console.warn('Automations canvas init warning:', e);
      renderAutomationsSavedWorkflowSelect();
-     renderAutomationsExecutionHistoryPane();
-     renderAutomationsExecutionsLeftSidebar();
+     // Auto-retry once quickly if initial load hit a transient error while empty
+     if (!isRetry && (!Array.isArray(automationsCanvasSavedWorkflows) || automationsCanvasSavedWorkflows.length === 0)) {
+      if (_automationsWorkflowsRetryTimer) clearTimeout(_automationsWorkflowsRetryTimer);
+      _automationsWorkflowsRetryTimer = setTimeout(() => {
+       _automationsWorkflowsRetryTimer = null;
+       if (typeof activeTab !== 'undefined' && activeTab === 'automations') {
+        initAutomationsCanvasView(true);
+       }
+      }, 1500);
+     }
+    } finally {
+     _automationsWorkflowsInitInFlight = false;
     }
-   } catch (e) {
-    console.warn('Automations canvas init warning:', e);
    }
    applyAutomationsCanvasReadOnlyUI();
    syncAutomationsViewModeUI();
    renderAutomationsCanvasAll();
+   // Hydrate execution logs asynchronously without delaying the workflow dropdown!
+   pollAutomationsCanvasLiveExecutions(true);
    if (!automationsCanvasLivePollTimer) {
     automationsCanvasLivePollTimer = setInterval(pollAutomationsCanvasLiveExecutions, 2000);
    }

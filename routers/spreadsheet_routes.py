@@ -3459,13 +3459,95 @@ def _with_workbook_folder_meta(wb: Dict[str, Any]) -> Dict[str, Any]:
  out["folder_name"] = sc if sc else "Root"
  return out
 
+_BG_SPREADSHEET_SYNC_LOCK = threading.Lock()
+_BG_SPREADSHEET_SYNC_LAST_TS: Dict[str, float] = {}
+_BG_SPREADSHEET_SYNC_RUNNING: Set[str] = set()
+
+def _trigger_background_spreadsheets_gdrive_sync(
+ owner_scope: str,
+ is_admin: bool,
+ min_interval_sec: float = 45.0,
+) -> bool:
+ """
+ Fires a non-blocking, deduplicated background Google Drive sync for spreadsheets so
+ opening the Spread Sheet dropdown returns cached/PostgreSQL workbooks in <5ms while
+ Drive updates still sync fresh in the background.
+ """
+ if not is_gdrive_authorized():
+  return False
+ key = "__admin_all__" if is_admin else f"scope:{owner_scope}"
+ now_ts = time.time()
+ with _BG_SPREADSHEET_SYNC_LOCK:
+  if key in _BG_SPREADSHEET_SYNC_RUNNING:
+   return False
+  last_ts = float(_BG_SPREADSHEET_SYNC_LAST_TS.get(key) or 0.0)
+  if (now_ts - last_ts) < min_interval_sec:
+   return False
+  _BG_SPREADSHEET_SYNC_RUNNING.add(key)
+  _BG_SPREADSHEET_SYNC_LAST_TS[key] = now_ts
+
+ def _bg_worker():
+  try:
+   if is_admin:
+    all_scopes = _discover_all_admin_drive_scopes(include_gdrive=True)
+    for sc in all_scopes:
+     try:
+      _sync_spreadsheets_with_gdrive_and_vault(force_gdrive_check=True, owner_scope=sc)
+     except Exception:
+      pass
+   else:
+    _sync_spreadsheets_with_gdrive_and_vault(force_gdrive_check=True, owner_scope=owner_scope)
+  except Exception:
+   pass
+  finally:
+   with _BG_SPREADSHEET_SYNC_LOCK:
+    _BG_SPREADSHEET_SYNC_RUNNING.discard(key)
+    _BG_SPREADSHEET_SYNC_LAST_TS[key] = time.time()
+
+ threading.Thread(target=_bg_worker, daemon=True).start()
+ return True
+
 @router.get("/api/spreadsheets")
 async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdrive: bool = True):
  owner_scope, is_admin = _resolve_drive_owner_scope(request)
  if owner_scope == "__unauthenticated__":
   return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
  def _sync_list():
-  _load_spreadsheets_store(force_cloud=False)
+  sp_store = _load_spreadsheets_store(force_cloud=False)
+  # FAST PATH (<5ms): return workbooks immediately from RAM/PostgreSQL without blocking on Google Drive HTTP calls
+  if not force and not sync_gdrive:
+   raw_all = [
+    w for w in list((sp_store or {}).get("workbooks") or [])
+    if isinstance(w, dict) and not _is_unsaved_legacy_default_workbook(w)
+   ]
+   filtered_wbs: List[Dict[str, Any]] = []
+   seen_wids: Set[str] = set()
+   for w in raw_all:
+    if not is_admin and _record_owner_scope(w) != owner_scope:
+     continue
+    wid = str(w.get("workbook_id") or w.get("file_id") or "")
+    if wid and wid in seen_wids:
+     continue
+    if wid:
+     seen_wids.add(wid)
+    filtered_wbs.append(_with_workbook_folder_meta(w))
+   bg_started = _trigger_background_spreadsheets_gdrive_sync(
+    owner_scope=owner_scope,
+    is_admin=is_admin,
+    min_interval_sec=45.0,
+   )
+   return {
+    "status": "success",
+    "count": len(filtered_wbs),
+    "cached_fast": True,
+    "bg_sync_started": bg_started,
+    "synced_with_gdrive": is_gdrive_authorized(),
+    "gdrive_folder_name": GOOGLE_DRIVE_FOLDER_NAME if is_admin else _get_folder_label_for_scope(owner_scope),
+    "drive_subfolder": "" if is_admin else owner_scope,
+    "is_admin": is_admin,
+    "changed": False,
+    "workbooks": filtered_wbs,
+   }
   _load_files_vault_store(force_cloud=False)
   if is_admin:
    all_scopes = _discover_all_admin_drive_scopes(include_gdrive=bool(force or sync_gdrive))
