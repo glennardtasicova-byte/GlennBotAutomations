@@ -907,6 +907,7 @@ def _build_registered_user_isolated_response(path: str, method: str, has_own_zer
  "/api/oauth/email/",
  "/api/contacts",
  "/api/oauth/google-contacts/",
+ "/api/dashboard/",
  )
  if any(p.startswith(bp) for bp in bypass_prefixes):
   return None
@@ -3127,3 +3128,243 @@ def _test_outbound_n8n_webhook_sync(body: Dict[str, Any]):
  "message": f"Failed to reach n8n Webhook URL: {res.get('error') or res.get('reason')}",
  "result": res
  }, status_code=400)
+
+
+# ==============================================================================
+# --- LIGHTWEIGHT LIVE DASHBOARD BADGE COUNTS (ZERO HEAVY PAYLOADS / LAZY UI) ---
+# ==============================================================================
+def _compute_dashboard_badge_counts_snapshot(
+ request: Request,
+ since_email_seq: int = -1,
+ active_email_account_id: str = "",
+) -> Dict[str, Any]:
+ """
+ Pure in-memory / lightweight SQL count snapshot for all sidebar badges & live unread indicators.
+ Strictly enforces multi-tenant RBAC isolation without executing external Google Drive/Zernio/Composio HTTP calls.
+ """
+ sess = _get_authenticated_dashboard_session(request)
+ if not sess:
+  return {"status": "error", "authenticated": False, "message": "Authentication required."}
+
+ is_admin = bool(sess.get("is_admin"))
+ role = str(sess.get("role") or "").strip().lower()
+ caller_scope = _resolve_composio_owner_scope(request)
+
+ # Determine if registered non-admin user has isolated Zernio/Social scope
+ has_own_zernio_key = True
+ if role == "registered" and not is_admin:
+  try:
+   uname_key = str(sess.get("username") or sess.get("email") or "").strip()
+   own_keys = _get_registered_user_zernio_keys(uname_key) if "_get_registered_user_zernio_keys" in globals() else []
+   has_own_zernio_key = bool(own_keys)
+  except Exception:
+   has_own_zernio_key = False
+ is_social_isolated = (role == "registered" and not is_admin and not has_own_zernio_key)
+
+ queue_count = 0
+ comments_unread = 0
+ comments_total = 0
+ messages_unread = 0
+ messages_total = 0
+ social_accounts_count = 0
+
+ if not is_social_isolated:
+  # 1. Cached Connected Social Accounts count (no forced remote sync)
+  connected_items: List[Dict[str, Any]] = []
+  try:
+   cached_accs = CONNECTED_ACCOUNTS_CACHE.get("items") if isinstance(CONNECTED_ACCOUNTS_CACHE, dict) else None
+   if isinstance(cached_accs, list) and len(cached_accs) > 0:
+    connected_items = list(cached_accs)
+   else:
+    connected_items = list(refresh_connected_accounts_cache(force=False) or [])
+  except Exception:
+   connected_items = []
+  social_accounts_count = len(connected_items)
+  connected_by_acc_id = {str(a.get("account_id") or "") for a in connected_items if a.get("account_id")}
+
+  # 2. Scheduled Queue count (fast lightweight SQL count)
+  try:
+   with db_engine.connect() as conn:
+    q_row = conn.execute(
+     text("SELECT COUNT(*) FROM glennbot_scheduled_posts WHERE id NOT LIKE 'post_ext_%'")
+    ).scalar()
+    queue_count = int(q_row or 0)
+  except Exception:
+   queue_count = 0
+
+  # 3. Comments unread & total from in-memory store (zero blocking external calls)
+  try:
+   if not CLOUDINARY_COMMENTS_STORE.get("loaded"):
+    load_comments_store_from_cloudinary()
+   posts_store = CLOUDINARY_COMMENTS_STORE.get("posts") or {}
+   seen_c_ids: set = set()
+   try:
+    from routers.comment_actions_routes import _get_cached_seen_comments_ids
+    seen_c_ids = _get_cached_seen_comments_ids(ttl_sec=5.0) or set()
+   except Exception:
+    seen_c_ids = set()
+   seen_global: set = set()
+   for p_entry in list(posts_store.values()):
+    if not isinstance(p_entry, dict):
+     continue
+    c_map = p_entry.get("comments") or {}
+    if not isinstance(c_map, dict):
+     continue
+    for cid, c_obj in list(c_map.items()):
+     if not isinstance(c_obj, dict) or cid in seen_global:
+      continue
+     seen_global.add(cid)
+     comments_total += 1
+     is_parent_read = bool(c_obj.get("is_read")) or (str(cid) in seen_c_ids)
+     if not is_parent_read:
+      comments_unread += 1
+     for rep in (c_obj.get("replies") or []):
+      if isinstance(rep, dict) and not rep.get("is_own"):
+       rid = str(rep.get("id") or "")
+       if rid and rid not in seen_c_ids and not rep.get("is_read"):
+        comments_unread += 1
+  except Exception:
+   pass
+
+  # 4. Messages unread & total from in-memory store (zero blocking external calls)
+  try:
+   if not CLOUDINARY_MESSAGES_STORE.get("loaded"):
+    load_messages_store_from_cloudinary()
+   # Keep backend message sync warm without blocking this request (max once every 15s)
+   last_msg_sync = float(CLOUDINARY_MESSAGES_STORE.get("last_synced") or 0.0)
+   if (time.time() - last_msg_sync) >= 15.0 and not MESSAGES_SYNC_LOCK.locked():
+    try:
+     BG_SYNC_EXECUTOR.submit(sync_all_messages_to_cloudinary, False)
+    except Exception:
+     pass
+   seen_conv_map: Dict[str, str] = {}
+   try:
+    from routers.messages_routes import _get_cached_seen_messages_map, _msg_iso_to_epoch
+    seen_conv_map = _get_cached_seen_messages_map(ttl_sec=5.0) or {}
+   except Exception:
+    _msg_iso_to_epoch = None
+   convs_store = CLOUDINARY_MESSAGES_STORE.get("conversations") or {}
+   for ckey, c_obj in list(convs_store.items()):
+    if not isinstance(c_obj, dict) or c_obj.get("hidden"):
+     continue
+    c_acc_id = str(c_obj.get("account_id") or "").strip()
+    if connected_by_acc_id and c_acc_id and c_acc_id not in connected_by_acc_id:
+     continue
+    messages_total += 1
+    is_read = bool(c_obj.get("is_read"))
+    if not is_read and seen_conv_map and _msg_iso_to_epoch:
+     last_seen = seen_conv_map.get(ckey) or seen_conv_map.get(str(c_obj.get("conversation_id") or "")) or ""
+     if last_seen and _msg_iso_to_epoch(c_obj.get("updated_iso") or "") <= _msg_iso_to_epoch(last_seen):
+      is_read = True
+    if not is_read:
+     messages_unread += max(1, int(c_obj.get("unread_count") or 1))
+  except Exception:
+   pass
+
+ # 5. Email accounts, cached unread count & realtime webhook events (tenant-scoped)
+ email_accounts_count = 0
+ email_unread = 0
+ email_latest_seq = 0
+ email_events: List[Dict[str, Any]] = []
+ try:
+  from routers.email_accounts_routes import _load_email_hub_state
+  _load_email_hub_state()
+  scoped_email_accs = [
+   a for a in (EMAIL_HUB_STATE.get("accounts") or [])
+   if _account_belongs_to_owner_scope(a, caller_scope)
+  ]
+  email_accounts_count = len(scoped_email_accs)
+  allowed_acc_ids = {str(a.get("id") or "") for a in scoped_email_accs if a.get("id")}
+  target_email_acc = str(active_email_account_id or "").strip()
+  if target_email_acc and target_email_acc not in allowed_acc_ids:
+   target_email_acc = ""
+  if not target_email_acc and scoped_email_accs:
+   target_email_acc = str(scoped_email_accs[0].get("id") or "")
+  msg_cache = EMAIL_HUB_STATE.get("messages_cache") or {}
+  if isinstance(msg_cache, dict) and target_email_acc:
+   # Match cached inbox messages for target account
+   for c_key, c_val in list(msg_cache.items()):
+    if not isinstance(c_key, str):
+     continue
+    if c_key.startswith(f"{target_email_acc}:inbox") or c_key == f"{target_email_acc}::inbox":
+     msgs_list = c_val.get("messages") if isinstance(c_val, dict) else (c_val if isinstance(c_val, list) else [])
+     if isinstance(msgs_list, list):
+      email_unread = sum(1 for m in msgs_list if isinstance(m, dict) and (m.get("is_unread") or m.get("unread")))
+      break
+  email_latest_seq = int(EMAIL_HUB_STATE.get("realtime_seq") or 0)
+  clean_since = int(since_email_seq if since_email_seq is not None else -1)
+  if clean_since >= 0:
+   email_events = [
+    e for e in list(EMAIL_HUB_STATE.get("realtime_events") or [])
+    if int(e.get("seq") or 0) > clean_since and str(e.get("account_id") or "") in allowed_acc_ids
+   ]
+ except Exception:
+  pass
+
+ # 6. Contacts count (tenant-scoped, pure memory/DB)
+ contacts_count = 0
+ try:
+  from routers.contacts_routes import _load_crm_contacts_state, _contact_matches_caller_scope
+  all_contacts = _load_crm_contacts_state(force_cloud=False) or []
+  contacts_count = sum(1 for c in all_contacts if _contact_matches_caller_scope(c, caller_scope))
+ except Exception:
+  contacts_count = 0
+
+ # 7. Files & Spreadsheets counts (tenant-scoped, pure memory/DB — ZERO Google Drive network calls)
+ files_count = 0
+ spreadsheets_count = 0
+ try:
+  from routers.files_routes import _resolve_drive_owner_scope, _load_files_vault_store, _record_owner_scope
+  drive_scope, drive_is_admin = _resolve_drive_owner_scope(request)
+  if drive_scope != "__unauthenticated__":
+   f_store = _load_files_vault_store(force_cloud=False) or {}
+   all_files = f_store.get("files") or []
+   if drive_is_admin:
+    files_count = len(all_files)
+   else:
+    files_count = sum(1 for f in all_files if _record_owner_scope(f) == drive_scope)
+   from routers.spreadsheet_routes import _load_spreadsheets_store
+   s_store = _load_spreadsheets_store(force_cloud=False) or {}
+   all_wbs = s_store.get("workbooks") or []
+   if drive_is_admin:
+    spreadsheets_count = len(all_wbs)
+   else:
+    spreadsheets_count = sum(1 for w in all_wbs if _record_owner_scope(w) == drive_scope)
+ except Exception:
+  pass
+
+ return {
+  "status": "success",
+  "isolated": is_social_isolated,
+  "queue_count": queue_count,
+  "comments_unread": comments_unread,
+  "comments_total": comments_total,
+  "messages_unread": messages_unread,
+  "messages_total": messages_total,
+  "email_accounts_count": email_accounts_count,
+  "email_unread": email_unread,
+  "email_latest_seq": email_latest_seq,
+  "email_events": email_events,
+  "contacts_count": contacts_count,
+  "files_count": files_count,
+  "spreadsheets_count": spreadsheets_count,
+  "social_accounts_count": social_accounts_count,
+  "ts": int(time.time()),
+ }
+
+
+@router.get("/api/dashboard/badge-counts")
+def api_get_dashboard_badge_counts(
+ request: Request,
+ since_email_seq: int = -1,
+ active_email_account_id: str = "",
+):
+ result = _compute_dashboard_badge_counts_snapshot(
+  request=request,
+  since_email_seq=since_email_seq,
+  active_email_account_id=active_email_account_id,
+ )
+ if result.get("authenticated") is False:
+  return JSONResponse(result, status_code=401)
+ return result
+

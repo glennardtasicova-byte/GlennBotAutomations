@@ -43,7 +43,7 @@ class TestLogoutHardReload(unittest.TestCase):
         normal_headers = {k.lower(): v for k, v in normal.headers.items()}
         self.assertIn("no-store", normal_headers.get("cache-control", ""))
         self.assertNotIn("_hr_", normal.text)
-        self.assertIn("app_files_sheets_sms.js?v=20261227_hard_logout_v1", normal.text)
+        self.assertIn("app_files_sheets_sms.js?v=20261228_lazy_perf_v1", normal.text)
 
         # Hard-reload request appends sanitized _hr_<ts> to all CSS/JS assets
         hr = self.client.get('/?_hard_reload=1766899999000"><script>alert(1)</script>')
@@ -51,8 +51,8 @@ class TestLogoutHardReload(unittest.TestCase):
         hr_headers = {k.lower(): v for k, v in hr.headers.items()}
         self.assertIn("no-store", hr_headers.get("cache-control", ""))
         self.assertEqual(hr_headers.get("pragma"), "no-cache")
-        self.assertIn("style.css?v=20261216_hr_1766899999000scriptalert", hr.text)
-        self.assertIn("app_files_sheets_sms.js?v=20261227_hard_logout_v1_hr_1766899999000scriptalert", hr.text)
+        self.assertIn("style.css?v=20261228_perf_v1_hr_1766899999000scriptalert", hr.text)
+        self.assertIn("app_files_sheets_sms.js?v=20261228_lazy_perf_v1_hr_1766899999000scriptalert", hr.text)
         self.assertNotIn("<script>alert(1)</script>", hr.text)
 
     def test_03_hard_reloaded_static_asset_sets_no_store_cache_control(self):

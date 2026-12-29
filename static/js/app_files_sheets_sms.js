@@ -1979,25 +1979,32 @@
     if (syncIcon) syncIcon.classList.remove('fa-spin');
    }
   }
+  function _isSpreadsheetTabVisibleForAutoSync() {
+   if (document.hidden) return false;
+   if (typeof window !== 'undefined' && window.gbActivePopoutMode === 'spreadsheet') return true;
+   if (typeof activeTab !== 'undefined' && activeTab !== 'spreadsheet') return false;
+   return true;
+  }
   function startSpreadsheetLiveAutoSyncPoller() {
    if (!ssFocusListenersAttached) {
     ssFocusListenersAttached = true;
     window.addEventListener('focus', () => {
-     if (currentSpreadsheetWorkbook && currentSpreadsheetWorkbook.workbook_id) {
+     if (_isSpreadsheetTabVisibleForAutoSync() && currentSpreadsheetWorkbook && currentSpreadsheetWorkbook.workbook_id) {
       syncActiveSpreadsheetFromGoogleDriveNow(false);
      }
     });
     document.addEventListener('visibilitychange', () => {
-     if (document.visibilityState === 'visible' && currentSpreadsheetWorkbook && currentSpreadsheetWorkbook.workbook_id) {
+     if (document.visibilityState === 'visible' && _isSpreadsheetTabVisibleForAutoSync() && currentSpreadsheetWorkbook && currentSpreadsheetWorkbook.workbook_id) {
       syncActiveSpreadsheetFromGoogleDriveNow(false);
      }
     });
    }
    if (ssAutoSyncPullInterval) return;
    ssAutoSyncPullInterval = setInterval(() => {
+    if (!_isSpreadsheetTabVisibleForAutoSync()) return;
     if (!currentSpreadsheetWorkbook || !currentSpreadsheetWorkbook.workbook_id) return;
     syncActiveSpreadsheetFromGoogleDriveNow(false);
-   }, 2000);
+   }, 2500);
   }
   function scheduleSpreadsheetAutoSyncToGoogleDrive(immediate = false) {
    ssLocalEditVersion++;
@@ -4012,23 +4019,191 @@
     }
     return;
    }
-   // Full Dashboard Mode: Initialize real-time email webhook sequence baseline
-   await pollRealtimeEmailWebhookEvents();
-   // Load initial dashboard data in parallel so Analytics, Comments, Messages, Email, Contacts, Files, and Spread Sheet never block each other
-   fetchAnalyticsData(false);
-   fetchEmailAccounts(false);
-   fetchCrmContacts(false);
-   fetchVaultFiles(false);
-   fetchSavedSpreadsheets(false);
-   await Promise.allSettled([
-    fetchSocialAccounts(),
-    fetchScheduledPosts(),
-    fetchComments(false),
-    fetchConversations(false)
-   ]);
+   // Full Dashboard Mode (Lazy Tab Architecture):
+   // 1. Fetch ultra-lightweight live badge counts in 1 fast call so ALL sidebar badges stay 100% live immediately.
+   // 2. Only load full payload for the currently visible activeTab (default: 'scheduler'); other tabs lazy-load on click via switchTab().
+   const currentActiveTab = (typeof activeTab !== 'undefined' && activeTab) ? String(activeTab) : 'scheduler';
+   const activeTabBootPromises = [
+    pollDashboardBadgeCounts(true)
+   ];
+   if (currentActiveTab === 'scheduler') {
+    if (typeof fetchSocialAccounts === 'function') activeTabBootPromises.push(fetchSocialAccounts());
+   } else if (currentActiveTab === 'queue') {
+    if (typeof fetchScheduledPosts === 'function') activeTabBootPromises.push(fetchScheduledPosts());
+    if (typeof fetchSocialAccounts === 'function') activeTabBootPromises.push(fetchSocialAccounts());
+   } else if (currentActiveTab === 'calendar') {
+    if (typeof fetchScheduledPosts === 'function') activeTabBootPromises.push(fetchScheduledPosts());
+    if (typeof fetchSocialAccounts === 'function') activeTabBootPromises.push(fetchSocialAccounts());
+    if (typeof fetchComposioCalendarAccounts === 'function') activeTabBootPromises.push(fetchComposioCalendarAccounts(false));
+    if (typeof fetchComposioCalendarEvents === 'function') activeTabBootPromises.push(fetchComposioCalendarEvents(false));
+   } else if (currentActiveTab === 'comments') {
+    if (typeof fetchComments === 'function') activeTabBootPromises.push(fetchComments(false));
+   } else if (currentActiveTab === 'messages') {
+    if (typeof fetchConversations === 'function') activeTabBootPromises.push(fetchConversations(false));
+   } else if (currentActiveTab === 'email') {
+    if (typeof initEmailTabView === 'function') activeTabBootPromises.push(Promise.resolve(initEmailTabView()));
+   } else if (currentActiveTab === 'analytics') {
+    if (typeof fetchAnalyticsData === 'function') activeTabBootPromises.push(fetchAnalyticsData(false));
+   } else if (currentActiveTab === 'contacts') {
+    if (typeof initContactsTabView === 'function') activeTabBootPromises.push(Promise.resolve(initContactsTabView()));
+   } else if (currentActiveTab === 'files') {
+    if (typeof fetchVaultFiles === 'function') activeTabBootPromises.push(fetchVaultFiles(false));
+   } else if (currentActiveTab === 'spreadsheet') {
+    if (typeof initSpreadsheetView === 'function') activeTabBootPromises.push(Promise.resolve(initSpreadsheetView()));
+   } else {
+    if (typeof fetchSocialAccounts === 'function') activeTabBootPromises.push(fetchSocialAccounts());
+   }
+   await Promise.allSettled(activeTabBootPromises);
    // Re-sync active popout view after fresh data arrives
    if (isPopoutWindow && typeof applyGlennBotPopoutModeIfPresent === 'function') {
     await applyGlennBotPopoutModeIfPresent();
+   }
+  }
+  window._gbLastBadgeSnapshot = {
+   initialized: false,
+   comments_unread: 0,
+   messages_unread: 0,
+   email_unread: 0
+  };
+  async function pollDashboardBadgeCounts(isInitialBoot = false) {
+   if (!window.gbCurrentAuthUser) return;
+   if (!isInitialBoot && document.hidden) return;
+   window._gbInFlightPolls = window._gbInFlightPolls || {};
+   if (window._gbInFlightPolls.badgeCounts) return;
+   window._gbInFlightPolls.badgeCounts = true;
+   try {
+    const sinceSeq = (typeof lastEmailRealtimeSeq !== 'undefined' && lastEmailRealtimeSeq >= 0) ? lastEmailRealtimeSeq : -1;
+    const activeAccId = (typeof activeEmailAccountId !== 'undefined' && activeEmailAccountId) ? String(activeEmailAccountId) : '';
+    const qs = `?since_email_seq=${encodeURIComponent(String(sinceSeq))}${activeAccId ? `&active_email_account_id=${encodeURIComponent(activeAccId)}` : ''}`;
+    const fetcher = (typeof _gbFetchWithTimeout === 'function')
+     ? _gbFetchWithTimeout(`/api/dashboard/badge-counts${qs}`, {}, 6000)
+     : fetch(`/api/dashboard/badge-counts${qs}`);
+    const res = await fetcher;
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || data.status !== 'success') return;
+
+    const queueBadge = document.getElementById('queue-badge');
+    if (queueBadge && data.queue_count !== undefined) {
+     queueBadge.textContent = String(Number(data.queue_count || 0));
+    }
+
+    const commentsUnread = Number(data.comments_unread || 0);
+    const commentsTotal = Number(data.comments_total || 0);
+    const commentsUnreadBadge = document.getElementById('comments-unread-badge');
+    const commentsTotalBadge = document.getElementById('comments-total-badge');
+    if (commentsTotalBadge && data.comments_total !== undefined) {
+     commentsTotalBadge.textContent = String(commentsTotal);
+    }
+    if (commentsUnreadBadge) {
+     if (commentsUnread > 0) {
+      commentsUnreadBadge.textContent = `${commentsUnread} new`;
+      commentsUnreadBadge.classList.remove('hidden');
+     } else {
+      commentsUnreadBadge.classList.add('hidden');
+     }
+    }
+
+    const messagesUnread = Number(data.messages_unread || 0);
+    const messagesTotal = Number(data.messages_total || 0);
+    const messagesUnreadBadge = document.getElementById('messages-unread-badge');
+    const messagesTotalBadge = document.getElementById('messages-total-badge');
+    if (messagesTotalBadge && data.messages_total !== undefined) {
+     messagesTotalBadge.textContent = String(messagesTotal);
+    }
+    if (messagesUnreadBadge) {
+     if (messagesUnread > 0) {
+      messagesUnreadBadge.textContent = `${messagesUnread} new`;
+      messagesUnreadBadge.classList.remove('hidden');
+     } else {
+      messagesUnreadBadge.classList.add('hidden');
+     }
+    }
+
+    const emailUnread = Number(data.email_unread || 0);
+    const emailAccountsCount = Number(data.email_accounts_count || 0);
+    const emailUnreadBadge = document.getElementById('email-unread-badge');
+    const navEmailUnreadBadge = document.getElementById('nav-email-unread-badge');
+    const emailAccountsBadge = document.getElementById('email-accounts-badge');
+    if (emailAccountsBadge && data.email_accounts_count !== undefined) {
+     emailAccountsBadge.textContent = String(emailAccountsCount);
+    }
+    if (emailUnreadBadge) {
+     emailUnreadBadge.textContent = String(emailUnread);
+     emailUnreadBadge.classList.toggle('hidden', emailUnread === 0);
+    }
+    if (navEmailUnreadBadge) {
+     navEmailUnreadBadge.textContent = String(emailUnread);
+     navEmailUnreadBadge.classList.toggle('hidden', emailUnread === 0);
+    }
+
+    const contactsBadge = document.getElementById('contacts-total-badge');
+    if (contactsBadge && data.contacts_count !== undefined) {
+     contactsBadge.textContent = String(Number(data.contacts_count || 0));
+    }
+
+    const filesBadge = document.getElementById('files-total-badge');
+    if (filesBadge && data.files_count !== undefined) {
+     filesBadge.textContent = String(Number(data.files_count || 0));
+    }
+
+    const spreadsheetBadge = document.getElementById('spreadsheet-total-badge');
+    if (spreadsheetBadge && data.spreadsheets_count !== undefined) {
+     spreadsheetBadge.textContent = String(Number(data.spreadsheets_count || 0));
+    }
+
+    const socialCount = Number(data.social_accounts_count || 0);
+    const analyticsPagesBadge = document.getElementById('analytics-pages-badge');
+    if (analyticsPagesBadge && data.social_accounts_count !== undefined && (typeof activeTab === 'undefined' || activeTab !== 'analytics')) {
+     analyticsPagesBadge.textContent = String(socialCount);
+    }
+    const headerConnectedBadge = document.getElementById('header-connected-badge');
+    if (headerConnectedBadge && data.social_accounts_count !== undefined && socialCount > 0 && headerConnectedBadge.textContent.trim() === '0') {
+     headerConnectedBadge.textContent = String(socialCount);
+    }
+
+    // Sync real-time email event sequence and trigger live alerts even when user is on another tab
+    if (typeof lastEmailRealtimeSeq !== 'undefined') {
+     const serverSeq = Number(data.email_latest_seq || 0);
+     if (lastEmailRealtimeSeq < 0) {
+      lastEmailRealtimeSeq = serverSeq;
+     } else {
+      const incomingEmailEvents = Array.isArray(data.email_events) ? data.email_events : [];
+      if (serverSeq > lastEmailRealtimeSeq) {
+       lastEmailRealtimeSeq = serverSeq;
+      }
+      if (!isInitialBoot && incomingEmailEvents.length > 0 && typeof handleIncomingRealtimeEmailEvent === 'function') {
+       for (const evt of incomingEmailEvents) {
+        handleIncomingRealtimeEmailEvent(evt);
+       }
+      }
+     }
+    }
+
+    // Trigger live sound + toast alerts when new unread Comments or Messages arrive while viewing another tab
+    const prev = window._gbLastBadgeSnapshot || { initialized: false, comments_unread: 0, messages_unread: 0, email_unread: 0 };
+    if (prev.initialized && !isInitialBoot) {
+     const curTab = (typeof activeTab !== 'undefined') ? activeTab : 'scheduler';
+     if (curTab !== 'comments' && commentsUnread > prev.comments_unread) {
+      const diff = commentsUnread - prev.comments_unread;
+      if (typeof playNotificationSound === 'function') playNotificationSound(false);
+      if (typeof showToast === 'function') showToast(`💬 ${diff} new comment${diff > 1 ? 's' : ''} received! Click Comments to view.`);
+     }
+     if (curTab !== 'messages' && messagesUnread > prev.messages_unread) {
+      const diff = messagesUnread - prev.messages_unread;
+      if (typeof playNotificationSound === 'function') playNotificationSound(false);
+      if (typeof showToast === 'function') showToast(`📩 ${diff} new message${diff > 1 ? 's' : ''} received! Click Messages to view.`);
+     }
+    }
+    window._gbLastBadgeSnapshot = {
+     initialized: true,
+     comments_unread: commentsUnread,
+     messages_unread: messagesUnread,
+     email_unread: emailUnread
+    };
+   } catch (_) {
+   } finally {
+    if (window._gbInFlightPolls) window._gbInFlightPolls.badgeCounts = false;
    }
   }
   async function bootGlennBotAuthAndDashboard() {
@@ -4114,18 +4289,28 @@
       : '🔒 Logged out & cleared all browser cache.');
     }
    }
+   // 1. Single Ultra-Lightweight Live Badge Poller (every 6s when visible) — keeps ALL sidebar unread/total counters live without fetching hidden tab payloads!
    setInterval(() => {
-    if (!window.gbCurrentAuthUser || window.gbActivePopoutMode === 'comment_thread' || window.gbActivePopoutMode === 'message_thread') return;
+    if (document.hidden || !window.gbCurrentAuthUser) return;
+    const mode = window.gbActivePopoutMode || '';
+    if (mode && mode !== 'workspace_view') return;
+    pollDashboardBadgeCounts(false);
+   }, 6000);
+   // 2. Active-Tab-Only Refresh for Calendar / Queue / Analytics (every 15s when visible)
+   setInterval(() => {
+    if (document.hidden || !window.gbCurrentAuthUser || window.gbActivePopoutMode === 'comment_thread' || window.gbActivePopoutMode === 'message_thread') return;
     if (activeTab === 'calendar' || activeTab === 'queue') {
      if (typeof fetchScheduledPosts === 'function') fetchScheduledPosts();
     } else if (activeTab === 'analytics') {
      if (typeof fetchAnalyticsData === 'function') fetchAnalyticsData(false);
     }
    }, 15000);
-   // Quota-Safe Background Email Inbox Sync (every 15s) + Fast Webhook Event Queue Listener (every 3s)
+   // 3. Active-Tab-Only Email Inbox Sync (every 15s) & Realtime Email Webhook Poller (every 4s) — ONLY when on Email tab or Email popout
    setInterval(async () => {
-    if (!window.gbCurrentAuthUser || window.gbActivePopoutMode === 'comment_thread' || window.gbActivePopoutMode === 'message_thread') return;
-    if (window.gbActivePopoutMode === 'workspace_view' && activeTab !== 'email') return;
+    if (document.hidden || !window.gbCurrentAuthUser) return;
+    const mode = window.gbActivePopoutMode || '';
+    const isEmailActive = (mode === 'email_view') || (activeTab === 'email' && (!mode || mode === 'workspace_view'));
+    if (!isEmailActive) return;
     if (typeof emailAccountsList === 'undefined' || typeof refreshActiveEmailInbox !== 'function') return;
     if (!activeEmailAccountId && Array.isArray(emailAccountsList) && emailAccountsList.length > 0) {
      activeEmailAccountId = emailAccountsList[0].id;
@@ -4135,53 +4320,52 @@
     }
    }, 15000);
    setInterval(async () => {
-    if (!window.gbCurrentAuthUser || window.gbActivePopoutMode === 'comment_thread' || window.gbActivePopoutMode === 'message_thread') return;
-    if (window.gbActivePopoutMode === 'workspace_view' && activeTab !== 'email') return;
+    if (document.hidden || !window.gbCurrentAuthUser) return;
+    const mode = window.gbActivePopoutMode || '';
+    const isEmailActive = (mode === 'email_view') || (activeTab === 'email' && (!mode || mode === 'workspace_view'));
+    if (!isEmailActive) return;
     if (typeof pollRealtimeEmailWebhookEvents === 'function') {
      await pollRealtimeEmailWebhookEvents();
     }
-   }, 3000);
-   // Fast Non-Blocking Real-Time Polling for Comments & Messages (scoped in Popout Windows so hidden tabs never saturate proxy bandwidth)
-   let lastActivityPollTs = Date.now();
+   }, 4000);
+   // 4. Active-Tab-Only Real-Time Polling for Comments & Messages (every 2.5s when visible; hidden tabs rely on lightweight badge poller!)
    setInterval(() => {
-    if (!window.gbCurrentAuthUser) return;
-    const now = Date.now();
-    const intervalMs = 2000;
-    if (now - lastActivityPollTs >= intervalMs) {
-     lastActivityPollTs = now;
-     const mode = window.gbActivePopoutMode || '';
-     const shouldPollComments = (
-      mode === 'comment_thread' ||
-      (mode === 'workspace_view' && activeTab === 'comments') ||
-      !mode
-     );
-     const shouldPollMessages = (
-      mode === 'message_thread' ||
-      (mode === 'workspace_view' && activeTab === 'messages') ||
-      !mode
-     );
-     if (shouldPollComments && typeof fetchComments === 'function') {
-      fetchComments(false);
-     }
-     if (shouldPollMessages && typeof fetchConversations === 'function') {
-      fetchConversations(false);
-     }
+    if (document.hidden || !window.gbCurrentAuthUser) return;
+    const mode = window.gbActivePopoutMode || '';
+    const shouldPollComments = (
+     mode === 'comment_thread' ||
+     ((!mode || mode === 'workspace_view') && activeTab === 'comments')
+    );
+    const shouldPollMessages = (
+     mode === 'message_thread' ||
+     ((!mode || mode === 'workspace_view') && activeTab === 'messages')
+    );
+    if (shouldPollComments && typeof fetchComments === 'function') {
+     fetchComments(false);
     }
-   }, 650);
+    if (shouldPollMessages && typeof fetchConversations === 'function') {
+     fetchConversations(false);
+    }
+   }, 2500);
+   // 5. Instant Refresh When Returning to Browser Tab (Active Tab + Lightweight Badges Only)
    document.addEventListener('visibilitychange', () => {
     if (!window.gbCurrentAuthUser) return;
     if (document.visibilityState === 'visible') {
-     lastActivityPollTs = Date.now();
      const mode = window.gbActivePopoutMode || '';
+     if (!mode || mode === 'workspace_view') {
+      pollDashboardBadgeCounts(false);
+     }
      const shouldPollComments = (
       mode === 'comment_thread' ||
-      (mode === 'workspace_view' && activeTab === 'comments') ||
-      !mode
+      ((!mode || mode === 'workspace_view') && activeTab === 'comments')
      );
      const shouldPollMessages = (
       mode === 'message_thread' ||
-      (mode === 'workspace_view' && activeTab === 'messages') ||
-      !mode
+      ((!mode || mode === 'workspace_view') && activeTab === 'messages')
+     );
+     const isEmailActive = (
+      mode === 'email_view' ||
+      ((!mode || mode === 'workspace_view') && activeTab === 'email')
      );
      if (shouldPollComments && typeof fetchComments === 'function') {
       fetchComments(false);
@@ -4189,7 +4373,7 @@
      if (shouldPollMessages && typeof fetchConversations === 'function') {
       fetchConversations(false);
      }
-     if (!mode || (mode === 'workspace_view' && activeTab === 'email') || mode === 'email_view') {
+     if (isEmailActive) {
       if (typeof activeEmailAccountId !== 'undefined' && activeEmailAccountId && typeof refreshActiveEmailInbox === 'function') {
        refreshActiveEmailInbox(false, true);
       }

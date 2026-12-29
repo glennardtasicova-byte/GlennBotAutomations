@@ -45,8 +45,8 @@ def append_python_runtime_log(raw_text: str, source: str = "STDOUT", level_overr
  lines = [ln for ln in clean.split("\n") if ln.strip()]
  if not lines:
   return
-# Avoid logging noisy polling requests to /api/python-logs itself
- filtered_lines = [ln for ln in lines if "/api/python-logs" not in ln and "/api/v1/python-logs" not in ln]
+# Avoid logging noisy polling requests to /api/python-logs or /api/dashboard/badge-counts itself
+ filtered_lines = [ln for ln in lines if "/api/python-logs" not in ln and "/api/v1/python-logs" not in ln and "/api/dashboard/badge-counts" not in ln]
  if not filtered_lines:
   return
  ts_str = datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")

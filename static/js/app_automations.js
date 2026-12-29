@@ -388,6 +388,7 @@
    }).join('');
   }
   async function pollAutomationsCanvasLiveExecutions(forceFetch = false) {
+   if (!forceFetch && document.hidden) return;
    if (!forceFetch && typeof activeTab !== 'undefined' && activeTab !== 'automations') return;
    if (!forceFetch && !automationsExecAutoRefresh) return;
    try {
