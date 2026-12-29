@@ -3990,6 +3990,11 @@ async def api_execute_automations_canvas_workflow(request: Request):
    )
    if str(probe_payload.get("actionMode") or body.get("actionMode") or "").strip() in ("save_custom_message", "queue_batch_waiting", "mark_batch_sending", "mark_sending", "send_and_mark_done"):
     raw_evt_in = "email.batch"
+   elif (
+    str(probe_payload.get("action") or probe_payload.get("mode") or "").strip().lower() in ("pull", "push_sheet", "push")
+    and bool(str(probe_payload.get("file_id") or probe_payload.get("workbook_id") or "").strip())
+   ):
+    raw_evt_in = "spreadsheet.sync"
   if not matched_wf and raw_evt_in == "email.batch":
    batch_candidates = [
     w for w in canvas_wfs
@@ -4009,6 +4014,16 @@ async def api_execute_automations_canvas_workflow(request: Request):
     )
    ]
    matched_wf = next((w for w in pay_candidates if w.get("active", False)), pay_candidates[0] if pay_candidates else None)
+  if not matched_wf and raw_evt_in == "spreadsheet.sync":
+   sheet_candidates = [
+    w for w in canvas_wfs
+    if isinstance(w, dict) and (
+     bool((w.get("events") if isinstance(w.get("events"), dict) else {}).get("spreadsheet.sync"))
+     or "excel-xlsm-twoway-sync" in json.dumps(w.get("workflow_json") or {}, ensure_ascii=False).lower()
+     or "spreadsheet.sync" in json.dumps(w.get("workflow_json") or {}, ensure_ascii=False).lower()
+    )
+   ]
+   matched_wf = next((w for w in sheet_candidates if w.get("active", False)), sheet_candidates[0] if sheet_candidates else None)
   if not wf_json and matched_wf:
    wf_json = matched_wf.get("workflow_json")
   patched_json = _auto_inject_credentials_into_workflow_json(wf_json, live_base_api) if (isinstance(wf_json, dict) and isinstance(wf_json.get("nodes"), list)) else None
@@ -4023,16 +4038,22 @@ async def api_execute_automations_canvas_workflow(request: Request):
   is_test_flag = bool(body.get("is_test_run", True))
   if body.get("live_execution") is True or body.get("is_test_run") is False:
    is_test_flag = False
-  elif "is_test_run" not in body and sim_event in ("email.batch", "payment.completed") and has_explicit_live_payload:
+  elif "is_test_run" not in body and sim_event in ("email.batch", "payment.completed", "spreadsheet.sync") and has_explicit_live_payload:
    is_test_flag = False
-  is_live_dispatch = (not is_test_flag) or (sim_event in ("email.batch", "payment.completed") and has_explicit_live_payload)
+  is_live_dispatch = (not is_test_flag) or (sim_event in ("email.batch", "payment.completed", "spreadsheet.sync") and has_explicit_live_payload)
   # STRICT PURE-JSON GUARD: Never execute in Automations Modal if the workflow is DELETED (`matched_wf is None`) or PAUSED (`active == False`)!
   is_deleted_or_missing = matched_wf is None
   is_canvas_active = bool(matched_wf is not None and matched_wf.get("active", False))
+  # For `spreadsheet.sync`, avoid double-pushing when Automations Modal is ACTIVE unless explicitly requested;
+  # when Automations Modal is PAUSED or DELETED, transparently relay to any enabled Outbound n8n Webhook card!
+  should_dispatch_n8n = is_live_dispatch and (
+   True if sim_event != "spreadsheet.sync" else ((not is_canvas_active) or bool(body.get("prefer_n8n")))
+  )
   # Forward live payloads to any enabled Internal API (n8n) workflow matching `sim_event`!
   n8n_dispatch_results: List[Dict[str, Any]] = []
   n8n_dispatched_any = False
-  if is_live_dispatch:
+  n8n_dispatch_start_ts = time.time()
+  if should_dispatch_n8n:
    raw_live_items: List[Dict[str, Any]] = []
    if batch_payloads:
     raw_live_items = [copy.deepcopy(p) for p in batch_payloads if isinstance(p, dict)]
@@ -4049,6 +4070,22 @@ async def api_execute_automations_canvas_workflow(request: Request):
        n8n_dispatched_any = True
      except Exception as n8n_exc:
       n8n_dispatch_results.append({"dispatched": False, "error": str(n8n_exc)})
+  n8n_dispatch_duration_ms = int((time.time() - n8n_dispatch_start_ts) * 1000) if should_dispatch_n8n else 0
+  n8n_webhook_response_payload: Optional[Dict[str, Any]] = None
+  if n8n_dispatched_any:
+   for n8n_r in n8n_dispatch_results:
+    if not isinstance(n8n_r, dict):
+     continue
+    if isinstance(n8n_r.get("response_json"), dict):
+     n8n_webhook_response_payload = n8n_r["response_json"]
+     break
+    sub_results = n8n_r.get("results") if isinstance(n8n_r.get("results"), list) else []
+    for sr in sub_results:
+     if isinstance(sr, dict) and sr.get("dispatched") and isinstance(sr.get("response_json"), dict):
+      n8n_webhook_response_payload = sr["response_json"]
+      break
+    if n8n_webhook_response_payload is not None:
+     break
   if not is_canvas_active:
    wf_label = str((matched_wf or {}).get("name") or (patched_json or {}).get("name") or "Automation Workflow")
    state_word = "NOT INSTALLED (deleted)" if is_deleted_or_missing else "PAUSED"
@@ -4060,15 +4097,16 @@ async def api_execute_automations_canvas_workflow(request: Request):
     "deleted_or_missing": is_deleted_or_missing,
     "dispatched_to_n8n": True,
     "n8n_results": n8n_dispatch_results,
+    "n8n_webhook_response": n8n_webhook_response_payload,
     "workflow_name": wf_label,
     "event_type": sim_event,
-    "steps_count": 0,
-    "duration_ms": 0,
+    "steps_count": 1 if n8n_webhook_response_payload is not None else 0,
+    "duration_ms": n8n_dispatch_duration_ms,
     "message": f"Automations Modal '{wf_label}' is {state_word} (skipped native run) — forwarded '{sim_event}' to Internal API (n8n) webhook!"
     }, None
    # Build exact, actionable diagnostic explaining WHY n8n did not receive the live event!
    n8n_diag = ""
-   if is_live_dispatch and n8n_dispatch_results:
+   if should_dispatch_n8n and n8n_dispatch_results:
     first_n8n = n8n_dispatch_results[0] if isinstance(n8n_dispatch_results[0], dict) else {}
     n8n_reason = str(first_n8n.get("reason") or "").strip()
     n8n_sc = int(first_n8n.get("status_code") or 0)
@@ -4080,7 +4118,7 @@ async def api_execute_automations_canvas_workflow(request: Request):
     elif n8n_err:
      n8n_diag = f" n8n webhook connection failed on {n8n_url or 'configured URL'}: {n8n_err}."
     elif n8n_reason.startswith("no_active_workflow_url"):
-     n8n_diag = f" No Enabled Internal API (n8n) workflow card with a Webhook URL matched '{sim_event}' — open Internal API (n8n) in GlennBot, ensure Enabled + Batch Email ({sim_event}) + Webhook URL are set, and click Save."
+     n8n_diag = f" No Enabled Internal API (n8n) workflow card with a Webhook URL matched '{sim_event}' — open Internal API (n8n) in GlennBot, ensure Enabled + '{sim_event}' + Webhook URL are set, and click Save."
     print(f"[Automations->n8n] '{wf_label}' is {state_word} and n8n dispatch FAILED for '{sim_event}': reason={n8n_reason} status={n8n_sc} url={n8n_url} err={n8n_err} preview={n8n_prev}")
    base_msg = (
     f"No active JSON workflow installed for '{sim_event}' in Automations Modal or Internal API (n8n)."
@@ -4163,6 +4201,20 @@ async def api_execute_automations_canvas_workflow(request: Request):
   return JSONResponse({"status": "error", "message": err_str}, status_code=400)
  if res_obj.get("skipped_canvas_paused"):
   was_dispatched_n8n = bool(res_obj.get("dispatched_to_n8n", False))
+  n8n_wh_resp = res_obj.get("n8n_webhook_response")
+  relayed_execution = (
+   {
+    "status": "success",
+    "workflow_name": res_obj.get("workflow_name") or "n8n Workflow",
+    "event_type": res_obj.get("event_type") or "",
+    "source": "outbound_n8n_webhook",
+    "webhook_response": n8n_wh_resp,
+    "steps_count": int(res_obj.get("steps_count") or 1),
+    "duration_ms": int(res_obj.get("duration_ms") or 0)
+   }
+   if (was_dispatched_n8n and isinstance(n8n_wh_resp, dict))
+   else None
+  )
   return {
   "status": res_obj.get("status", "paused"),
   "paused": bool((not res_obj.get("deleted_or_missing", False)) and (not was_dispatched_n8n)),
@@ -4171,7 +4223,7 @@ async def api_execute_automations_canvas_workflow(request: Request):
   "dispatched_to_n8n": was_dispatched_n8n,
   "n8n_results": res_obj.get("n8n_results") or [],
   "message": res_obj.get("message") or "Workflow is PAUSED in Automations Modal.",
-  "execution": None,
+  "execution": relayed_execution,
   "execution_history": (AUTOMATIONS_CANVAS_STATE.get("execution_history") or []) if is_privileged_caller else []
   }
  failed_step = next((t for t in (res_obj.get("trace") or []) if isinstance(t, dict) and t.get("status") == "error"), None)

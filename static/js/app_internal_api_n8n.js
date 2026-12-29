@@ -366,7 +366,8 @@
                 'email.batch': false,
                 'payment.completed': false,
                 'voice.received': false,
-                'vapi.tool_call': false
+                'vapi.tool_call': false,
+                'spreadsheet.sync': false
             };
             const explicitTriggerEvents = { ...events };
             const detectedConditions = [];
@@ -394,7 +395,8 @@
                     if ((pLow.includes('email') || pLow.includes('gmail')) && !explicitTriggerEvents['email.batch'] && !explicitTriggerEvents['payment.completed'] && !explicitTriggerEvents['voice.received'] && !explicitTriggerEvents['vapi.tool_call'] && !pLow.includes('calendar') && !pLow.includes('appoint') && !pLow.includes('portfolio') && !pLow.includes('sys03') && !pLow.includes('compose') && !pLow.includes('paypal') && !pLow.includes('paid')) explicitTriggerEvents['email.received'] = true;
                     if ((pLow.includes('message') || pLow.includes('dm') || pLow.includes('inbox')) && !explicitTriggerEvents['voice.received'] && !explicitTriggerEvents['vapi.tool_call']) explicitTriggerEvents['message.received'] = true;
                     if (pLow.includes('contact') || pLow.includes('crm')) explicitTriggerEvents['contact.saved'] = true;
-                    if (pLow.includes('post') && !pLow.includes('comment')) explicitTriggerEvents['post.scheduled'] = true;
+                    if (['excel-xlsm', 'excel_xlsm', 'spreadsheet-sync', 'spreadsheet_sync', 'sheet-sync', 'sheet_sync', 'workbook-sync', 'workbook_sync', 'spreadsheet.sync'].some(w => pLow.includes(w))) explicitTriggerEvents['spreadsheet.sync'] = true;
+                    if (pLow.includes('post') && !pLow.includes('comment') && !explicitTriggerEvents['spreadsheet.sync']) explicitTriggerEvents['post.scheduled'] = true;
                 }
 
                 if (nType.endsWith('.if') || nName.includes('if')) {
@@ -500,6 +502,9 @@
                 if (rawLow.includes('body.queued_posts')) {
                     explicitTriggerEvents['post.scheduled'] = true;
                 }
+                if (!Object.values(explicitTriggerEvents).some(Boolean) && ['spreadsheet.sync', 'excel-xlsm-twoway-sync', 'excel_xlsm_twoway_sync', 'push_sheet', 'parse excel sync request', '/api/v1/spreadsheets/update-cells'].some(k => rawLow.includes(k))) {
+                    explicitTriggerEvents['spreadsheet.sync'] = true;
+                }
             }
 
             if (Object.values(explicitTriggerEvents).some(Boolean)) {
@@ -547,6 +552,9 @@
                 }
                 if (['/posts/schedule', '/api/v1/posts', 'queued_posts', 'post.scheduled', 'glennbot-post'].some(k => rawLow.includes(k)) && !Object.values(events).some(Boolean)) {
                     events['post.scheduled'] = true;
+                }
+                if (['spreadsheet.sync', 'excel-xlsm', 'push_sheet', '/api/v1/spreadsheets/update-cells', 'workbook_hash'].some(k => rawLow.includes(k)) && !Object.values(events).some(Boolean)) {
+                    events['spreadsheet.sync'] = true;
                 }
             }
 
@@ -712,6 +720,10 @@
  <input type="checkbox" id="wf-evt-vapi-tool-call-${wfId}" ${evts['vapi.tool_call'] ? 'checked' : ''} class="accent-emerald-400 shrink-0">
  <div class="min-w-0 leading-tight"><div class="font-semibold truncate">VAPI Tool Call</div><code class="block text-emerald-300 text-[9px] truncate">vapi.tool_call</code></div>
  </label>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['spreadsheet.sync'] ? 'border-lime-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-spreadsheet-sync-${wfId}" ${evts['spreadsheet.sync'] ? 'checked' : ''} class="accent-lime-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Excel / Sheet Sync</div><code class="block text-lime-300 text-[9px] truncate">spreadsheet.sync</code></div>
+ </label>
  </div>
  </div>
 
@@ -837,7 +849,8 @@
      'iapi-new-wf-evt-email-batch': 'email.batch',
      'iapi-new-wf-evt-payment-completed': 'payment.completed',
      'iapi-new-wf-evt-voice-received': 'voice.received',
-     'iapi-new-wf-evt-vapi-tool-call': 'vapi.tool_call'
+     'iapi-new-wf-evt-vapi-tool-call': 'vapi.tool_call',
+     'iapi-new-wf-evt-spreadsheet-sync': 'spreadsheet.sync'
     };
     Object.entries(mapEvt).forEach(([elId, evtKey]) => {
      const el = document.getElementById(elId);
@@ -891,7 +904,8 @@
     'email.batch': Boolean(document.getElementById('iapi-new-wf-evt-email-batch')?.checked),
     'payment.completed': Boolean(document.getElementById('iapi-new-wf-evt-payment-completed')?.checked),
     'voice.received': Boolean(document.getElementById('iapi-new-wf-evt-voice-received')?.checked),
-    'vapi.tool_call': Boolean(document.getElementById('iapi-new-wf-evt-vapi-tool-call')?.checked)
+    'vapi.tool_call': Boolean(document.getElementById('iapi-new-wf-evt-vapi-tool-call')?.checked),
+    'spreadsheet.sync': Boolean(document.getElementById('iapi-new-wf-evt-spreadsheet-sync')?.checked)
    };
    const wfJson = pendingUploadedWorkflowJson ? pendingUploadedWorkflowJson.workflow_json : {};
    if (wfJson && typeof wfJson === 'object') {
@@ -954,7 +968,8 @@
     'email.batch': Boolean(document.getElementById(`wf-evt-email-batch-${wfId}`)?.checked),
     'payment.completed': Boolean(document.getElementById(`wf-evt-payment-completed-${wfId}`)?.checked),
     'voice.received': Boolean(document.getElementById(`wf-evt-voice-received-${wfId}`)?.checked),
-    'vapi.tool_call': Boolean(document.getElementById(`wf-evt-vapi-tool-call-${wfId}`)?.checked)
+    'vapi.tool_call': Boolean(document.getElementById(`wf-evt-vapi-tool-call-${wfId}`)?.checked),
+    'spreadsheet.sync': Boolean(document.getElementById(`wf-evt-spreadsheet-sync-${wfId}`)?.checked)
    };
    const globalSec = (document.getElementById('iapi-n8n-webhook-secret')?.value || '').trim();
    if (btn) {
@@ -1016,7 +1031,8 @@
     'email.batch': Boolean(document.getElementById(`wf-evt-email-batch-${wfId}`)?.checked),
     'payment.completed': Boolean(document.getElementById(`wf-evt-payment-completed-${wfId}`)?.checked),
     'voice.received': Boolean(document.getElementById(`wf-evt-voice-received-${wfId}`)?.checked),
-    'vapi.tool_call': Boolean(document.getElementById(`wf-evt-vapi-tool-call-${wfId}`)?.checked)
+    'vapi.tool_call': Boolean(document.getElementById(`wf-evt-vapi-tool-call-${wfId}`)?.checked),
+    'spreadsheet.sync': Boolean(document.getElementById(`wf-evt-spreadsheet-sync-${wfId}`)?.checked)
    };
    const primaryEvent = Object.keys(checkedEvts).find(k => checkedEvts[k]) || 'comment.received';
    if (btn) {
@@ -1496,7 +1512,8 @@
      'iapi-new-wf-evt-contact': 'contact.saved',
      'iapi-new-wf-evt-post': 'post.scheduled',
      'iapi-new-wf-evt-voice-received': 'voice.received',
-     'iapi-new-wf-evt-vapi-tool-call': 'vapi.tool_call'
+     'iapi-new-wf-evt-vapi-tool-call': 'vapi.tool_call',
+     'iapi-new-wf-evt-spreadsheet-sync': 'spreadsheet.sync'
     };
     Object.entries(mapEvt).forEach(([elId, evtKey]) => {
      const el = document.getElementById(elId);

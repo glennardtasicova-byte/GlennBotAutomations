@@ -132,7 +132,8 @@ INTERNAL_API_STATE: Dict[str, Any] = {
 "payment.completed": True,
 "voice.received": True,
 "vapi.tool_call": True,
-"vapi.live_audit_tool_call": True
+"vapi.live_audit_tool_call": True,
+"spreadsheet.sync": True
 },
 "n8n_workflows": [],
 "deleted_workflow_ids": [],
@@ -157,6 +158,7 @@ def _default_n8n_events_dict(default_val: bool = False) -> Dict[str, bool]:
  "voice.received": bool(default_val),
  "vapi.tool_call": bool(default_val),
  "vapi.live_audit_tool_call": bool(default_val),
+ "spreadsheet.sync": bool(default_val),
  "trigger.asmr_video": bool(default_val),
  "trigger.kie_kitten_video": bool(default_val),
  "schedule.triggered": bool(default_val)
@@ -728,7 +730,9 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
     explicit_trigger_events["trigger.asmr_video"] = True
    if any(w in p_low for w in ("trigger-kie-kitten-video", "trigger_kie_kitten_video", "kie-kitten", "kie_kitten", "trigger.kie_kitten_video")):
     explicit_trigger_events["trigger.kie_kitten_video"] = True
-   if "post" in p_low and "comment" not in p_low and not explicit_trigger_events["trigger.asmr_video"] and not explicit_trigger_events["trigger.kie_kitten_video"]:
+   if any(w in p_low for w in ("excel-xlsm", "excel_xlsm", "spreadsheet-sync", "spreadsheet_sync", "sheet-sync", "sheet_sync", "workbook-sync", "workbook_sync", "spreadsheet.sync")):
+    explicit_trigger_events["spreadsheet.sync"] = True
+   if "post" in p_low and "comment" not in p_low and not explicit_trigger_events["trigger.asmr_video"] and not explicit_trigger_events["trigger.kie_kitten_video"] and not explicit_trigger_events["spreadsheet.sync"]:
     explicit_trigger_events["post.scheduled"] = True
   # 1b. Detect Schedule Trigger / Cron nodes so scheduled workflows never falsely bind to social/comment events
   if "scheduletrigger" in n_type or n_type.endswith(".cron"):
@@ -848,6 +852,8 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
    explicit_trigger_events["contact.saved"] = True
   if "body.queued_posts" in raw_dump_low:
    explicit_trigger_events["post.scheduled"] = True
+  if not any(explicit_trigger_events.values()) and any(k in raw_dump_low for k in ("spreadsheet.sync", "excel-xlsm-twoway-sync", "excel_xlsm_twoway_sync", "push_sheet", "parse excel sync request", "/api/v1/spreadsheets/update-cells")):
+   explicit_trigger_events["spreadsheet.sync"] = True
  if any(explicit_trigger_events.values()):
   detected_events.update(explicit_trigger_events)
  else:
@@ -886,10 +892,14 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
    detected_events["contact.saved"] = True
   if any(k in raw_dump_low for k in ("/posts/schedule", "/posts/publish", "/api/v1/posts", "queued_posts", "post.scheduled", "glennbot-post")) and not any(detected_events.values()):
    detected_events["post.scheduled"] = True
+  if any(k in raw_dump_low for k in ("spreadsheet.sync", "excel-xlsm", "push_sheet", "/api/v1/spreadsheets/update-cells", "workbook_hash")) and not any(detected_events.values()):
+   detected_events["spreadsheet.sync"] = True
  # Fallback if no specific event signature was matched
  if not any(detected_events.values()):
   name_low = wf_name.lower()
-  if any(k in name_low for k in ("sys-03", "sys03", "compose.xlsx", "batch email")):
+  if any(k in name_low for k in ("excel", "xlsm", "spreadsheet", "workbook sync", "sheet sync")):
+   detected_events["spreadsheet.sync"] = True
+  elif any(k in name_low for k in ("sys-03", "sys03", "compose.xlsx", "batch email")):
    detected_events["email.batch"] = True
   elif any(k in name_low for k in ("sys-04", "sys04", "paypal", "paid customer")):
    detected_events["payment.completed"] = True
@@ -1458,11 +1468,13 @@ override_secret: Optional[str] = None
    is_voice_evt = (event_type == "voice.received")
    is_vapi_tool_evt = (event_type == "vapi.tool_call")
    is_vapi_live_audit_evt = (event_type == "vapi.live_audit_tool_call")
+   is_spreadsheet_sync_evt = (event_type == "spreadsheet.sync")
    wf_j_raw = wf.get("workflow_json") if isinstance(wf.get("workflow_json"), dict) else {}
    wf_j_no_evts = {k: v for k, v in wf_j_raw.items() if k != "events"}
    wf_raw_low = (
    f"{wf.get('name', '')} {wf_path} {wf_url} {json.dumps(wf_j_no_evts, ensure_ascii=False)}"
    ).lower()
+   wf_j_top_evts = wf_j_raw.get("events") if isinstance(wf_j_raw.get("events"), dict) else {}
    is_vapi_live_audit_wf = (
    bool(wf_evts.get("vapi.live_audit_tool_call", False))
    or any(k in wf_raw_low for k in ("vapi.live_audit_tool_call", "vapi-live-client-audit-booking", "appointment v2.xlsx"))
@@ -1480,12 +1492,21 @@ override_secret: Optional[str] = None
    is_payment_wf = (not is_voice_wf and not is_any_vapi_wf) and any(
    k in wf_raw_low for k in ("paid customer.xlsx", "portfolio_sys04", "paypal-paid-customer", "paypal_paid_customer")
    )
+   is_spreadsheet_sync_wf = (not is_voice_wf and not is_any_vapi_wf and not is_batch_email_wf and not is_payment_wf) and (
+   bool(wf_j_top_evts.get("spreadsheet.sync", False))
+   or any(k in wf_raw_low for k in ("spreadsheet.sync", "excel-xlsm-twoway-sync", "excel_xlsm_twoway_sync", "push_sheet", "parse excel sync request", "/api/v1/spreadsheets/update-cells"))
+   )
    has_batch_evt_flag = bool(wf_evts.get("email.batch", False) or wf_evts.get("portfolio.batch_email", False))
    has_payment_evt_flag = bool(wf_evts.get("payment.completed", False))
    has_voice_evt_flag = bool(wf_evts.get("voice.received", False))
    has_vapi_tool_evt_flag = bool(wf_evts.get("vapi.tool_call", False))
    has_vapi_live_audit_evt_flag = bool(wf_evts.get("vapi.live_audit_tool_call", False))
-   # Guard against mis-tagged batch email, payment, voice, or VAPI tool workflows firing on unrelated events
+   has_spreadsheet_sync_evt_flag = bool(wf_evts.get("spreadsheet.sync", False))
+   # Guard against mis-tagged batch email, payment, voice, spreadsheet sync, or VAPI tool workflows firing on unrelated events
+   if is_spreadsheet_sync_wf and event_type not in ("spreadsheet.sync", "n8n.test"):
+    continue
+   if is_spreadsheet_sync_evt and not (is_spreadsheet_sync_wf or has_spreadsheet_sync_evt_flag):
+    continue
    if is_vapi_live_audit_wf and event_type not in ("vapi.live_audit_tool_call", "n8n.test"):
     continue
    if is_vapi_live_audit_evt and not (is_vapi_live_audit_wf or has_vapi_live_audit_evt_flag):
@@ -1513,6 +1534,7 @@ override_secret: Optional[str] = None
    has_voice_signature = is_voice_evt and (is_voice_wf or has_voice_evt_flag)
    has_vapi_tool_signature = is_vapi_tool_evt and (is_vapi_tool_wf or has_vapi_tool_evt_flag)
    has_vapi_live_audit_signature = is_vapi_live_audit_evt and (is_vapi_live_audit_wf or has_vapi_live_audit_evt_flag)
+   has_spreadsheet_sync_signature = is_spreadsheet_sync_evt and (is_spreadsheet_sync_wf or has_spreadsheet_sync_evt_flag)
    if (
    event_type == "n8n.test"
    or wf_evts.get(event_type, False)
@@ -1524,6 +1546,7 @@ override_secret: Optional[str] = None
    or has_voice_signature
    or has_vapi_tool_signature
    or has_vapi_live_audit_signature
+   or has_spreadsheet_sync_signature
    ):
     if wf_url not in seen_urls:
      seen_urls.add(wf_url)
@@ -1599,7 +1622,10 @@ override_secret: Optional[str] = None
     if attempt_idx > 0:
      time.sleep(retry_delays[min(attempt_idx, len(retry_delays) - 1)])
     try:
-     read_timeout = 65.0 if event_type == "voice.received" else (28.0 if event_type == "vapi.tool_call" else 18.0)
+     read_timeout = (
+      65.0 if event_type == "voice.received"
+      else (35.0 if event_type == "spreadsheet.sync" else (28.0 if event_type == "vapi.tool_call" else 18.0))
+     )
      r_try = N8N_HTTP_SESSION.post(try_u, data=raw_bytes, headers=headers, timeout=(4.5, read_timeout))
      resp = r_try
      t_url = try_u
@@ -1622,6 +1648,8 @@ override_secret: Optional[str] = None
     cand_j = resp.json()
     if isinstance(cand_j, dict):
      parsed_resp_json = cand_j
+    elif isinstance(cand_j, list) and len(cand_j) > 0 and isinstance(cand_j[0], dict):
+     parsed_resp_json = cand_j[0]
    except Exception:
     parsed_resp_json = None
    with INTERNAL_API_LOCK:
@@ -1972,6 +2000,22 @@ def _build_dynamic_test_payload_for_workflow(event_type: str, wf_obj: Optional[D
   "end_time": "11:00",
   "timezone": "Asia/Manila",
   "meeting_platform": "google_meet",
+  "simulated_test": True
+  }
+ if event_type == "spreadsheet.sync":
+  wf_meta_dump = ""
+  try:
+   wf_meta_dump = json.dumps(wf_record or {}, ensure_ascii=False)
+  except Exception:
+   wf_meta_dump = ""
+  m_file = re.search(r'\b(file_[a-zA-Z0-9_-]{6,})\b', wf_meta_dump)
+  detected_file_id = m_file.group(1) if m_file else "file_9e592f16f450"
+  return {
+  "event": "spreadsheet.sync",
+  "action": "pull",
+  "file_id": detected_file_id,
+  "sheet_name": "Sheet1",
+  "sync_gdrive": False,
   "simulated_test": True
   }
  # Default: comment.received (uses a real FB/IG comment from store if available, injecting any IF-condition keyword)
