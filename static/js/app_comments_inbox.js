@@ -9,6 +9,11 @@
   function updateCommentsBadges() {
    const unreadCount = commentsList.reduce((sum, c) => sum + getCommentUnreadCount(c), 0);
    const totalCount = commentsList.length;
+   window._gbBadgeMutationTs = window._gbBadgeMutationTs || {};
+   window._gbBadgeMutationTs.comments = Date.now();
+   if (window._gbLastBadgeSnapshot) {
+    window._gbLastBadgeSnapshot.comments_unread = unreadCount;
+   }
    const navUnreadBadge = document.getElementById('comments-unread-badge');
    const navTotalBadge = document.getElementById('comments-total-badge');
    const headerPill = document.getElementById('comments-header-unread-pill');
@@ -1491,14 +1496,28 @@
   // --- UNIFIED INBOX & DIRECT MESSAGES (10 PER PAGE + SEE MORE + FILTER) ---
   // =========================================================================
   function updateMessagesBadges(totalUnread = null, totalDisplayed = null) {
-   const unreadCount = (totalUnread !== null)
-    ? totalUnread
-    : messagesConversationsList.reduce((acc, c) => acc + (!c.is_read ? Math.max(1, Number(c.unread_count || 1)) : 0), 0);
-   const totalCount = (totalDisplayed !== null) ? totalDisplayed : messagesConversationsList.length;
+   // Count strictly 1 per unread conversation (matching GET /api/messages/conversations & /api/dashboard/badge-counts)
+   const localUnreadCount = messagesConversationsList.reduce((acc, c) => acc + (!c.is_read ? 1 : 0), 0);
+   const unreadCount = (totalUnread !== null && totalUnread !== undefined)
+    ? Number(totalUnread || 0)
+    : localUnreadCount;
+   const resolvedTotal = (totalDisplayed !== null && totalDisplayed !== undefined)
+    ? Number(totalDisplayed || 0)
+    : (typeof window._gbMessagesGlobalTotalCount === 'number' && window._gbMessagesGlobalTotalCount >= messagesConversationsList.length
+     ? window._gbMessagesGlobalTotalCount
+     : messagesConversationsList.length);
+   if (totalDisplayed !== null && totalDisplayed !== undefined) {
+    window._gbMessagesGlobalTotalCount = resolvedTotal;
+   }
+   window._gbBadgeMutationTs = window._gbBadgeMutationTs || {};
+   window._gbBadgeMutationTs.messages = Date.now();
+   if (window._gbLastBadgeSnapshot) {
+    window._gbLastBadgeSnapshot.messages_unread = unreadCount;
+   }
    const navUnread = document.getElementById('messages-unread-badge');
    const navTotal = document.getElementById('messages-total-badge');
    const headerPill = document.getElementById('messages-header-unread-pill');
-   if (navTotal) navTotal.textContent = totalCount;
+   if (navTotal) navTotal.textContent = resolvedTotal;
    if (unreadCount > 0) {
     if (navUnread) {
      navUnread.textContent = `${unreadCount} new`;
@@ -1589,7 +1608,13 @@
      isInitialMessagesLoad = false;
      messagesConversationsList = incomingConvs;
      populateMessagesPageFilterDropdown(messagesConnectedPagesSummary);
-     updateMessagesBadges(data.total_unread, data.total_displayed);
+     const sidebarMsgUnread = (data.global_total_unread !== undefined && data.global_total_unread !== null)
+      ? data.global_total_unread
+      : data.total_unread;
+     const sidebarMsgTotal = (data.global_total_conversations !== undefined && data.global_total_conversations !== null)
+      ? data.global_total_conversations
+      : data.total_displayed;
+     updateMessagesBadges(sidebarMsgUnread, sidebarMsgTotal);
      renderMessagesConversationsList();
      if (window._gbPopoutAutoLatestConfig && window._gbPopoutAutoLatestConfig.enabled) {
       const cfg = window._gbPopoutAutoLatestConfig;
@@ -2667,7 +2692,10 @@
     c.is_read = true;
     c.unread_count = 0;
    });
-   updateMessagesBadges(0, messagesConversationsList.length);
+   updateMessagesBadges(
+    0,
+    (typeof window._gbMessagesGlobalTotalCount === 'number' ? window._gbMessagesGlobalTotalCount : messagesConversationsList.length)
+   );
    renderMessagesConversationsList();
    try {
     await fetch('/api/messages/mark_read', {

@@ -3182,51 +3182,28 @@ def _compute_dashboard_badge_counts_snapshot(
   social_accounts_count = len(connected_items)
   connected_by_acc_id = {str(a.get("account_id") or "") for a in connected_items if a.get("account_id")}
 
-  # 2. Scheduled Queue count (fast lightweight SQL count)
+  # 2. Scheduled Queue count (only active waiting/processing jobs — matches syncQueueBadgeCount)
   try:
    with db_engine.connect() as conn:
     q_row = conn.execute(
-     text("SELECT COUNT(*) FROM glennbot_scheduled_posts WHERE id NOT LIKE 'post_ext_%'")
+     text(
+      "SELECT COUNT(*) FROM glennbot_scheduled_posts "
+      "WHERE id NOT LIKE 'post_ext_%' "
+      "AND status IN ('waiting', 'processing', 'processing_payload')"
+     )
     ).scalar()
     queue_count = int(q_row or 0)
   except Exception:
    queue_count = 0
 
-  # 3. Comments unread & total from in-memory store (zero blocking external calls)
+  # 3. Comments unread & total via unified read-only helper (exact match with GET /api/comments, zero external calls)
   try:
-   if not CLOUDINARY_COMMENTS_STORE.get("loaded"):
-    load_comments_store_from_cloudinary()
-   posts_store = CLOUDINARY_COMMENTS_STORE.get("posts") or {}
-   seen_c_ids: set = set()
-   try:
-    from routers.comment_actions_routes import _get_cached_seen_comments_ids
-    seen_c_ids = _get_cached_seen_comments_ids(ttl_sec=5.0) or set()
-   except Exception:
-    seen_c_ids = set()
-   seen_global: set = set()
-   for p_entry in list(posts_store.values()):
-    if not isinstance(p_entry, dict):
-     continue
-    c_map = p_entry.get("comments") or {}
-    if not isinstance(c_map, dict):
-     continue
-    for cid, c_obj in list(c_map.items()):
-     if not isinstance(c_obj, dict) or cid in seen_global:
-      continue
-     seen_global.add(cid)
-     comments_total += 1
-     is_parent_read = bool(c_obj.get("is_read")) or (str(cid) in seen_c_ids)
-     if not is_parent_read:
-      comments_unread += 1
-     for rep in (c_obj.get("replies") or []):
-      if isinstance(rep, dict) and not rep.get("is_own"):
-       rid = str(rep.get("id") or "")
-       if rid and rid not in seen_c_ids and not rep.get("is_read"):
-        comments_unread += 1
+   from routers.comment_actions_routes import compute_visible_comments_counts_readonly
+   comments_unread, comments_total = compute_visible_comments_counts_readonly(connected_items=connected_items)
   except Exception:
-   pass
+   comments_unread, comments_total = 0, 0
 
-  # 4. Messages unread & total from in-memory store (zero blocking external calls)
+  # 4. Messages unread & total via unified read-only helper (exact match with GET /api/messages/conversations, zero external calls)
   try:
    if not CLOUDINARY_MESSAGES_STORE.get("loaded"):
     load_messages_store_from_cloudinary()
@@ -3237,29 +3214,10 @@ def _compute_dashboard_badge_counts_snapshot(
      BG_SYNC_EXECUTOR.submit(sync_all_messages_to_cloudinary, False)
     except Exception:
      pass
-   seen_conv_map: Dict[str, str] = {}
-   try:
-    from routers.messages_routes import _get_cached_seen_messages_map, _msg_iso_to_epoch
-    seen_conv_map = _get_cached_seen_messages_map(ttl_sec=5.0) or {}
-   except Exception:
-    _msg_iso_to_epoch = None
-   convs_store = CLOUDINARY_MESSAGES_STORE.get("conversations") or {}
-   for ckey, c_obj in list(convs_store.items()):
-    if not isinstance(c_obj, dict) or c_obj.get("hidden"):
-     continue
-    c_acc_id = str(c_obj.get("account_id") or "").strip()
-    if connected_by_acc_id and c_acc_id and c_acc_id not in connected_by_acc_id:
-     continue
-    messages_total += 1
-    is_read = bool(c_obj.get("is_read"))
-    if not is_read and seen_conv_map and _msg_iso_to_epoch:
-     last_seen = seen_conv_map.get(ckey) or seen_conv_map.get(str(c_obj.get("conversation_id") or "")) or ""
-     if last_seen and _msg_iso_to_epoch(c_obj.get("updated_iso") or "") <= _msg_iso_to_epoch(last_seen):
-      is_read = True
-    if not is_read:
-     messages_unread += max(1, int(c_obj.get("unread_count") or 1))
+   from routers.messages_routes import compute_visible_messages_counts_readonly
+   messages_unread, messages_total = compute_visible_messages_counts_readonly(connected_items=connected_items)
   except Exception:
-   pass
+   messages_unread, messages_total = 0, 0
 
  # 5. Email accounts, cached unread count & realtime webhook events (tenant-scoped)
  email_accounts_count = 0

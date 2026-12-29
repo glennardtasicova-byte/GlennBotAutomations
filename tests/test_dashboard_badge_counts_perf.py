@@ -210,6 +210,213 @@ class TestDashboardBadgeCountsAndLazyPerf(unittest.TestCase):
         self.assertIn("if (typeof ssAutoSyncPushTimer !== 'undefined' && ssAutoSyncPushTimer) return false;", js_main)
         self.assertIn("pendingVaultFilesSelection.length > 0", js_main)
 
+    def test_comments_and_messages_badge_counts_match_authoritative_endpoints(self):
+        import routers.comment_actions_routes as car
+        import routers.messages_routes as mr
+
+        connected_items = [
+            {"account_id": "acc_fb_1", "platform": "facebook", "account_name": "GlennBot Page", "page_id": "acc_fb_1"},
+            {"account_id": "acc_ig_1", "platform": "instagram", "account_name": "GlennBot IG", "page_id": "acc_ig_1"},
+        ]
+
+        # Comments store with read comments, own comment, deleted comment, hidden post, and disconnected post
+        fake_comments_store = {
+            "loaded": True,
+            "posts": {
+                "post_ext_1": {
+                    "platform": "facebook",
+                    "page_id": "acc_fb_1",
+                    "account_name": "GlennBot Page",
+                    "deleted_comment_ids": ["c_deleted"],
+                    "comments": {
+                        "c_read_1": {
+                            "comment_id": "c_read_1",
+                            "created_iso": "2026-12-28T10:00:00+00:00",
+                            "is_read": False,  # Read ONLY via seen_comment_ids table (tests the _get_cached_seen_comment_ids fix!)
+                            "replies": [],
+                        },
+                        "c_own_1": {
+                            "comment_id": "c_own_1",
+                            "created_iso": "2026-12-28T10:01:00+00:00",
+                            "is_own_comment": True,
+                            "is_read": False,
+                            "replies": [],
+                        },
+                        "c_deleted": {
+                            "comment_id": "c_deleted",
+                            "created_iso": "2026-12-28T10:02:00+00:00",
+                            "is_read": False,
+                            "replies": [],
+                        },
+                    },
+                },
+                "post_ext_hidden": {
+                    "platform": "facebook",
+                    "page_id": "acc_fb_1",
+                    "account_name": "GlennBot Page",
+                    "notification_hidden": True,
+                    "comments": {
+                        "c_hidden_read": {
+                            "comment_id": "c_hidden_read",
+                            "created_iso": "2026-12-28T09:00:00+00:00",
+                            "is_read": False,
+                            "replies": [],
+                        }
+                    },
+                },
+                "post_ext_disconnected": {
+                    "platform": "tiktok",
+                    "page_id": "acc_disconnected_999",
+                    "account_name": "Old Disconnected Page",
+                    "comments": {
+                        "c_disconn": {
+                            "comment_id": "c_disconn",
+                            "created_iso": "2026-12-28T08:00:00+00:00",
+                            "is_read": False,
+                            "replies": [],
+                        }
+                    },
+                },
+            },
+        }
+        seen_comment_ids = {"c_read_1", "c_hidden_read"}
+
+        # Messages store: 3 unread conversations (with multi-message unread_count > 1), 2 read conversations, 1 hidden, 1 disconnected
+        fake_messages_store = {
+            "loaded": True,
+            "last_synced": 9999999999.0,
+            "conversations": {
+                "acc_fb_1_conv1": {
+                    "conv_key": "acc_fb_1_conv1",
+                    "conversation_id": "conv1",
+                    "account_id": "acc_fb_1",
+                    "platform": "facebook",
+                    "updated_iso": "2026-12-28T12:00:00+00:00",
+                    "is_read": False,
+                    "unread_count": 7,  # Must count as 1 unread conversation, NOT 7!
+                    "messages": [],
+                },
+                "acc_fb_1_conv2": {
+                    "conv_key": "acc_fb_1_conv2",
+                    "conversation_id": "conv2",
+                    "account_id": "acc_fb_1",
+                    "platform": "facebook",
+                    "updated_iso": "2026-12-28T11:50:00+00:00",
+                    "is_read": False,
+                    "unread_count": 3,  # Must count as 1 unread conversation, NOT 3!
+                    "messages": [],
+                },
+                "acc_ig_1_conv3": {
+                    "conv_key": "acc_ig_1_conv3",
+                    "conversation_id": "conv3",
+                    "account_id": "acc_ig_1",
+                    "platform": "instagram",
+                    "updated_iso": "2026-12-28T11:40:00+00:00",
+                    "is_read": False,
+                    "unread_count": 1,
+                    "messages": [],
+                },
+                "acc_ig_1_conv4_seen": {
+                    "conv_key": "acc_ig_1_conv4_seen",
+                    "conversation_id": "conv4",
+                    "account_id": "acc_ig_1",
+                    "platform": "instagram",
+                    "updated_iso": "2026-12-28T10:00:00+00:00",
+                    "is_read": False,  # Read via seen_conv_map!
+                    "unread_count": 2,
+                    "messages": [],
+                },
+                "acc_fb_1_conv5_read": {
+                    "conv_key": "acc_fb_1_conv5_read",
+                    "conversation_id": "conv5",
+                    "account_id": "acc_fb_1",
+                    "platform": "facebook",
+                    "updated_iso": "2026-12-28T09:00:00+00:00",
+                    "is_read": True,
+                    "unread_count": 0,
+                    "messages": [],
+                },
+                "acc_fb_1_conv_hidden": {
+                    "conv_key": "acc_fb_1_conv_hidden",
+                    "conversation_id": "conv_hidden",
+                    "account_id": "acc_fb_1",
+                    "platform": "facebook",
+                    "hidden": True,
+                    "updated_iso": "2026-12-28T08:00:00+00:00",
+                    "is_read": False,
+                    "unread_count": 4,
+                    "messages": [],
+                },
+                "acc_old_conv_disconn": {
+                    "conv_key": "acc_old_conv_disconn",
+                    "conversation_id": "conv_disconn",
+                    "account_id": "acc_disconnected_999",
+                    "platform": "facebook",
+                    "updated_iso": "2026-12-28T07:00:00+00:00",
+                    "is_read": False,
+                    "unread_count": 5,
+                    "messages": [],
+                },
+            },
+        }
+        seen_msg_map = {"acc_ig_1_conv4_seen": "2026-12-28T10:05:00+00:00"}
+
+        with patch("routers.auth_and_keys.get_all_zernio_keys", return_value=["test_zernio_key_1"]), \
+             patch.object(car, "CLOUDINARY_COMMENTS_STORE", fake_comments_store), \
+             patch.object(car, "_get_cached_seen_comment_ids", return_value=seen_comment_ids), \
+             patch.object(car, "_get_cached_published_posts", return_value=[]), \
+             patch.object(car, "refresh_connected_accounts_cache", return_value=connected_items), \
+             patch.object(car, "trigger_auto_youtube_and_active_sync", return_value=None), \
+             patch.object(car, "save_comments_store_async", return_value=None), \
+             patch.object(mr, "CLOUDINARY_MESSAGES_STORE", fake_messages_store), \
+             patch.object(mr, "_get_cached_seen_messages_map", return_value=seen_msg_map), \
+             patch.object(mr, "refresh_connected_accounts_cache", return_value=connected_items), \
+             patch.object(mr, "deduplicate_and_merge_conversations_store", return_value=False):
+            # Comments parity
+            ro_c_unread, ro_c_total = car.compute_visible_comments_counts_readonly(connected_items=connected_items)
+            api_comments = car.get_all_comments(force=False)
+            self.assertEqual(ro_c_unread, 0)
+            self.assertEqual(ro_c_total, 1)
+            self.assertEqual(ro_c_unread, api_comments["unread_count"])
+            self.assertEqual(ro_c_total, api_comments["total_count"])
+
+            # Messages parity (even when paginated limit_per_page=1 and filtered by platform='instagram')
+            ro_m_unread, ro_m_total = mr.compute_visible_messages_counts_readonly(connected_items=connected_items)
+            api_msgs_all = mr.get_inbox_conversations(force=False, limit_per_page=1)
+            api_msgs_filtered = mr.get_inbox_conversations(force=False, platform="instagram", limit_per_page=1)
+            self.assertEqual(ro_m_unread, 3)
+            self.assertEqual(ro_m_total, 5)
+            self.assertEqual(api_msgs_all["total_unread"], 3)
+            self.assertEqual(api_msgs_all["global_total_unread"], 3)
+            self.assertEqual(api_msgs_all["global_total_conversations"], 5)
+            # Even when filtered to instagram only, global_total_* stays 3 unread / 5 total so sidebar badge never flickers!
+            self.assertEqual(api_msgs_filtered["global_total_unread"], 3)
+            self.assertEqual(api_msgs_filtered["global_total_conversations"], 5)
+
+    def test_sidebar_badge_pills_prevent_vertical_wrapping_and_guard_stale_polls(self):
+        with open(os.path.join(ROOT_DIR, "templates/partials/header_nav.html"), "r", encoding="utf-8") as f:
+            nav_html = f.read()
+        with open(os.path.join(ROOT_DIR, "static/js/app_comments_inbox.js"), "r", encoding="utf-8") as f:
+            js_inbox = f.read()
+        with open(os.path.join(ROOT_DIR, "static/js/app_files_sheets_sms.js"), "r", encoding="utf-8") as f:
+            js_main = f.read()
+        with open(os.path.join(ROOT_DIR, "routers/settings_rbac_routes.py"), "r", encoding="utf-8") as f:
+            rbac_py = f.read()
+
+        # Badge pills never wrap onto two vertical lines
+        self.assertIn('id="comments-unread-badge"', nav_html)
+        self.assertIn("whitespace-nowrap shrink-0 tabular-nums", nav_html)
+        # Typo _get_cached_seen_comments_ids is permanently gone; unified helpers are wired
+        self.assertNotIn("_get_cached_seen_comments_ids", rbac_py)
+        self.assertIn("compute_visible_comments_counts_readonly", rbac_py)
+        self.assertIn("compute_visible_messages_counts_readonly", rbac_py)
+        self.assertIn("status IN ('waiting', 'processing', 'processing_payload')", rbac_py)
+        # Frontend uses 1 per unread conversation & monotonic mutation timestamps
+        self.assertIn("data.global_total_unread", js_inbox)
+        self.assertIn("data.global_total_conversations", js_inbox)
+        self.assertIn("window._gbBadgeMutationTs.messages = Date.now();", js_inbox)
+        self.assertIn("const pollStartedAt = Date.now();", js_main)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4071,6 +4071,7 @@
    window._gbInFlightPolls = window._gbInFlightPolls || {};
    if (window._gbInFlightPolls.badgeCounts) return;
    window._gbInFlightPolls.badgeCounts = true;
+   const pollStartedAt = Date.now();
    try {
     const sinceSeq = (typeof lastEmailRealtimeSeq !== 'undefined' && lastEmailRealtimeSeq >= 0) ? lastEmailRealtimeSeq : -1;
     const activeAccId = (typeof activeEmailAccountId !== 'undefined' && activeEmailAccountId) ? String(activeEmailAccountId) : '';
@@ -4083,40 +4084,47 @@
     const data = await res.json();
     if (!data || data.status !== 'success') return;
 
+    const mutTs = window._gbBadgeMutationTs || {};
+
     const queueBadge = document.getElementById('queue-badge');
-    if (queueBadge && data.queue_count !== undefined) {
+    if (queueBadge && data.queue_count !== undefined && !(mutTs.queue && mutTs.queue > pollStartedAt)) {
      queueBadge.textContent = String(Number(data.queue_count || 0));
     }
 
     const commentsUnread = Number(data.comments_unread || 0);
     const commentsTotal = Number(data.comments_total || 0);
-    const commentsUnreadBadge = document.getElementById('comments-unread-badge');
-    const commentsTotalBadge = document.getElementById('comments-total-badge');
-    if (commentsTotalBadge && data.comments_total !== undefined) {
-     commentsTotalBadge.textContent = String(commentsTotal);
-    }
-    if (commentsUnreadBadge) {
-     if (commentsUnread > 0) {
-      commentsUnreadBadge.textContent = `${commentsUnread} new`;
-      commentsUnreadBadge.classList.remove('hidden');
-     } else {
-      commentsUnreadBadge.classList.add('hidden');
+    if (!(mutTs.comments && mutTs.comments > pollStartedAt)) {
+     const commentsUnreadBadge = document.getElementById('comments-unread-badge');
+     const commentsTotalBadge = document.getElementById('comments-total-badge');
+     if (commentsTotalBadge && data.comments_total !== undefined) {
+      commentsTotalBadge.textContent = String(commentsTotal);
+     }
+     if (commentsUnreadBadge) {
+      if (commentsUnread > 0) {
+       commentsUnreadBadge.textContent = `${commentsUnread} new`;
+       commentsUnreadBadge.classList.remove('hidden');
+      } else {
+       commentsUnreadBadge.classList.add('hidden');
+      }
      }
     }
 
     const messagesUnread = Number(data.messages_unread || 0);
     const messagesTotal = Number(data.messages_total || 0);
-    const messagesUnreadBadge = document.getElementById('messages-unread-badge');
-    const messagesTotalBadge = document.getElementById('messages-total-badge');
-    if (messagesTotalBadge && data.messages_total !== undefined) {
-     messagesTotalBadge.textContent = String(messagesTotal);
-    }
-    if (messagesUnreadBadge) {
-     if (messagesUnread > 0) {
-      messagesUnreadBadge.textContent = `${messagesUnread} new`;
-      messagesUnreadBadge.classList.remove('hidden');
-     } else {
-      messagesUnreadBadge.classList.add('hidden');
+    if (!(mutTs.messages && mutTs.messages > pollStartedAt)) {
+     window._gbMessagesGlobalTotalCount = messagesTotal;
+     const messagesUnreadBadge = document.getElementById('messages-unread-badge');
+     const messagesTotalBadge = document.getElementById('messages-total-badge');
+     if (messagesTotalBadge && data.messages_total !== undefined) {
+      messagesTotalBadge.textContent = String(messagesTotal);
+     }
+     if (messagesUnreadBadge) {
+      if (messagesUnread > 0) {
+       messagesUnreadBadge.textContent = `${messagesUnread} new`;
+       messagesUnreadBadge.classList.remove('hidden');
+      } else {
+       messagesUnreadBadge.classList.add('hidden');
+      }
      }
     }
 

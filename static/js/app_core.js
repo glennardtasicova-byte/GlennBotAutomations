@@ -1725,6 +1725,8 @@
   function syncQueueBadgeCount() {
    const allPosts = getCombinedScheduledPosts();
    const activeCount = allPosts.filter(i => i.status === 'waiting' || i.status === 'processing' || i.status === 'processing_payload').length;
+   window._gbBadgeMutationTs = window._gbBadgeMutationTs || {};
+   window._gbBadgeMutationTs.queue = Date.now();
    const badgeEl = document.getElementById('queue-badge');
    if (badgeEl) badgeEl.textContent = activeCount;
   }

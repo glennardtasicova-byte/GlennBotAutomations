@@ -108,6 +108,102 @@ _execute_glennbot_ask_ai_core,
 from routers.auth_and_keys import *
 from routers.ai_routes import api_ask_ai
 router = APIRouter()
+def compute_visible_comments_counts_readonly(
+ connected_items: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[int, int]:
+ """
+ Pure read-only calculation of (unread_count, total_count) for visible comments.
+ Uses the EXACT same filtering, connected-account check, deleted-ID exclusion,
+ notification_hidden check, own-comment skip, timestamp validity, and
+ _get_cached_seen_comment_ids / enrich_comment_with_reply_notifications logic as
+ GET /api/comments, WITHOUT mutating the store or triggering external HTTP syncs.
+ """
+ try:
+  if not CLOUDINARY_COMMENTS_STORE.get("loaded"):
+   load_comments_store_from_cloudinary()
+  seen_ids = _get_cached_seen_comment_ids(ttl_sec=3.0) or set()
+  post_rows = _get_cached_published_posts(ttl_sec=3.5, force=False) or []
+  if connected_items is None:
+   connected_items = list(refresh_connected_accounts_cache(force=False) or [])
+  posts_store = CLOUDINARY_COMMENTS_STORE.get("posts") or {}
+  combined_posts: List[Dict[str, Any]] = [dict(r) for r in post_rows]
+  seen_post_rec_ids = {str(r.get("id") or "") for r in combined_posts}
+  for store_rec_id, store_entry in list(posts_store.items()):
+   if store_rec_id not in seen_post_rec_ids and isinstance(store_entry, dict):
+    combined_posts.append({
+    "id": store_rec_id,
+    "platform": store_entry.get("platform") or "facebook",
+    "page_id": str(store_entry.get("page_id") or ""),
+    "account_name": store_entry.get("account_name") or "",
+    "post_type": store_entry.get("post_type") or "reels",
+    "caption": store_entry.get("post_caption") or "",
+    "permalink_url": store_entry.get("post_permalink") or "",
+    "scheduled_time": None,
+    "status": "published"
+    })
+    seen_post_rec_ids.add(store_rec_id)
+  seen_global_comment_ids: set = set()
+  total_count = 0
+  unread_count = 0
+  pinned_showcase_ids = ("post_ext_dc6a96869a", "post_ext_b10078462e", "post_ext_19fdfb7f26")
+  for db_post in combined_posts:
+   rec_id = str(db_post.get("id") or "")
+   if not is_post_account_connected(db_post, connected_items):
+    continue
+   p_entry = posts_store.get(rec_id)
+   if not isinstance(p_entry, dict):
+    continue
+   raw_del_cids = [str(x) for x in (p_entry.get("deleted_comment_ids") or []) if x]
+   del_cids = set(raw_del_cids) | {_normalize_comment_key(x) for x in raw_del_cids if x}
+   c_map = p_entry.get("comments") or {}
+   if not isinstance(c_map, dict):
+    continue
+   if p_entry.get("notification_hidden"):
+    is_pinned_post = rec_id in pinned_showcase_ids
+    has_unread_activity = False
+    for chk_cid, chk_obj in list(c_map.items()):
+     if chk_cid in del_cids or _normalize_comment_key(chk_cid) in del_cids or not isinstance(chk_obj, dict) or chk_obj.get("is_own_comment"):
+      continue
+     if chk_cid not in seen_ids:
+      has_unread_activity = True
+      break
+     for chk_rep in (chk_obj.get("replies") or []):
+      if isinstance(chk_rep, dict) and not chk_rep.get("is_own"):
+       r_chk_id = str(chk_rep.get("id") or "").strip()
+       if r_chk_id and r_chk_id not in del_cids and _normalize_comment_key(r_chk_id) not in del_cids and r_chk_id not in seen_ids:
+        has_unread_activity = True
+        break
+     if has_unread_activity:
+      break
+    if not (has_unread_activity or (is_pinned_post and bool(c_map))):
+     continue
+   sched_dt = db_post.get("scheduled_time")
+   is_ext_post = rec_id.startswith("post_ext_")
+   for cid, c_obj in list(c_map.items()):
+    if not isinstance(c_obj, dict):
+     continue
+    obj_cid = str(c_obj.get("comment_id") or cid).strip()
+    if (
+    cid in del_cids
+    or _normalize_comment_key(cid) in del_cids
+    or obj_cid in del_cids
+    or _normalize_comment_key(obj_cid) in del_cids
+    ):
+     continue
+    if c_obj.get("is_own_comment"):
+     continue
+    if not is_comment_timestamp_valid_for_post(c_obj.get("created_iso", ""), sched_dt, is_external_post=is_ext_post):
+     continue
+    if cid in seen_global_comment_ids:
+     continue
+    seen_global_comment_ids.add(cid)
+    enriched = enrich_comment_with_reply_notifications(dict(c_obj), seen_ids, deleted_cids=del_cids)
+    total_count += 1
+    unread_count += (0 if enriched.get("parent_is_read") else 1) + int(enriched.get("unread_replies_count") or 0)
+  return unread_count, total_count
+ except Exception:
+  return 0, 0
+
 @router.get("/api/comments")
 def get_all_comments(force: bool = False, active_record_id: str = ""):
  try:

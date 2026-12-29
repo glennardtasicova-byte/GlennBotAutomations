@@ -1542,6 +1542,58 @@ def _conversation_sort_key(c_obj: Dict[str, Any]):
   ts_epoch = 0.0
  order_idx = int(c_obj.get("api_order_index") if c_obj.get("api_order_index") is not None else 9999)
  return (ts_epoch, -order_idx)
+def compute_visible_messages_counts_readonly(
+ connected_items: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[int, int]:
+ """
+ Pure read-only calculation of (total_unread_conversations, total_conversations)
+ across ALL currently connected social accounts.
+ Mirrors GET /api/messages/conversations strictly:
+ - Skips hidden conversations
+ - Remaps legacy WhatsApp account IDs (read-only)
+ - Only includes conversations belonging to currently connected accounts
+ - Marks read when seen_conv_map timestamp >= updated_iso
+ - Counts 1 per unread conversation (matching page_unread in GET /api/messages/conversations)
+ """
+ try:
+  if not CLOUDINARY_MESSAGES_STORE.get("loaded"):
+   load_messages_store_from_cloudinary()
+  if connected_items is None:
+   connected_items = list(refresh_connected_accounts_cache(force=False) or [])
+  connected_by_acc_id = {str(a.get("account_id") or "") for a in connected_items if a.get("account_id")}
+  if not connected_by_acc_id:
+   return 0, 0
+  seen_conv_map = _get_cached_seen_messages_map(ttl_sec=3.0) or {}
+  convs_store = CLOUDINARY_MESSAGES_STORE.get("conversations") or {}
+  total_unread = 0
+  total_conversations = 0
+  preferred_wa_acc: Optional[str] = None
+  for ckey, c_obj in list(convs_store.items()):
+   if not isinstance(c_obj, dict) or c_obj.get("hidden"):
+    continue
+   c_acc_id = str(c_obj.get("account_id") or "").strip()
+   c_cid = str(c_obj.get("conversation_id") or "").strip()
+   if c_acc_id in LEGACY_WHATSAPP_ACCOUNT_IDS and c_acc_id not in connected_by_acc_id and c_cid.startswith("wa_live_"):
+    if preferred_wa_acc is None:
+     try:
+      preferred_wa_acc = str(_resolve_preferred_whatsapp_account()[0] or "").strip()
+     except Exception:
+      preferred_wa_acc = ""
+    c_acc_id = preferred_wa_acc
+   if c_acc_id not in connected_by_acc_id:
+    continue
+   total_conversations += 1
+   is_read = bool(c_obj.get("is_read"))
+   if not is_read:
+    last_seen = seen_conv_map.get(ckey) or seen_conv_map.get(c_cid) or ""
+    if last_seen and _msg_iso_to_epoch(c_obj.get("updated_iso") or "") <= _msg_iso_to_epoch(last_seen):
+     is_read = True
+   if not is_read:
+    total_unread += 1
+  return total_unread, total_conversations
+ except Exception:
+  return 0, 0
+
 @router.get("/api/messages/conversations")
 def get_inbox_conversations(
 force: bool = False,
@@ -1657,10 +1709,13 @@ page_limits: str = ""
    "unread_count": page_unread
    })
   paginated_conversations.sort(key=_conversation_sort_key, reverse=True)
+  global_total_unread, global_total_conversations = compute_visible_messages_counts_readonly(connected_items=connected_items)
   return {
   "status": "success",
   "total_unread": total_unread,
   "total_displayed": len(paginated_conversations),
+  "global_total_unread": global_total_unread,
+  "global_total_conversations": global_total_conversations,
   "has_more_any": has_more_any,
   "connected_pages": pages_summary,
   "conversations": paginated_conversations

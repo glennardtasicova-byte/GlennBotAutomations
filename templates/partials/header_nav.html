@@ -85,29 +85,29 @@
     <button onclick="switchTab('calendar')" ondblclick="openExpandedWorkspaceViewWindow('calendar', event)" id="tab-btn-calendar" class="tab-btn w-full px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70 transition-all flex items-center justify-between" title="Click to open • Double-click for Expanded View">
      <span class="flex items-center gap-2.5"><i class="fas fa-calendar-alt w-4 text-center"></i> Calendar</span>
     </button>
-    <button onclick="switchTab('queue')" ondblclick="openExpandedWorkspaceViewWindow('queue', event)" id="tab-btn-queue" class="tab-btn w-full px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70 transition-all flex items-center justify-between" title="Click to open • Double-click for Expanded View">
-     <span class="flex items-center gap-2.5"><i class="fas fa-table w-4 text-center"></i> Queue</span>
-     <span id="queue-badge" class="bg-gb-cyan/20 text-gb-cyan border border-gb-cyan/40 px-2 py-0.5 rounded-full text-[10px] font-bold">0</span>
+    <button onclick="switchTab('queue')" ondblclick="openExpandedWorkspaceViewWindow('queue', event)" id="tab-btn-queue" class="tab-btn w-full px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70 transition-all flex items-center justify-between gap-2" title="Click to open • Double-click for Expanded View">
+     <span class="flex items-center gap-2.5 min-w-0 truncate"><i class="fas fa-table w-4 text-center shrink-0"></i> <span class="truncate">Queue</span></span>
+     <span id="queue-badge" class="bg-gb-cyan/20 text-gb-cyan border border-gb-cyan/40 px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap shrink-0 tabular-nums">0</span>
     </button>
-    <button onclick="switchTab('comments')" ondblclick="openExpandedWorkspaceViewWindow('comments', event)" id="tab-btn-comments" class="tab-btn w-full px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70 transition-all flex items-center justify-between" title="Click to open • Double-click for Expanded View">
-     <span class="flex items-center gap-2.5"><i class="fas fa-comments w-4 text-center"></i> Comments</span>
-     <span class="flex items-center gap-1">
-      <span id="comments-unread-badge" class="hidden bg-rose-500 text-white border border-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.8)] px-1.5 py-0.5 rounded-full text-[10px] font-bold animate-pulse" title="New Unread Comments">0</span>
-      <span id="comments-total-badge" class="bg-gb-cyan/20 text-gb-cyan border border-gb-cyan/40 px-2 py-0.5 rounded-full text-[10px] font-bold" title="Total Tracked Comments">0</span>
+    <button onclick="switchTab('comments')" ondblclick="openExpandedWorkspaceViewWindow('comments', event)" id="tab-btn-comments" class="tab-btn w-full px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70 transition-all flex items-center justify-between gap-2" title="Click to open • Double-click for Expanded View">
+     <span class="flex items-center gap-2.5 min-w-0 truncate"><i class="fas fa-comments w-4 text-center shrink-0"></i> <span class="truncate">Comments</span></span>
+     <span class="flex items-center gap-1 shrink-0">
+      <span id="comments-unread-badge" class="hidden bg-rose-500 text-white border border-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.8)] px-1.5 py-0.5 rounded-full text-[10px] font-bold animate-pulse whitespace-nowrap shrink-0 tabular-nums" title="New Unread Comments">0</span>
+      <span id="comments-total-badge" class="bg-gb-cyan/20 text-gb-cyan border border-gb-cyan/40 px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap shrink-0 tabular-nums" title="Total Tracked Comments">0</span>
      </span>
     </button>
-    <button onclick="switchTab('messages')" ondblclick="openExpandedWorkspaceViewWindow('messages', event)" id="tab-btn-messages" class="tab-btn w-full px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70 transition-all flex items-center justify-between" title="Click to open • Double-click for Expanded View">
-     <span class="flex items-center gap-2.5"><i class="fas fa-envelope w-4 text-center"></i> Messages</span>
-     <span class="flex items-center gap-1">
-      <span id="messages-unread-badge" class="hidden bg-rose-500 text-white border border-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.8)] px-1.5 py-0.5 rounded-full text-[10px] font-bold animate-pulse" title="Unread Messages">0</span>
-      <span id="messages-total-badge" class="bg-gb-cyan/20 text-gb-cyan border border-gb-cyan/40 px-2 py-0.5 rounded-full text-[10px] font-bold" title="Loaded Conversations">0</span>
+    <button onclick="switchTab('messages')" ondblclick="openExpandedWorkspaceViewWindow('messages', event)" id="tab-btn-messages" class="tab-btn w-full px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70 transition-all flex items-center justify-between gap-2" title="Click to open • Double-click for Expanded View">
+     <span class="flex items-center gap-2.5 min-w-0 truncate"><i class="fas fa-envelope w-4 text-center shrink-0"></i> <span class="truncate">Messages</span></span>
+     <span class="flex items-center gap-1 shrink-0">
+      <span id="messages-unread-badge" class="hidden bg-rose-500 text-white border border-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.8)] px-1.5 py-0.5 rounded-full text-[10px] font-bold animate-pulse whitespace-nowrap shrink-0 tabular-nums" title="Unread Messages">0</span>
+      <span id="messages-total-badge" class="bg-gb-cyan/20 text-gb-cyan border border-gb-cyan/40 px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap shrink-0 tabular-nums" title="Loaded Conversations">0</span>
      </span>
     </button>
-    <button onclick="switchTab('email')" ondblclick="openExpandedWorkspaceViewWindow('email', event)" id="tab-btn-email" class="tab-btn w-full px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70 transition-all flex items-center justify-between" title="Click to open • Double-click for Expanded View">
-     <span class="flex items-center gap-2.5"><i class="fas fa-at w-4 text-center text-gb-cyan"></i> Email</span>
-     <span class="flex items-center gap-1">
-      <span id="email-unread-badge" class="hidden bg-rose-500 text-white border border-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.8)] px-1.5 py-0.5 rounded-full text-[10px] font-bold animate-pulse" title="Unread Emails in Selected Account">0</span>
-      <span id="email-accounts-badge" class="bg-gb-cyan/20 text-gb-cyan border border-gb-cyan/40 px-2 py-0.5 rounded-full text-[10px] font-bold" title="Connected Email Accounts">0</span>
+    <button onclick="switchTab('email')" ondblclick="openExpandedWorkspaceViewWindow('email', event)" id="tab-btn-email" class="tab-btn w-full px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70 transition-all flex items-center justify-between gap-2" title="Click to open • Double-click for Expanded View">
+     <span class="flex items-center gap-2.5 min-w-0 truncate"><i class="fas fa-at w-4 text-center text-gb-cyan shrink-0"></i> <span class="truncate">Email</span></span>
+     <span class="flex items-center gap-1 shrink-0">
+      <span id="email-unread-badge" class="hidden bg-rose-500 text-white border border-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.8)] px-1.5 py-0.5 rounded-full text-[10px] font-bold animate-pulse whitespace-nowrap shrink-0 tabular-nums" title="Unread Emails in Selected Account">0</span>
+      <span id="email-accounts-badge" class="bg-gb-cyan/20 text-gb-cyan border border-gb-cyan/40 px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap shrink-0 tabular-nums" title="Connected Email Accounts">0</span>
      </span>
     </button>
     <button onclick="switchTab('calls')" ondblclick="openExpandedWorkspaceViewWindow('calls', event)" id="tab-btn-calls" class="tab-btn {{ '' if (initial_auth_user and initial_auth_user.is_admin) else 'hidden' }} w-full px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-transparent text-slate-300 hover:text-white hover:bg-slate-800/70 transition-all flex items-center justify-between" title="Admin Only: VAPI Voice Calls, Call Logs & Live Test Caller • Double-click for Expanded View">
