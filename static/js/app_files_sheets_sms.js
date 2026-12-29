@@ -4347,10 +4347,13 @@
      fetchConversations(false);
     }
    }, 2500);
-   // 5. Instant Refresh When Returning to Browser Tab (Active Tab + Lightweight Badges Only)
+   // 5. Instant Refresh When Returning to Browser Tab (Active Tab + Lightweight Badges Only) + Sweep Idle Tabs
    document.addEventListener('visibilitychange', () => {
     if (!window.gbCurrentAuthUser) return;
     if (document.visibilityState === 'visible') {
+     if (window.GlennBotIdleEviction && typeof window.GlennBotIdleEviction.sweepExpiredTabs === 'function') {
+      window.GlennBotIdleEviction.sweepExpiredTabs();
+     }
      const mode = window.gbActivePopoutMode || '';
      if (!mode || mode === 'workspace_view') {
       pollDashboardBadgeCounts(false);
@@ -4383,7 +4386,227 @@
      }
     }
    });
+   // 6. Idle Tab Cache & DOM Eviction Sweeper (checks every 30s; evicts inactive background tabs after 5 minutes to keep browser RAM & DOM lean)
+   setInterval(() => {
+    if (!window.gbCurrentAuthUser) return;
+    if (window.GlennBotIdleEviction && typeof window.GlennBotIdleEviction.sweepExpiredTabs === 'function') {
+     window.GlennBotIdleEviction.sweepExpiredTabs();
+    }
+   }, 30000);
   }
+  // =========================================================================
+  // --- IDLE TAB CACHE & DOM EVICTION MANAGER (5-MINUTE INACTIVE PRUNING) ---
+  // =========================================================================
+  // Releases heavy in-memory JS caches and off-screen DOM rows/nodes for
+  // background tabs left untouched for >= 5 minutes (300,000 ms). Sidebar
+  // badges stay 100% live via /api/dashboard/badge-counts, and returning to
+  // an evicted tab automatically reloads fresh data via switchTab().
+  const _gbIdleEvictionState = {
+   ttlMs: 5 * 60 * 1000,
+   lastLeftAt: {},
+   evictedTabs: new Set()
+  };
+  const _GB_IDLE_EVICTABLE_TABS = new Set([
+   'contacts', 'files', 'spreadsheet', 'comments', 'messages', 'email',
+   'analytics', 'calendar', 'queue', 'calls', 'postgresql', 'logs',
+   'triggers', 'automations'
+  ]);
+  function _gbIdleLoadingPlaceholder(label) {
+   return `<div class="flex flex-col items-center justify-center py-12 text-slate-500"><i class="fas fa-circle-notch fa-spin text-xl text-gb-cyan mb-2"></i><p class="text-xs">Loading ${label}...</p></div>`;
+  }
+  function _gbIsTabProtectedByPopout(tabName) {
+   const mode = String(window.gbActivePopoutMode || '').trim();
+   if (!mode) return false;
+   if (mode === 'comment_thread' && tabName === 'comments') return true;
+   if (mode === 'message_thread' && tabName === 'messages') return true;
+   if (mode === 'email_view' && tabName === 'email') return true;
+   if (mode === 'spreadsheet' && tabName === 'spreadsheet') return true;
+   if (mode === 'contacts' && tabName === 'contacts') return true;
+   return false;
+  }
+  function recordTabSwitchedForIdleEviction(prevTab, nextTab) {
+   const prev = String(prevTab || '').trim();
+   const next = String(nextTab || '').trim();
+   if (prev && prev !== next && _GB_IDLE_EVICTABLE_TABS.has(prev)) {
+    _gbIdleEvictionState.lastLeftAt[prev] = Date.now();
+    _gbIdleEvictionState.evictedTabs.delete(prev);
+   }
+   if (next) {
+    delete _gbIdleEvictionState.lastLeftAt[next];
+    _gbIdleEvictionState.evictedTabs.delete(next);
+   }
+  }
+  function evictInactiveTabCache(tabName) {
+   const t = String(tabName || '').trim();
+   if (!t || !_GB_IDLE_EVICTABLE_TABS.has(t)) return false;
+   if (typeof activeTab !== 'undefined' && activeTab === t) return false;
+   if (_gbIsTabProtectedByPopout(t)) return false;
+   try {
+    if (t === 'contacts') {
+     if (typeof crmContactsList !== 'undefined') crmContactsList = [];
+     const el = document.getElementById('crm-contacts-table-container');
+     if (el) el.innerHTML = _gbIdleLoadingPlaceholder('contacts');
+    } else if (t === 'files') {
+     if (typeof pendingVaultFilesSelection !== 'undefined' && Array.isArray(pendingVaultFilesSelection) && pendingVaultFilesSelection.length > 0) {
+      return false;
+     }
+     if (typeof vaultFilesList !== 'undefined') vaultFilesList = [];
+     if (typeof vaultAdminFolders !== 'undefined') vaultAdminFolders = [];
+     const el = document.getElementById('vault-files-table-container');
+     if (el) el.innerHTML = _gbIdleLoadingPlaceholder('files');
+    } else if (t === 'spreadsheet') {
+     if (typeof ssAutoSyncPushTimer !== 'undefined' && ssAutoSyncPushTimer) return false;
+     if (typeof ssAutoSyncPullInterval !== 'undefined' && ssAutoSyncPullInterval) {
+      clearInterval(ssAutoSyncPullInterval);
+      ssAutoSyncPullInterval = null;
+     }
+     if (typeof savedSpreadsheetsList !== 'undefined') savedSpreadsheetsList = [];
+     if (typeof currentSpreadsheetWorkbook !== 'undefined') currentSpreadsheetWorkbook = null;
+     if (typeof spreadsheetInitialized !== 'undefined') spreadsheetInitialized = false;
+     const tbl = document.getElementById('ss-grid-table');
+     if (tbl) tbl.innerHTML = '';
+    } else if (t === 'comments') {
+     if (typeof pendingOptimisticReplies !== 'undefined' && pendingOptimisticReplies && Object.keys(pendingOptimisticReplies).length > 0) {
+      return false;
+     }
+     if (typeof commentsList !== 'undefined') commentsList = [];
+     if (typeof livePostDetailsCache !== 'undefined') livePostDetailsCache = {};
+     if (typeof selectedRecordId !== 'undefined') selectedRecordId = null;
+     if (typeof selectedCommentId !== 'undefined') selectedCommentId = null;
+     const listEl = document.getElementById('comments-list-container');
+     if (listEl) listEl.innerHTML = _gbIdleLoadingPlaceholder('comments');
+     const detailEl = document.getElementById('comment-detail-panel');
+     if (detailEl) detailEl.innerHTML = '';
+    } else if (t === 'messages') {
+     if (typeof pendingOptimisticMessages !== 'undefined' && pendingOptimisticMessages && Object.keys(pendingOptimisticMessages).length > 0) {
+      return false;
+     }
+     if (typeof messagesConversationsList !== 'undefined') messagesConversationsList = [];
+     if (typeof activeConversationMessages !== 'undefined') activeConversationMessages = [];
+     if (typeof activeConversationObj !== 'undefined') activeConversationObj = null;
+     if (typeof selectedConversationKey !== 'undefined') selectedConversationKey = null;
+     if (typeof selectedConversationId !== 'undefined') selectedConversationId = null;
+     if (typeof selectedConversationAccountId !== 'undefined') selectedConversationAccountId = null;
+     const listEl = document.getElementById('messages-list-container');
+     if (listEl) listEl.innerHTML = _gbIdleLoadingPlaceholder('conversations');
+     const detailEl = document.getElementById('message-detail-panel');
+     if (detailEl) detailEl.innerHTML = '';
+    } else if (t === 'email') {
+     const composeModal = document.getElementById('email-compose-modal');
+     if (composeModal && !composeModal.classList.contains('hidden')) return false;
+     if (typeof activeEmailMessages !== 'undefined') activeEmailMessages = [];
+     if (typeof selectedEmailMessageId !== 'undefined') selectedEmailMessageId = '';
+     const listEl = document.getElementById('email-messages-list-pane');
+     if (listEl) listEl.innerHTML = _gbIdleLoadingPlaceholder('inbox');
+     const readerEl = document.getElementById('email-reader-pane');
+     if (readerEl) readerEl.innerHTML = '';
+    } else if (t === 'analytics') {
+     if (typeof analyticsFollowupTimer !== 'undefined' && analyticsFollowupTimer) {
+      clearTimeout(analyticsFollowupTimer);
+      analyticsFollowupTimer = null;
+     }
+     if (typeof analyticsDataState !== 'undefined' && analyticsDataState) {
+      analyticsDataState.pages = [];
+      analyticsDataState.posts = [];
+      analyticsDataState.summary = {};
+     }
+     const pagesGrid = document.getElementById('analytics-pages-grid');
+     if (pagesGrid) pagesGrid.innerHTML = '';
+     const postsEl = document.getElementById('analytics-posts-container');
+     if (postsEl) postsEl.innerHTML = '';
+    } else if (t === 'calendar' || t === 'queue') {
+     const otherActive = (typeof activeTab !== 'undefined') && (activeTab === 'calendar' || activeTab === 'queue');
+     const hasOptimistic = (typeof optimisticProcessingPosts !== 'undefined' && Array.isArray(optimisticProcessingPosts) && optimisticProcessingPosts.length > 0);
+     if (!otherActive && !hasOptimistic && typeof scheduledPostsList !== 'undefined') {
+      scheduledPostsList = [];
+     }
+     if (t === 'calendar') {
+      const grid = document.getElementById('calendar-grid');
+      if (grid) grid.innerHTML = '';
+     } else {
+      const qc = document.getElementById('queue-container');
+      if (qc) qc.innerHTML = '';
+     }
+    } else if (t === 'calls') {
+     const tbody = document.getElementById('vapi-calls-tbody');
+     if (tbody) tbody.innerHTML = '';
+    } else if (t === 'postgresql') {
+     if (typeof pgInspectorLastData !== 'undefined') pgInspectorLastData = null;
+     ['pg-tables-tbody', 'pg-accounts-tbody', 'pg-rag-tbody', 'pg-kv-tbody'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = '';
+     });
+    } else if (t === 'logs') {
+     if (typeof syncPythonLogsPollerState === 'function') syncPythonLogsPollerState(false);
+     if (typeof pythonLogsBuffer !== 'undefined') pythonLogsBuffer = [];
+     const vp = document.getElementById('py-logs-terminal-viewport');
+     if (vp) vp.innerHTML = '';
+    } else if (t === 'triggers') {
+     if (typeof _triggersPollTimer !== 'undefined' && _triggersPollTimer) {
+      clearInterval(_triggersPollTimer);
+      _triggersPollTimer = null;
+     }
+     const runsEl = document.getElementById('triggers-recent-runs-list');
+     if (runsEl) runsEl.innerHTML = '';
+    } else if (t === 'automations') {
+     if (typeof automationsCanvasLivePollTimer !== 'undefined' && automationsCanvasLivePollTimer) {
+      clearInterval(automationsCanvasLivePollTimer);
+      automationsCanvasLivePollTimer = null;
+     }
+     if (typeof automationsCanvasExecutionHistory !== 'undefined') automationsCanvasExecutionHistory = [];
+     const execList = document.getElementById('auto-exec-sidebar-list');
+     if (execList) execList.innerHTML = '';
+    }
+    delete _gbIdleEvictionState.lastLeftAt[t];
+    _gbIdleEvictionState.evictedTabs.add(t);
+    return true;
+   } catch (_) {
+    return false;
+   }
+  }
+  function sweepExpiredIdleTabs(nowMs = Date.now()) {
+   const ttl = Math.max(50, Number(_gbIdleEvictionState.ttlMs) || (5 * 60 * 1000));
+   const evictedNow = [];
+   for (const tabName of Object.keys(_gbIdleEvictionState.lastLeftAt)) {
+    const leftTs = Number(_gbIdleEvictionState.lastLeftAt[tabName] || 0);
+    if (!leftTs) continue;
+    if (typeof activeTab !== 'undefined' && activeTab === tabName) {
+     delete _gbIdleEvictionState.lastLeftAt[tabName];
+     continue;
+    }
+    if ((nowMs - leftTs) >= ttl) {
+     if (evictInactiveTabCache(tabName)) {
+      evictedNow.push(tabName);
+     }
+    }
+   }
+   return evictedNow;
+  }
+  window.GlennBotIdleEviction = {
+   getTtlMs: () => _gbIdleEvictionState.ttlMs,
+   setTtlMs: (ms) => {
+    const v = Number(ms);
+    if (Number.isFinite(v) && v >= 50) _gbIdleEvictionState.ttlMs = v;
+    return _gbIdleEvictionState.ttlMs;
+   },
+   markTabLeft: (tabName, ts = Date.now()) => {
+    if (_GB_IDLE_EVICTABLE_TABS.has(tabName)) {
+     _gbIdleEvictionState.lastLeftAt[tabName] = ts;
+     _gbIdleEvictionState.evictedTabs.delete(tabName);
+    }
+   },
+   markTabActive: (tabName) => {
+    delete _gbIdleEvictionState.lastLeftAt[tabName];
+    _gbIdleEvictionState.evictedTabs.delete(tabName);
+   },
+   evictTabCache: evictInactiveTabCache,
+   sweepExpiredTabs: sweepExpiredIdleTabs,
+   getState: () => ({
+    ttlMs: _gbIdleEvictionState.ttlMs,
+    pendingIdleTabs: Object.assign({}, _gbIdleEvictionState.lastLeftAt),
+    evictedTabs: Array.from(_gbIdleEvictionState.evictedTabs)
+   })
+  };
   if (document.readyState === 'loading') {
    document.addEventListener('DOMContentLoaded', bootGlennBotAuthAndDashboard, { once: true });
   } else {

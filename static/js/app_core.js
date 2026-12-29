@@ -1546,7 +1546,11 @@
     }
     tabName = 'scheduler';
    }
+   const prevTab = activeTab;
    activeTab = tabName;
+   if (typeof recordTabSwitchedForIdleEviction === 'function') {
+    recordTabSwitchedForIdleEviction(prevTab, tabName);
+   }
    hidePostTooltip();
    const tabs = ['scheduler', 'calendar', 'queue', 'messages', 'comments', 'analytics', 'email', 'calls', 'contacts', 'files', 'spreadsheet', 'automations', 'triggers', 'postgresql', 'logs'];
    tabs.forEach(t => {

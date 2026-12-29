@@ -190,6 +190,26 @@ class TestDashboardBadgeCountsAndLazyPerf(unittest.TestCase):
         self.assertNotIn(".glass-panel { background: rgba(15, 23, 42, 0.75); backdrop-filter: blur(16px);", css_text)
         self.assertIn(".gb-modal-box.glass-panel", css_text)
 
+    def test_idle_tab_5min_cache_eviction_wired_and_guarded(self):
+        with open(os.path.join(ROOT_DIR, "static/js/app_core.js"), "r", encoding="utf-8") as f:
+            js_core = f.read()
+        with open(os.path.join(ROOT_DIR, "static/js/app_files_sheets_sms.js"), "r", encoding="utf-8") as f:
+            js_main = f.read()
+
+        # switchTab notifies idle eviction manager when navigating away
+        self.assertIn("recordTabSwitchedForIdleEviction(prevTab, tabName)", js_core)
+        # 5-minute default TTL + periodic 30s sweeper + visibilitychange sweep
+        self.assertIn("ttlMs: 5 * 60 * 1000", js_main)
+        self.assertIn("window.GlennBotIdleEviction =", js_main)
+        self.assertIn("function evictInactiveTabCache(tabName)", js_main)
+        self.assertIn("function sweepExpiredIdleTabs(", js_main)
+        # Never evicts scheduler (Create Post drafts)
+        self.assertNotIn("'scheduler'", js_main[js_main.index("_GB_IDLE_EVICTABLE_TABS"):js_main.index("_GB_IDLE_EVICTABLE_TABS") + 260])
+        # Safety guards for in-flight edits/uploads/popouts
+        self.assertIn("_gbIsTabProtectedByPopout(t)", js_main)
+        self.assertIn("if (typeof ssAutoSyncPushTimer !== 'undefined' && ssAutoSyncPushTimer) return false;", js_main)
+        self.assertIn("pendingVaultFilesSelection.length > 0", js_main)
+
 
 if __name__ == "__main__":
     unittest.main()
