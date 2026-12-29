@@ -1,0 +1,270 @@
+{
+  "name": "Excel XLSM 2-Way Workbook Sync (file_9e592f16f450)",
+  "active": true,
+  "events": {
+    "spreadsheet.sync": true,
+    "comment.received": false,
+    "message.received": false,
+    "email.received": false,
+    "email.batch": false,
+    "sms.received": false,
+    "sms.sent": false
+  },
+  "nodes": [
+    {
+      "id": "node-xlsm-webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "webhookId": "excel-xlsm-twoway-sync-file-9e592f16f450",
+      "position": [
+        180,
+        340
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "excel-xlsm-twoway-sync-file-9e592f16f450",
+        "responseMode": "responseNode"
+      }
+    },
+    {
+      "id": "node-xlsm-parse-request",
+      "name": "Parse Excel Sync Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        340
+      ],
+      "parameters": {
+        "jsCode": "const root = ($json && typeof $json.body === 'object' && $json.body !== null) ? $json.body : ($json || {});\nconst data = (root.data && typeof root.data === 'object' && !root.action) ? root.data : root;\nconst rawAction = String(data.action || data.mode || 'pull').trim().toLowerCase();\nconst action = (rawAction === 'push_sheet' || rawAction === 'push') ? 'push_sheet' : 'pull';\nconst fileId = String(data.file_id || data.workbook_id || 'file_9e592f16f450').trim() || 'file_9e592f16f450';\nconst sheetName = String(data.sheet_name || data.sheet || 'Sheet1').trim() || 'Sheet1';\nconst syncGdrive = (data.sync_gdrive === true || String(data.sync_gdrive || '').toLowerCase() === 'true');\nlet cellsObj = {};\nif (data.cells && typeof data.cells === 'object' && !Array.isArray(data.cells)) {\n  for (const [k, v] of Object.entries(data.cells)) {\n    const coord = String(k || '').trim().toUpperCase();\n    if (/^[A-Z]+[1-9][0-9]*$/.test(coord)) {\n      cellsObj[coord] = (v === null || v === undefined) ? '' : String(v);\n    }\n  }\n}\n// If creating a brand-new blank sheet tab, send { A1: '' } so /api/v1/spreadsheets/update-cells creates the empty sheet cleanly\nif (action === 'push_sheet' && Object.keys(cellsObj).length === 0) {\n  cellsObj = { A1: '' };\n}\nreturn [{\n  json: {\n    action,\n    fileId,\n    sheetName,\n    cells: cellsObj,\n    cellCount: Object.keys(cellsObj).length,\n    syncGdrive,\n    syncGdriveStr: syncGdrive ? 'true' : 'false'\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-xlsm-if-push-sheet",
+      "name": "IF Action is Push Sheet",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        740,
+        340
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "push_sheet",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-xlsm-push-cells",
+      "name": "Push Sheet Cells to GlennBot Spreadsheet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1060,
+        180
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://app.glennardtasico.com/api/v1/spreadsheets/update-cells",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "YOUR_GLENNBOT_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ file_id: $('Parse Excel Sync Request').item.json.fileId, sheet_name: $('Parse Excel Sync Request').item.json.sheetName, cells: $('Parse Excel Sync Request').item.json.cells, sync_gdrive: false }) }}"
+      }
+    },
+    {
+      "id": "node-xlsm-format-push-response",
+      "name": "Format Push Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        180
+      ],
+      "parameters": {
+        "jsCode": "const req = $('Parse Excel Sync Request').item.json || {};\nconst res = $json || {};\nconst ok = String(res.status || '').toLowerCase() === 'success';\nreturn [{\n  json: {\n    status: ok ? 'success' : 'error',\n    action: 'push_sheet',\n    file_id: res.file_id || req.fileId || 'file_9e592f16f450',\n    workbook_id: res.workbook_id || '',\n    title: res.title || '',\n    sheet_name: res.sheet_name || req.sheetName || 'Sheet1',\n    updated_count: res.updated_cells ? Object.keys(res.updated_cells).length : (req.cellCount || 0),\n    message: res.message || (ok ? 'Sheet synced to GlennBot Spreadsheet!' : 'Failed to push sheet cells.'),\n    synced_at: new Date().toISOString()\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-xlsm-respond-push",
+      "name": "Respond Push Result to Excel",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1660,
+        180
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      }
+    },
+    {
+      "id": "node-xlsm-pull-workbook",
+      "name": "Fetch Whole Workbook from GlennBot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1060,
+        500
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "=https://app.glennardtasico.com/api/v1/spreadsheets?file_id={{ $('Parse Excel Sync Request').item.json.fileId }}&sync_gdrive={{ $('Parse Excel Sync Request').item.json.syncGdriveStr }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "YOUR_GLENNBOT_API_KEY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-xlsm-format-pull-snapshot",
+      "name": "Format Whole-Workbook Snapshot (All Sheets)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        500
+      ],
+      "parameters": {
+        "jsCode": "const req = $('Parse Excel Sync Request').item.json || {};\nconst targetId = String(req.fileId || 'file_9e592f16f450').trim();\nconst workbooks = Array.isArray($json.workbooks) ? $json.workbooks : [];\nconst wb = workbooks.find(w => w && (String(w.file_id || '') === targetId || String(w.workbook_id || '') === targetId)) || workbooks[0] || null;\nif (!wb) {\n  return [{\n    json: {\n      status: 'error',\n      action: 'pull',\n      file_id: targetId,\n      message: `Workbook '${targetId}' was not found in GlennBot Spread Sheet.`,\n      sheets: []\n    }\n  }];\n}\nconst rawSheets = Array.isArray(wb.sheets) ? wb.sheets : [];\nconst sheets = rawSheets.map((sh, idx) => {\n  const sName = String((sh && sh.name) || `Sheet${idx + 1}`).trim();\n  const rawCells = (sh && sh.cells && typeof sh.cells === 'object') ? sh.cells : {};\n  const cleanCells = {};\n  for (const k of Object.keys(rawCells).sort()) {\n    const v = rawCells[k];\n    if (v !== null && v !== undefined && String(v) !== '') {\n      cleanCells[String(k).toUpperCase()] = String(v);\n    }\n  }\n  return {\n    name: sName,\n    cells: cleanCells\n  };\n});\n// Deterministic FNV-1a signature over all sheets & cells so Excel can detect cloud changes instantly\nconst canonical = JSON.stringify(sheets);\nlet hash = 2166136261;\nfor (let i = 0; i < canonical.length; i++) {\n  hash ^= canonical.charCodeAt(i);\n  hash = Math.imul(hash, 16777619);\n}\nconst workbookHash = (hash >>> 0).toString(16).padStart(8, '0');\nreturn [{\n  json: {\n    status: 'success',\n    action: 'pull',\n    file_id: String(wb.file_id || targetId),\n    workbook_id: String(wb.workbook_id || ''),\n    title: String(wb.title || ''),\n    sheet_count: sheets.length,\n    workbook_hash: workbookHash,\n    synced_at: new Date().toISOString(),\n    sheets\n  }\n}];"
+      }
+    },
+    {
+      "id": "node-xlsm-respond-pull",
+      "name": "Respond Workbook Snapshot to Excel",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1660,
+        500
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Excel Sync Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Excel Sync Request": {
+      "main": [
+        [
+          {
+            "node": "IF Action is Push Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Action is Push Sheet": {
+      "main": [
+        [
+          {
+            "node": "Push Sheet Cells to GlennBot Spreadsheet",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Whole Workbook from GlennBot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Push Sheet Cells to GlennBot Spreadsheet": {
+      "main": [
+        [
+          {
+            "node": "Format Push Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Push Result": {
+      "main": [
+        [
+          {
+            "node": "Respond Push Result to Excel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Whole Workbook from GlennBot": {
+      "main": [
+        [
+          {
+            "node": "Format Whole-Workbook Snapshot (All Sheets)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Whole-Workbook Snapshot (All Sheets)": {
+      "main": [
+        [
+          {
+            "node": "Respond Workbook Snapshot to Excel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "glennbotTargetFileId": "file_9e592f16f450",
+    "description": "Pure Automations Modal / n8n 2-way whole-workbook Excel (.xlsm) sync workflow for GlennBot Spread Sheet file_9e592f16f450 (all sheets, formulas, edits, cleared cells, and new sheet creation)."
+  }
+}
