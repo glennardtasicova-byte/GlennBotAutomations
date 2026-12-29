@@ -1300,6 +1300,16 @@
   async function fetchScheduledPosts(force = false) {
    if (!force && window._gbInFlightPolls.scheduled) return;
    window._gbInFlightPolls.scheduled = true;
+   const _qEl = document.getElementById('queue-container');
+   const _calEl = document.getElementById('calendar-grid');
+   if ((!Array.isArray(scheduledPostsList) || scheduledPostsList.length === 0) && window.GlennBotSkeleton) {
+    if (_qEl && !window.GlennBotSkeleton.hasSkeleton(_qEl)) {
+     _qEl.innerHTML = window.GlennBotSkeleton.tableRows(6, 5, false);
+    }
+    if (_calEl && _calEl.children.length === 0) {
+     _calEl.innerHTML = window.GlennBotSkeleton.calendarGrid(35);
+    }
+   }
    try {
     let res = await _gbFetchWithTimeout('/api/scheduled', {}, 9000);
     let data = await res.json();
@@ -1315,8 +1325,12 @@
      syncQueueBadgeCount();
      const postsSubBadge = document.getElementById('cal-subtab-posts-count');
      if (postsSubBadge) postsSubBadge.textContent = getCombinedScheduledPosts().length;
+     const _wasCalSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(_calEl);
+     const _wasQSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(_qEl);
      renderCalendar();
      renderQueue();
+     if (_wasCalSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(_calEl);
+     if (_wasQSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(_qEl);
      if (currentModalDayKey && activeCalendarSubTab === 'posts') {
       const { day, month, year } = currentModalDayKey;
       const activeCalTz = (typeof getActiveCalendarTimezone === 'function') ? getActiveCalendarTimezone() : 'Asia/Manila';

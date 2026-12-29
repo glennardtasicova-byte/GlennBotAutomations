@@ -179,7 +179,11 @@
     </div>
     <!-- Vault Files List -->
     <div id="cp-vault-picker-list" class="p-4 overflow-y-auto space-y-2.5 flex-1 custom-scrollbar max-h-[52vh]">
-     <div class="text-center py-8 text-slate-500 text-xs">Loading Google Drive Vault files...</div>
+     <div data-gb-skeleton="list" aria-busy="true" class="space-y-2">
+      <div class="gb-skel-card p-2.5 flex items-center gap-3"><div class="gb-skel gb-skel-circle w-8 h-8"></div><div class="flex-1 space-y-1.5"><div class="gb-skel gb-skel-line" style="width:58%"></div><div class="gb-skel gb-skel-line-sm" style="width:78%"></div></div></div>
+      <div class="gb-skel-card p-2.5 flex items-center gap-3"><div class="gb-skel gb-skel-circle w-8 h-8"></div><div class="flex-1 space-y-1.5"><div class="gb-skel gb-skel-line" style="width:48%"></div><div class="gb-skel gb-skel-line-sm" style="width:70%"></div></div></div>
+      <div class="gb-skel-card p-2.5 flex items-center gap-3"><div class="gb-skel gb-skel-circle w-8 h-8"></div><div class="flex-1 space-y-1.5"><div class="gb-skel gb-skel-line" style="width:66%"></div><div class="gb-skel gb-skel-line-sm" style="width:82%"></div></div></div>
+     </div>
     </div>
     <!-- Footer (shows multi-select confirm for album grid + shortcut to Files tab) -->
     <div class="px-5 py-3 border-t border-slate-800 bg-slate-900/95 flex flex-wrap items-center justify-between gap-2 shrink-0">

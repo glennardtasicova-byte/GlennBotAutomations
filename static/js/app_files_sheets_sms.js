@@ -224,6 +224,10 @@
   async function fetchVaultFiles(force = false) {
    const syncIcon = document.getElementById('vault-files-sync-icon');
    if (syncIcon && force) syncIcon.classList.add('fa-spin');
+   const _filesEl = document.getElementById('vault-files-table-container');
+   if (_filesEl && (!Array.isArray(vaultFilesList) || vaultFilesList.length === 0) && window.GlennBotSkeleton && !window.GlennBotSkeleton.hasSkeleton(_filesEl)) {
+    _filesEl.innerHTML = window.GlennBotSkeleton.tableRows(6, 5, false);
+   }
    try {
     const res = await fetch(`/api/files?force=${force ? 'true' : 'false'}`);
     const data = await res.json();
@@ -235,7 +239,9 @@
      updateGoogleDriveAuthBannerUI(data);
      updateVaultFilesBadges();
      renderVaultAdminFolderFilterBar();
+     const _wasFilesSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(_filesEl);
      renderVaultFilesList();
+     if (_wasFilesSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(_filesEl);
     }
    } catch (e) {
     console.warn('Could not fetch Google Drive vault files:', e);
@@ -3215,8 +3221,11 @@
    }
    startSpreadsheetLiveAutoSyncPoller();
    const found = (savedSpreadsheetsList || []).find(w => String(w.workbook_id) === cleanId);
+   const _ssTable = document.getElementById('ss-grid-table');
    if (found) {
     loadWorkbookObjectIntoEditor(found);
+   } else if (_ssTable && window.GlennBotSkeleton) {
+    _ssTable.innerHTML = window.GlennBotSkeleton.spreadsheetMatrix(12, 7);
    }
    // Pull latest live data from Google Sheets / Drive in case the client edited the spreadsheet
    ssUpdateSyncBadgeStatus('Syncing latest cells from Google Sheets / Drive...', 'syncing');
@@ -3229,7 +3238,9 @@
      if (Array.isArray(data.workbooks)) {
       savedSpreadsheetsList = data.workbooks.map(w => ssSanitizeWorkbookCells(w));
      }
+     const _wasSheetSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(_ssTable);
      loadWorkbookObjectIntoEditor(data.workbook);
+     if (_wasSheetSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(_ssTable);
      showToast(`📂 Loaded "${data.workbook.title}" (${data.workbook.file_id || 'Google Drive'})!`);
      return;
     }
@@ -4051,6 +4062,9 @@
    // 1. Fetch ultra-lightweight live badge counts in 1 fast call so ALL sidebar badges stay 100% live immediately.
    // 2. Only load full payload for the currently visible activeTab (default: 'scheduler'); other tabs lazy-load on click via switchTab().
    const currentActiveTab = (typeof activeTab !== 'undefined' && activeTab) ? String(activeTab) : 'scheduler';
+   if (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.setSidebarBadgesLoading === 'function') {
+    window.GlennBotSkeleton.setSidebarBadgesLoading(true);
+   }
    const activeTabBootPromises = [
     pollDashboardBadgeCounts(true)
    ];
@@ -4240,6 +4254,9 @@
    } catch (_) {
    } finally {
     if (window._gbInFlightPolls) window._gbInFlightPolls.badgeCounts = false;
+    if (isInitialBoot && window.GlennBotSkeleton && typeof window.GlennBotSkeleton.setSidebarBadgesLoading === 'function') {
+     window.GlennBotSkeleton.setSidebarBadgesLoading(false);
+    }
    }
   }
   async function bootGlennBotAuthAndDashboard() {
@@ -4447,8 +4464,11 @@
    'analytics', 'calendar', 'queue', 'calls', 'postgresql', 'logs',
    'triggers', 'automations'
   ]);
-  function _gbIdleLoadingPlaceholder(label) {
-   return `<div class="flex flex-col items-center justify-center py-12 text-slate-500"><i class="fas fa-circle-notch fa-spin text-xl text-gb-cyan mb-2"></i><p class="text-xs">Loading ${label}...</p></div>`;
+  function _gbIdleLoadingPlaceholder(tabKeyOrLabel) {
+   if (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.forTab === 'function') {
+    return window.GlennBotSkeleton.forTab(tabKeyOrLabel);
+   }
+   return `<div class="flex flex-col items-center justify-center py-12 text-slate-500"><i class="fas fa-circle-notch fa-spin text-xl text-gb-cyan mb-2"></i><p class="text-xs">Loading ${tabKeyOrLabel}...</p></div>`;
   }
   function _gbIsTabProtectedByPopout(tabName) {
    const mode = String(window.gbActivePopoutMode || '').trim();
@@ -4500,7 +4520,7 @@
      if (typeof currentSpreadsheetWorkbook !== 'undefined') currentSpreadsheetWorkbook = null;
      if (typeof spreadsheetInitialized !== 'undefined') spreadsheetInitialized = false;
      const tbl = document.getElementById('ss-grid-table');
-     if (tbl) tbl.innerHTML = '';
+     if (tbl) tbl.innerHTML = _gbIdleLoadingPlaceholder('spreadsheet');
     } else if (t === 'comments') {
      if (typeof pendingOptimisticReplies !== 'undefined' && pendingOptimisticReplies && Object.keys(pendingOptimisticReplies).length > 0) {
       return false;
@@ -4524,7 +4544,7 @@
      if (typeof selectedConversationId !== 'undefined') selectedConversationId = null;
      if (typeof selectedConversationAccountId !== 'undefined') selectedConversationAccountId = null;
      const listEl = document.getElementById('messages-list-container');
-     if (listEl) listEl.innerHTML = _gbIdleLoadingPlaceholder('conversations');
+     if (listEl) listEl.innerHTML = _gbIdleLoadingPlaceholder('messages');
      const detailEl = document.getElementById('message-detail-panel');
      if (detailEl) detailEl.innerHTML = '';
     } else if (t === 'email') {
@@ -4533,7 +4553,7 @@
      if (typeof activeEmailMessages !== 'undefined') activeEmailMessages = [];
      if (typeof selectedEmailMessageId !== 'undefined') selectedEmailMessageId = '';
      const listEl = document.getElementById('email-messages-list-pane');
-     if (listEl) listEl.innerHTML = _gbIdleLoadingPlaceholder('inbox');
+     if (listEl) listEl.innerHTML = _gbIdleLoadingPlaceholder('email');
      const readerEl = document.getElementById('email-reader-pane');
      if (readerEl) readerEl.innerHTML = '';
     } else if (t === 'analytics') {
@@ -4547,7 +4567,7 @@
       analyticsDataState.summary = {};
      }
      const pagesGrid = document.getElementById('analytics-pages-grid');
-     if (pagesGrid) pagesGrid.innerHTML = '';
+     if (pagesGrid) pagesGrid.innerHTML = _gbIdleLoadingPlaceholder('analytics');
      const postsEl = document.getElementById('analytics-posts-container');
      if (postsEl) postsEl.innerHTML = '';
     } else if (t === 'calendar' || t === 'queue') {
@@ -4558,19 +4578,20 @@
      }
      if (t === 'calendar') {
       const grid = document.getElementById('calendar-grid');
-      if (grid) grid.innerHTML = '';
+      if (grid) grid.innerHTML = _gbIdleLoadingPlaceholder('calendar');
      } else {
       const qc = document.getElementById('queue-container');
-      if (qc) qc.innerHTML = '';
+      if (qc) qc.innerHTML = _gbIdleLoadingPlaceholder('queue');
      }
     } else if (t === 'calls') {
      const tbody = document.getElementById('vapi-calls-tbody');
-     if (tbody) tbody.innerHTML = '';
+     if (tbody) tbody.innerHTML = _gbIdleLoadingPlaceholder('calls');
     } else if (t === 'postgresql') {
      if (typeof pgInspectorLastData !== 'undefined') pgInspectorLastData = null;
-     ['pg-tables-tbody', 'pg-accounts-tbody', 'pg-rag-tbody', 'pg-kv-tbody'].forEach(id => {
+     const pgSpecs = [['pg-tables-tbody', 2], ['pg-accounts-tbody', 3], ['pg-rag-tbody', 2], ['pg-kv-tbody', 3]];
+     pgSpecs.forEach(([id, cols]) => {
       const el = document.getElementById(id);
-      if (el) el.innerHTML = '';
+      if (el) el.innerHTML = (window.GlennBotSkeleton ? window.GlennBotSkeleton.tableRows(4, cols, true) : '');
      });
     } else if (t === 'logs') {
      if (typeof syncPythonLogsPollerState === 'function') syncPythonLogsPollerState(false);
@@ -4591,7 +4612,7 @@
      }
      if (typeof automationsCanvasExecutionHistory !== 'undefined') automationsCanvasExecutionHistory = [];
      const execList = document.getElementById('auto-exec-sidebar-list');
-     if (execList) execList.innerHTML = '';
+     if (execList) execList.innerHTML = _gbIdleLoadingPlaceholder('automations');
     }
     delete _gbIdleEvictionState.lastLeftAt[t];
     _gbIdleEvictionState.evictedTabs.add(t);

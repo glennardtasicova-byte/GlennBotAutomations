@@ -67,9 +67,11 @@
       <span id="comments-list-counter">0 items</span>
      </div>
      <div id="comments-list-container" class="flex-1 overflow-y-auto p-2.5 space-y-2 max-h-[380px] lg:max-h-none">
-      <div class="flex flex-col items-center justify-center py-12 text-slate-500">
-       <i class="fas fa-circle-notch fa-spin text-2xl text-gb-cyan mb-2"></i>
-       <p class="text-xs">Checking published posts for comments...</p>
+      <div data-gb-skeleton="list" aria-busy="true" class="space-y-2">
+       <div class="gb-skel-card p-3 flex items-start gap-3"><div class="gb-skel gb-skel-circle w-9 h-9"></div><div class="flex-1 space-y-2"><div class="gb-skel gb-skel-line" style="width:58%"></div><div class="gb-skel gb-skel-line-sm" style="width:86%"></div></div></div>
+       <div class="gb-skel-card p-3 flex items-start gap-3"><div class="gb-skel gb-skel-circle w-9 h-9"></div><div class="flex-1 space-y-2"><div class="gb-skel gb-skel-line" style="width:48%"></div><div class="gb-skel gb-skel-line-sm" style="width:76%"></div></div></div>
+       <div class="gb-skel-card p-3 flex items-start gap-3"><div class="gb-skel gb-skel-circle w-9 h-9"></div><div class="flex-1 space-y-2"><div class="gb-skel gb-skel-line" style="width:66%"></div><div class="gb-skel gb-skel-line-sm" style="width:82%"></div></div></div>
+       <div class="gb-skel-card p-3 flex items-start gap-3"><div class="gb-skel gb-skel-circle w-9 h-9"></div><div class="flex-1 space-y-2"><div class="gb-skel gb-skel-line" style="width:52%"></div><div class="gb-skel gb-skel-line-sm" style="width:72%"></div></div></div>
       </div>
      </div>
     </div>

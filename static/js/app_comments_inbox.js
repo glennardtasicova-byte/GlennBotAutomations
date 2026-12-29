@@ -375,6 +375,10 @@
    if (window._gbInFlightPolls) window._gbInFlightPolls.comments = true;
    const syncIcon = document.getElementById('sync-comments-icon');
    if (syncIcon && showFeedback) syncIcon.classList.add('fa-spin');
+   const _cListEl = document.getElementById('comments-list-container');
+   if (_cListEl && (!Array.isArray(commentsList) || commentsList.length === 0) && window.GlennBotSkeleton && !window.GlennBotSkeleton.hasSkeleton(_cListEl)) {
+    _cListEl.innerHTML = window.GlennBotSkeleton.listRows(6, { avatar: true });
+   }
    try {
     const activeRec = (showFeedback && !isCommentThreadPopout)
      ? ''
@@ -439,7 +443,9 @@
      isInitialCommentsLoad = false;
      commentsList = incoming;
      updateCommentsBadges();
+     const _wasCommentsListSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(_cListEl);
      renderCommentsList();
+     if (_wasCommentsListSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(_cListEl);
      const warnBanner = document.getElementById('comments-warning-banner');
      const warnText = document.getElementById('comments-warning-text');
      if (data.permissions_warnings && data.permissions_warnings.length > 0) {
@@ -907,13 +913,9 @@
    postComments.sort((a, b) => (b.latest_activity_iso || b.created_iso || '').localeCompare(a.latest_activity_iso || a.created_iso || ''));
    let postDetails = livePostDetailsCache[recordId];
    if (!postDetails || fetchFreshMedia) {
-    const loadingPlatLabel = (postComments[0]?.platform || postDetails?.platform || 'social media').toUpperCase();
-    panel.innerHTML = `
- <div class="flex flex-col items-center justify-center h-full py-16 text-slate-400">
- <i class="fas fa-circle-notch fa-spin text-3xl text-gb-cyan mb-3"></i>
- <p class="text-xs sm:text-sm font-medium text-white">Fetching live post media from ${loadingPlatLabel}...</p>
- </div>
-                `;
+    panel.innerHTML = (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.commentThread === 'function')
+     ? window.GlennBotSkeleton.commentThread(3)
+     : `<div class="p-6 text-center text-slate-400 text-xs">Loading post media &amp; comments...</div>`;
     try {
      let res = await fetch(`/api/posts/${recordId}/live_details`);
      let data = await res.json();
@@ -1574,6 +1576,10 @@
    if (window._gbInFlightPolls) window._gbInFlightPolls.conversations = true;
    const syncIcon = document.getElementById('sync-messages-icon');
    if (syncIcon && showFeedback) syncIcon.classList.add('fa-spin');
+   const _mListEl = document.getElementById('messages-list-container');
+   if (_mListEl && (!Array.isArray(messagesConversationsList) || messagesConversationsList.length === 0) && window.GlennBotSkeleton && !window.GlennBotSkeleton.hasSkeleton(_mListEl)) {
+    _mListEl.innerHTML = window.GlennBotSkeleton.listRows(6, { avatar: true });
+   }
    try {
     const platFilter = document.getElementById('messages-filter-platform')?.value || 'all';
     const pageFilter = document.getElementById('messages-filter-page')?.value || 'all';
@@ -1615,7 +1621,9 @@
       ? data.global_total_conversations
       : data.total_displayed;
      updateMessagesBadges(sidebarMsgUnread, sidebarMsgTotal);
+     const _wasMsgsListSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(_mListEl);
      renderMessagesConversationsList();
+     if (_wasMsgsListSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(_mListEl);
      if (window._gbPopoutAutoLatestConfig && window._gbPopoutAutoLatestConfig.enabled) {
       const cfg = window._gbPopoutAutoLatestConfig;
       const matchingConvs = messagesConversationsList.filter(c => {
@@ -1934,12 +1942,9 @@
    if (isPortfolioLiveThread || window.gbActivePopoutMode === 'message_thread') {
     renderActiveConversationThread(true);
    } else if (panel) {
-    panel.innerHTML = `
- <div class="flex flex-col items-center justify-center h-full py-16 text-slate-400">
- <i class="fas fa-circle-notch fa-spin text-3xl text-gb-cyan mb-3"></i>
- <p class="text-xs sm:text-sm font-medium text-white">Loading conversation history...</p>
- </div>
-                `;
+    panel.innerHTML = (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.chatThread === 'function')
+     ? window.GlennBotSkeleton.chatThread(5)
+     : `<div class="p-6 text-center text-slate-400 text-xs">Loading conversation history...</div>`;
    }
    try {
     const forceFlag = isPortfolioLiveThread ? 'false' : 'true';
@@ -1962,7 +1967,9 @@
       window.activeConversationObj = activeConversationObj;
      }
      activeConversationMessages = fetchedMsgs;
+     const _wasChatSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(panel);
      renderActiveConversationThread(true);
+     if (_wasChatSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(panel);
      if (window.gbActivePopoutMode === 'message_thread' && activeConversationObj?.participant_name && typeof setGlennBotPopoutBarHeader === 'function') {
       setGlennBotPopoutBarHeader(
        `Chat with ${activeConversationObj.participant_name} — Expanded View`,

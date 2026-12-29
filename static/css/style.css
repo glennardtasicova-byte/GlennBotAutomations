@@ -524,3 +524,135 @@ body.ss-is-resizing-row * {
     cursor: row-resize !important;
     user-select: none !important;
 }
+
+/* ========================================================================= */
+/* --- SKELETON HANDOFF SYSTEM (3-THEME COMPOSITOR-ONLY SHIMMER + REVEAL) ---*/
+/* ========================================================================= */
+:root {
+    --gb-skel-bg: rgba(30, 41, 59, 0.78);
+    --gb-skel-card-bg: rgba(15, 23, 42, 0.62);
+    --gb-skel-border: rgba(51, 65, 85, 0.58);
+    --gb-skel-sweep: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(148, 163, 184, 0.13) 38%,
+        rgba(0, 240, 255, 0.12) 52%,
+        rgba(148, 163, 184, 0.11) 66%,
+        transparent 100%
+    );
+}
+body.gb-theme-dark {
+    --gb-skel-bg: rgba(39, 39, 42, 0.88);
+    --gb-skel-card-bg: rgba(24, 24, 27, 0.78);
+    --gb-skel-border: rgba(63, 63, 70, 0.65);
+    --gb-skel-sweep: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(161, 161, 170, 0.11) 38%,
+        rgba(56, 189, 248, 0.10) 52%,
+        rgba(161, 161, 170, 0.09) 66%,
+        transparent 100%
+    );
+}
+body.gb-theme-light {
+    --gb-skel-bg: #e2e8f0;
+    --gb-skel-card-bg: rgba(248, 250, 252, 0.92);
+    --gb-skel-border: rgba(203, 213, 225, 0.85);
+    --gb-skel-sweep: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(255, 255, 255, 0.75) 45%,
+        rgba(2, 132, 199, 0.07) 55%,
+        rgba(255, 255, 255, 0.70) 65%,
+        transparent 100%
+    );
+}
+
+@keyframes gbSkeletonSweep {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
+}
+@keyframes gbHandoffReveal {
+    0% { opacity: 0; transform: translateY(4px); }
+    100% { opacity: 1; transform: translateY(0); }
+}
+
+.gb-skel {
+    position: relative;
+    overflow: hidden;
+    background-color: var(--gb-skel-bg);
+    border-radius: 0.5rem;
+    pointer-events: none;
+    user-select: none;
+}
+.gb-skel::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: var(--gb-skel-sweep);
+    animation: gbSkeletonSweep 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    will-change: transform;
+}
+.gb-skel-card {
+    background-color: var(--gb-skel-card-bg);
+    border: 1px solid var(--gb-skel-border);
+    border-radius: 0.75rem;
+}
+.gb-skel-circle {
+    border-radius: 9999px;
+    flex-shrink: 0;
+}
+.gb-skel-line {
+    height: 0.68rem;
+    border-radius: 0.375rem;
+}
+.gb-skel-line-sm {
+    height: 0.52rem;
+    border-radius: 0.32rem;
+}
+.gb-skel-line-lg {
+    height: 0.92rem;
+    border-radius: 0.42rem;
+}
+.gb-skel-badge {
+    position: relative;
+    overflow: hidden;
+    display: inline-block;
+    min-width: 1.65rem;
+    color: transparent !important;
+    border-color: var(--gb-skel-border) !important;
+    background-color: var(--gb-skel-bg) !important;
+    box-shadow: none !important;
+    user-select: none;
+}
+.gb-skel-badge::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: var(--gb-skel-sweep);
+    animation: gbSkeletonSweep 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    will-change: transform;
+}
+
+.gb-handoff-enter {
+    animation: gbHandoffReveal 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .gb-skel::after,
+    .gb-skel-badge::after {
+        animation: none !important;
+        display: none;
+    }
+    .gb-handoff-enter {
+        animation: none !important;
+    }
+}
+body.gb-no-fade .gb-skel::after,
+body.gb-no-fade .gb-skel-badge::after,
+body.gb-no-fade .gb-handoff-enter {
+    animation: none !important;
+}
+

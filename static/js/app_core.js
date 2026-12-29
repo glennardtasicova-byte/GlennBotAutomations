@@ -14,6 +14,327 @@
     clearTimeout(timerId);
    }
   }
+  // =========================================================================
+  // SKELETON HANDOFF ENGINE (Shape-Matched Shimmer + Smooth 180ms Reveal)
+  // =========================================================================
+  window.GlennBotSkeleton = (() => {
+   const SIDEBAR_BOOT_BADGE_IDS = [
+    'queue-badge',
+    'comments-total-badge',
+    'messages-total-badge',
+    'email-accounts-badge',
+    'contacts-total-badge',
+    'analytics-pages-badge',
+    'files-total-badge',
+    'spreadsheet-total-badge',
+    'header-connected-badge'
+   ];
+   let _sidebarBadgesBooting = false;
+
+   function _widths(i, pattern) {
+    return pattern[i % pattern.length];
+   }
+
+   function listRows(count = 6, opts = {}) {
+    const rows = Math.max(1, Number(count) || 6);
+    const showAvatar = opts.avatar !== false;
+    const compact = Boolean(opts.compact);
+    const titleWidths = ['58%', '46%', '68%', '52%', '62%', '48%'];
+    const subWidths = ['86%', '74%', '91%', '66%', '82%', '70%'];
+    let html = `<div data-gb-skeleton="list" aria-busy="true" class="${compact ? 'p-2 space-y-2' : 'p-2.5 space-y-2'}">`;
+    for (let i = 0; i < rows; i++) {
+     html += `
+      <div class="gb-skel-card ${compact ? 'p-2.5' : 'p-3'} flex items-start gap-3">
+       ${showAvatar ? `<div class="gb-skel gb-skel-circle ${compact ? 'w-7 h-7' : 'w-9 h-9'}"></div>` : ''}
+       <div class="flex-1 min-w-0 space-y-2">
+        <div class="flex items-center justify-between gap-3">
+         <div class="gb-skel gb-skel-line" style="width:${_widths(i, titleWidths)}"></div>
+         <div class="gb-skel gb-skel-line-sm shrink-0" style="width:44px"></div>
+        </div>
+        <div class="gb-skel gb-skel-line-sm" style="width:${_widths(i, subWidths)}"></div>
+        ${compact ? '' : `<div class="flex items-center gap-2 pt-0.5"><div class="gb-skel gb-skel-line-sm" style="width:58px"></div><div class="gb-skel gb-skel-line-sm" style="width:72px"></div></div>`}
+       </div>
+      </div>`;
+    }
+    html += '</div>';
+    return html;
+   }
+
+   function tableRows(rows = 7, cols = 5, asTbody = false) {
+    const rCount = Math.max(1, Number(rows) || 7);
+    const cCount = Math.max(2, Number(cols) || 5);
+    const colWidths = ['72%', '56%', '64%', '48%', '42%', '60%'];
+    if (asTbody) {
+     let trHtml = '';
+     for (let r = 0; r < rCount; r++) {
+      trHtml += '<tr data-gb-skeleton="row" aria-busy="true">';
+      for (let c = 0; c < cCount; c++) {
+       const w = _widths(r + c, colWidths);
+       const alignRight = c === cCount - 1 && cCount <= 3;
+       trHtml += `<td class="px-3.5 py-3"><div class="gb-skel gb-skel-line ${alignRight ? 'ml-auto' : ''}" style="width:${w}"></div></td>`;
+      }
+      trHtml += '</tr>';
+     }
+     return trHtml;
+    }
+    let html = '<div data-gb-skeleton="table" aria-busy="true" class="p-3 sm:p-4 space-y-2.5">';
+    html += '<div class="grid gap-3 px-3 py-2 border-b border-slate-800/70" style="grid-template-columns: repeat(' + cCount + ', minmax(0, 1fr))">';
+    for (let c = 0; c < cCount; c++) {
+     html += `<div class="gb-skel gb-skel-line-sm" style="width:${c === 0 ? '48%' : '58%'}"></div>`;
+    }
+    html += '</div>';
+    for (let r = 0; r < rCount; r++) {
+     html += '<div class="gb-skel-card px-3 py-3 grid items-center gap-3" style="grid-template-columns: repeat(' + cCount + ', minmax(0, 1fr))">';
+     for (let c = 0; c < cCount; c++) {
+      if (c === 0) {
+       html += `<div class="flex items-center gap-2.5 min-w-0"><div class="gb-skel gb-skel-circle w-8 h-8"></div><div class="flex-1 space-y-1.5"><div class="gb-skel gb-skel-line" style="width:${_widths(r, ['76%', '62%', '84%', '68%'])}"></div><div class="gb-skel gb-skel-line-sm" style="width:48%"></div></div></div>`;
+      } else {
+       html += `<div class="gb-skel gb-skel-line" style="width:${_widths(r + c, colWidths)}"></div>`;
+      }
+     }
+     html += '</div>';
+    }
+    html += '</div>';
+    return html;
+   }
+
+   function chatThread(bubbles = 5) {
+    const count = Math.max(3, Number(bubbles) || 5);
+    const bubbleWidths = ['62%', '48%', '70%', '54%', '58%'];
+    let body = '';
+    for (let i = 0; i < count; i++) {
+     const own = i % 2 === 1;
+     body += `
+      <div class="flex ${own ? 'justify-end' : 'justify-start'}">
+       <div class="gb-skel-card p-3 space-y-2" style="width:${_widths(i, bubbleWidths)}">
+        <div class="gb-skel gb-skel-line" style="width:92%"></div>
+        <div class="gb-skel gb-skel-line-sm" style="width:${own ? '54%' : '68%'}"></div>
+       </div>
+      </div>`;
+    }
+    return `
+     <div data-gb-skeleton="chat-thread" aria-busy="true" class="flex flex-col h-full">
+      <div class="px-4 py-3 border-b border-slate-800/80 flex items-center justify-between gap-3 shrink-0">
+       <div class="flex items-center gap-3 min-w-0 flex-1">
+        <div class="gb-skel gb-skel-circle w-10 h-10"></div>
+        <div class="space-y-1.5 flex-1 max-w-[220px]">
+         <div class="gb-skel gb-skel-line" style="width:74%"></div>
+         <div class="gb-skel gb-skel-line-sm" style="width:52%"></div>
+        </div>
+       </div>
+       <div class="flex items-center gap-2">
+        <div class="gb-skel h-7 w-20 rounded-lg"></div>
+        <div class="gb-skel h-7 w-20 rounded-lg"></div>
+       </div>
+      </div>
+      <div class="flex-1 p-4 space-y-3 overflow-hidden">${body}</div>
+      <div class="p-3 border-t border-slate-800/80 flex items-center gap-2 shrink-0">
+       <div class="gb-skel h-10 flex-1 rounded-xl"></div>
+       <div class="gb-skel h-10 w-24 rounded-xl"></div>
+      </div>
+     </div>`;
+   }
+
+   function commentThread(count = 3) {
+    const items = Math.max(2, Number(count) || 3);
+    let cards = '';
+    for (let i = 0; i < items; i++) {
+     cards += `
+      <div class="gb-skel-card p-3.5 space-y-2.5">
+       <div class="flex items-center gap-2.5">
+        <div class="gb-skel gb-skel-circle w-8 h-8"></div>
+        <div class="space-y-1.5 flex-1 max-w-[200px]">
+         <div class="gb-skel gb-skel-line" style="width:${_widths(i, ['68%', '55%', '76%'])}"></div>
+         <div class="gb-skel gb-skel-line-sm" style="width:42%"></div>
+        </div>
+       </div>
+       <div class="gb-skel gb-skel-line" style="width:94%"></div>
+       <div class="gb-skel gb-skel-line-sm" style="width:66%"></div>
+      </div>`;
+    }
+    return `
+     <div data-gb-skeleton="comment-thread" aria-busy="true" class="p-4 space-y-3.5">
+      <div class="gb-skel-card p-3.5 flex flex-col sm:flex-row gap-3.5">
+       <div class="gb-skel w-full sm:w-44 h-28 rounded-xl shrink-0"></div>
+       <div class="flex-1 space-y-2">
+        <div class="gb-skel gb-skel-line-lg" style="width:62%"></div>
+        <div class="gb-skel gb-skel-line" style="width:90%"></div>
+        <div class="gb-skel gb-skel-line-sm" style="width:70%"></div>
+        <div class="flex gap-2 pt-2"><div class="gb-skel h-6 w-20 rounded-lg"></div><div class="gb-skel h-6 w-24 rounded-lg"></div></div>
+       </div>
+      </div>
+      <div class="space-y-2.5">${cards}</div>
+     </div>`;
+   }
+
+   function emailReader() {
+    return `
+     <div data-gb-skeleton="email-reader" aria-busy="true" class="flex flex-col h-full">
+      <div class="p-4 border-b border-slate-800/80 space-y-3 shrink-0">
+       <div class="flex items-center justify-between gap-2">
+        <div class="gb-skel gb-skel-line-sm" style="width:140px"></div>
+        <div class="flex items-center gap-1.5">
+         <div class="gb-skel h-6 w-16 rounded-lg"></div>
+         <div class="gb-skel h-6 w-20 rounded-lg"></div>
+         <div class="gb-skel h-6 w-16 rounded-lg"></div>
+        </div>
+       </div>
+       <div class="gb-skel gb-skel-line-lg" style="width:72%"></div>
+       <div class="flex flex-wrap gap-3">
+        <div class="gb-skel gb-skel-line-sm" style="width:190px"></div>
+        <div class="gb-skel gb-skel-line-sm" style="width:150px"></div>
+       </div>
+      </div>
+      <div class="flex-1 p-5 space-y-3">
+       <div class="gb-skel gb-skel-line" style="width:94%"></div>
+       <div class="gb-skel gb-skel-line" style="width:88%"></div>
+       <div class="gb-skel gb-skel-line" style="width:78%"></div>
+       <div class="gb-skel gb-skel-line" style="width:91%"></div>
+       <div class="gb-skel gb-skel-line" style="width:62%"></div>
+       <div class="pt-3 space-y-2.5">
+        <div class="gb-skel gb-skel-line" style="width:85%"></div>
+        <div class="gb-skel gb-skel-line" style="width:52%"></div>
+       </div>
+      </div>
+     </div>`;
+   }
+
+   function cardGrid(count = 3, colsClass = 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3') {
+    const items = Math.max(1, Number(count) || 3);
+    let cards = '';
+    for (let i = 0; i < items; i++) {
+     cards += `
+      <div class="gb-skel-card p-4 space-y-3">
+       <div class="flex items-center gap-3">
+        <div class="gb-skel gb-skel-circle w-10 h-10"></div>
+        <div class="flex-1 space-y-1.5">
+         <div class="gb-skel gb-skel-line" style="width:${_widths(i, ['68%', '56%', '74%'])}"></div>
+         <div class="gb-skel gb-skel-line-sm" style="width:45%"></div>
+        </div>
+       </div>
+       <div class="grid grid-cols-3 gap-2 pt-1">
+        <div class="gb-skel h-12 rounded-lg"></div>
+        <div class="gb-skel h-12 rounded-lg"></div>
+        <div class="gb-skel h-12 rounded-lg"></div>
+       </div>
+      </div>`;
+    }
+    return `<div data-gb-skeleton="cards" aria-busy="true" class="col-span-full grid ${colsClass} gap-3">${cards}</div>`;
+   }
+
+   function calendarGrid(cells = 35) {
+    const count = Math.max(7, Number(cells) || 35);
+    let html = '';
+    for (let i = 0; i < count; i++) {
+     html += `
+      <div data-gb-skeleton="cal-cell" aria-busy="true" class="gb-skel-card p-2 min-h-[82px] flex flex-col justify-between gap-2">
+       <div class="flex justify-between items-center">
+        <div class="gb-skel gb-skel-line-sm" style="width:20px"></div>
+        ${i % 3 === 0 ? '<div class="gb-skel gb-skel-line-sm" style="width:34px"></div>' : ''}
+       </div>
+       <div class="space-y-1.5">
+        ${i % 2 === 0 ? '<div class="gb-skel h-4 rounded-md" style="width:88%"></div>' : ''}
+        ${i % 5 === 1 ? '<div class="gb-skel h-4 rounded-md" style="width:72%"></div>' : ''}
+       </div>
+      </div>`;
+    }
+    return html;
+   }
+
+   function spreadsheetMatrix(rows = 12, cols = 7) {
+    const rCount = Math.max(4, Number(rows) || 12);
+    const cCount = Math.max(4, Number(cols) || 7);
+    let thead = '<thead><tr><th class="w-10 px-2 py-2 bg-slate-900/90 border border-slate-800"></th>';
+    for (let c = 0; c < cCount; c++) {
+     thead += `<th class="px-3 py-2 bg-slate-900/90 border border-slate-800 min-w-[125px]"><div class="gb-skel gb-skel-line-sm mx-auto" style="width:26px"></div></th>`;
+    }
+    thead += '</tr></thead>';
+    let tbody = '<tbody data-gb-skeleton="sheet" aria-busy="true">';
+    for (let r = 0; r < rCount; r++) {
+     tbody += `<tr><td class="px-2 py-2 bg-slate-900/70 border border-slate-800 text-center"><div class="gb-skel gb-skel-line-sm mx-auto" style="width:16px"></div></td>`;
+     for (let c = 0; c < cCount; c++) {
+      const w = _widths(r + c, ['78%', '55%', '86%', '44%', '68%', '62%']);
+      tbody += `<td class="px-2.5 py-2 border border-slate-800/70"><div class="gb-skel gb-skel-line" style="width:${w}"></div></td>`;
+     }
+     tbody += '</tr>';
+    }
+    tbody += '</tbody>';
+    return thead + tbody;
+   }
+
+   function forTab(tabKey) {
+    const t = String(tabKey || '').trim().toLowerCase();
+    if (t === 'contacts') return tableRows(7, 5, false);
+    if (t === 'files') return tableRows(6, 5, false);
+    if (t === 'queue') return tableRows(6, 5, false);
+    if (t === 'comments') return listRows(6, { avatar: true });
+    if (t === 'messages') return listRows(6, { avatar: true });
+    if (t === 'email') return listRows(6, { avatar: false });
+    if (t === 'analytics') return cardGrid(3, 'grid-cols-1 md:grid-cols-3');
+    if (t === 'calendar') return calendarGrid(35);
+    if (t === 'calls') return tableRows(6, 6, true);
+    if (t === 'postgresql') return tableRows(5, 2, true);
+    if (t === 'automations') return listRows(5, { avatar: false, compact: true });
+    if (t === 'spreadsheet') return spreadsheetMatrix(12, 7);
+    return listRows(5, { avatar: true });
+   }
+
+   function _hasSkeleton(el) {
+    if (!el) return false;
+    return Boolean(el.querySelector && el.querySelector('[data-gb-skeleton]'));
+   }
+
+   function markHandoff(el) {
+    if (!el || !el.classList) return;
+    el.classList.remove('gb-handoff-enter');
+    void el.offsetWidth;
+    el.classList.add('gb-handoff-enter');
+    clearTimeout(el._gbHandoffTimer);
+    el._gbHandoffTimer = setTimeout(() => {
+     if (el && el.classList) el.classList.remove('gb-handoff-enter');
+    }, 240);
+   }
+
+   function handoff(el, html) {
+    if (!el) return;
+    const wasSkeleton = _hasSkeleton(el);
+    el.innerHTML = html;
+    if (wasSkeleton) markHandoff(el);
+   }
+
+   function setSidebarBadgesLoading(isLoading) {
+    _sidebarBadgesBooting = Boolean(isLoading);
+    SIDEBAR_BOOT_BADGE_IDS.forEach(id => {
+     const el = document.getElementById(id);
+     if (!el) return;
+     if (_sidebarBadgesBooting) {
+      el.classList.add('gb-skel-badge');
+      el.setAttribute('aria-busy', 'true');
+     } else {
+      const wasSkel = el.classList.contains('gb-skel-badge');
+      el.classList.remove('gb-skel-badge');
+      el.removeAttribute('aria-busy');
+      if (wasSkel) markHandoff(el);
+     }
+    });
+   }
+
+   return {
+    listRows,
+    tableRows,
+    chatThread,
+    commentThread,
+    emailReader,
+    cardGrid,
+    calendarGrid,
+    spreadsheetMatrix,
+    forTab,
+    hasSkeleton: _hasSkeleton,
+    markHandoff,
+    handoff,
+    setSidebarBadgesLoading
+   };
+  })();
   let objectUrls = [];
   let fbPagesList = [];
   let igPagesList = [];
@@ -845,18 +1166,17 @@
   async function loadExternalApiKeysHistory(forceRefresh = true) {
    const container = document.getElementById('external-api-keys-list');
    if (container && forceRefresh) {
-    container.innerHTML = `
-     <div class="text-center py-8 text-slate-400 text-xs">
-      <i class="fas fa-circle-notch fa-spin text-2xl text-gb-cyan mb-2"></i>
-      <p>Syncing API key history & usage from PostgreSQL...</p>
-     </div>
-    `;
+    container.innerHTML = (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.listRows === 'function')
+     ? window.GlennBotSkeleton.listRows(3, { avatar: false, compact: true })
+     : `<div class="text-center py-8 text-slate-400 text-xs">Loading API keys...</div>`;
    }
    try {
     const res = await fetch(`/api/external_api/keys?refresh=${forceRefresh ? 'true' : 'false'}`);
     const data = await res.json();
     if (data.status === 'success') {
+     const wasSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(container);
      renderExternalApiKeysHistoryList(data.keys || []);
+     if (wasSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(container);
     } else {
      if (container) container.innerHTML = `<div class="text-center py-6 text-rose-400 text-xs">${escapeHTML(data.message || 'Failed to load API keys.')}</div>`;
     }
@@ -3541,30 +3861,34 @@
 
    const tablesTbody = document.getElementById('pg-tables-tbody');
    if (tablesTbody) {
-    tablesTbody.innerHTML = tables.length
+    const html = tables.length
      ? tables.map(r => `<tr class="hover:bg-slate-800/40"><td class="px-3.5 py-2 text-sky-200">${escapeHTML(r.table_name)}</td><td class="px-3.5 py-2 text-right font-bold text-white">${escapeHTML(String(r.approx_rows ?? 0))}</td></tr>`).join('')
      : '<tr><td colspan="2" class="px-4 py-6 text-center text-slate-500">No tables found.</td></tr>';
+    window.GlennBotSkeleton ? window.GlennBotSkeleton.handoff(tablesTbody, html) : (tablesTbody.innerHTML = html);
    }
 
    const accTbody = document.getElementById('pg-accounts-tbody');
    if (accTbody) {
-    accTbody.innerHTML = accounts.length
+    const html = accounts.length
      ? accounts.map(r => `<tr class="hover:bg-slate-800/40"><td class="px-3 py-2 uppercase text-[11px] font-bold text-emerald-300">${escapeHTML(r.platform)}</td><td class="px-3 py-2 text-white">${escapeHTML(r.account_name)}</td><td class="px-3 py-2 text-slate-400 text-[11px]">${escapeHTML(r.account_id)}</td></tr>`).join('')
      : '<tr><td colspan="3" class="px-4 py-6 text-center text-slate-500">No connected accounts in database.</td></tr>';
+    window.GlennBotSkeleton ? window.GlennBotSkeleton.handoff(accTbody, html) : (accTbody.innerHTML = html);
    }
 
    const ragTbody = document.getElementById('pg-rag-tbody');
    if (ragTbody) {
-    ragTbody.innerHTML = ragChunks.length
+    const html = ragChunks.length
      ? ragChunks.map(r => `<tr class="hover:bg-slate-800/40"><td class="px-3.5 py-2 text-purple-200">${escapeHTML(r.source_name)}</td><td class="px-3.5 py-2 text-right font-bold text-emerald-300">${escapeHTML(String(r.rag_rows ?? 0))}</td></tr>`).join('')
      : '<tr><td colspan="2" class="px-4 py-6 text-center text-slate-500">No RAG chunks indexed yet.</td></tr>';
+    window.GlennBotSkeleton ? window.GlennBotSkeleton.handoff(ragTbody, html) : (ragTbody.innerHTML = html);
    }
 
    const kvTbody = document.getElementById('pg-kv-tbody');
    if (kvTbody) {
-    kvTbody.innerHTML = kvRows.length
+    const html = kvRows.length
      ? kvRows.map(r => `<tr class="hover:bg-slate-800/40"><td class="px-3 py-2 text-amber-200">${escapeHTML(r.state_key)}</td><td class="px-3 py-2 text-right text-white font-bold">${escapeHTML(String(r.bytes ?? 0))} <span class="text-slate-500 font-normal">(${escapeHTML(formatBytesShort(r.bytes))})</span></td><td class="px-3 py-2 text-slate-400 text-[11px] whitespace-nowrap">${escapeHTML(r.updated_at || '--')}</td></tr>`).join('')
      : '<tr><td colspan="3" class="px-4 py-6 text-center text-slate-500">No KV state rows found.</td></tr>';
+    window.GlennBotSkeleton ? window.GlennBotSkeleton.handoff(kvTbody, html) : (kvTbody.innerHTML = html);
    }
 
    const termPre = document.getElementById('pg-terminal-output');
@@ -3576,6 +3900,18 @@
   async function fetchPostgreSqlSnapshot(showFeedback = false) {
    const icon = document.getElementById('pg-refresh-icon');
    if (icon) icon.classList.add('fa-spin');
+   if (!pgInspectorLastData && window.GlennBotSkeleton) {
+    const specs = [
+     ['pg-tables-tbody', 5, 2],
+     ['pg-accounts-tbody', 4, 3],
+     ['pg-rag-tbody', 4, 2],
+     ['pg-kv-tbody', 5, 3]
+    ];
+    specs.forEach(([id, r, c]) => {
+     const el = document.getElementById(id);
+     if (el) el.innerHTML = window.GlennBotSkeleton.tableRows(r, c, true);
+    });
+   }
    try {
     const resp = await fetch('/api/admin/postgresql/inspect');
     const data = await resp.json();

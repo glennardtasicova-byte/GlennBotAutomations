@@ -43,17 +43,15 @@
   async function renderManageConnectedAccountsView() {
    const body = document.getElementById('connect-modal-body');
    if (!body) return;
-   body.innerHTML = `
- <div class="text-center py-10 text-slate-400 text-xs">
- <i class="fas fa-circle-notch fa-spin text-2xl text-gb-cyan mb-2"></i>
-                    <p>Loading connected social media accounts from PostgreSQL...</p>
- </div>
-            `;
+   body.innerHTML = (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.cardGrid === 'function')
+    ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">${window.GlennBotSkeleton.cardGrid(4, 'grid-cols-1 sm:grid-cols-2')}</div>`
+    : `<div class="text-center py-10 text-slate-400 text-xs">Loading connected accounts...</div>`;
    try {
     const res = await fetch('/api/connected_accounts');
     const data = await res.json();
     connectedAccountsMasterList = data.accounts || [];
     await fetchSocialAccounts();
+    if (window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(body);
     if (connectedAccountsMasterList.length === 0) {
      body.innerHTML = `
  <div class="text-center py-10 px-4 bg-slate-900/60 border border-dashed border-slate-700 rounded-2xl space-y-4">
@@ -252,12 +250,9 @@
   async function scanMetaPagesToSelect(platform, accessToken = '', code = '', redirectUri = '') {
    const container = document.getElementById('meta-discovered-container');
    if (!container) return;
-   container.innerHTML = `
- <div class="text-center py-8 text-slate-400 text-xs">
- <i class="fas fa-circle-notch fa-spin text-2xl text-gb-cyan mb-2"></i>
-                    <p>Fetching ${platform === 'facebook' ? 'Facebook Pages' : 'Instagram Business Accounts'} from External API...</p>
- </div>
-            `;
+   container.innerHTML = (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.listRows === 'function')
+    ? window.GlennBotSkeleton.listRows(3, { avatar: true, compact: true })
+    : `<div class="text-center py-8 text-slate-400 text-xs">Fetching accounts...</div>`;
    try {
     const res = await fetch('/api/oauth/meta/discover', {
      method: 'POST',
@@ -373,12 +368,9 @@
   async function scanTikTokAccountsToSelect(forceRefresh = true) {
    const container = document.getElementById('tiktok-discovered-container');
    if (!container) return;
-   container.innerHTML = `
- <div class="text-center py-6 text-slate-400 text-xs">
- <i class="fas fa-circle-notch fa-spin text-2xl text-gb-cyan mb-2"></i>
-                    <p>Loading authorized TikTok accounts from External API...</p>
- </div>
-            `;
+   container.innerHTML = (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.listRows === 'function')
+    ? window.GlennBotSkeleton.listRows(3, { avatar: true, compact: true })
+    : `<div class="text-center py-6 text-slate-400 text-xs">Loading TikTok accounts...</div>`;
    try {
     const res = await fetch(`/api/oauth/tiktok/discover?refresh=${forceRefresh ? 'true' : 'false'}`);
     const data = await res.json();
@@ -473,12 +465,9 @@
   async function scanYouTubeAccountsToSelect(forceRefresh = true) {
    const container = document.getElementById('youtube-discovered-container');
    if (!container) return;
-   container.innerHTML = `
- <div class="text-center py-6 text-slate-400 text-xs">
- <i class="fas fa-circle-notch fa-spin text-2xl text-gb-cyan mb-2"></i>
-                    <p>Loading authorized YouTube channels from External API...</p>
- </div>
-            `;
+   container.innerHTML = (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.listRows === 'function')
+    ? window.GlennBotSkeleton.listRows(3, { avatar: true, compact: true })
+    : `<div class="text-center py-6 text-slate-400 text-xs">Loading YouTube channels...</div>`;
    try {
     const res = await fetch(`/api/oauth/youtube/discover?refresh=${forceRefresh ? 'true' : 'false'}`);
     const data = await res.json();
@@ -574,12 +563,9 @@
   async function scanWhatsAppAccountsToSelect(forceRefresh = true) {
    const container = document.getElementById('whatsapp-discovered-container');
    if (!container) return;
-   container.innerHTML = `
- <div class="text-center py-6 text-slate-400 text-xs">
- <i class="fas fa-circle-notch fa-spin text-2xl text-[#25D366] mb-2"></i>
-                    <p>Loading authorized WhatsApp accounts from External API...</p>
- </div>
-            `;
+   container.innerHTML = (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.listRows === 'function')
+    ? window.GlennBotSkeleton.listRows(3, { avatar: true, compact: true })
+    : `<div class="text-center py-6 text-slate-400 text-xs">Loading WhatsApp accounts...</div>`;
    try {
     const res = await fetch(`/api/oauth/whatsapp/discover?refresh=${forceRefresh ? 'true' : 'false'}`);
     const data = await res.json();
@@ -842,12 +828,9 @@
   async function scanTelegramAccountsToSelect(forceRefresh = true) {
    const container = document.getElementById('telegram-discovered-container');
    if (!container) return;
-   container.innerHTML = `
- <div class="text-center py-6 text-slate-400 text-xs">
- <i class="fas fa-circle-notch fa-spin text-2xl text-[#229ED9] mb-2"></i>
-                    <p>Loading authorized Telegram accounts from External API...</p>
- </div>
-            `;
+   container.innerHTML = (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.listRows === 'function')
+    ? window.GlennBotSkeleton.listRows(3, { avatar: true, compact: true })
+    : `<div class="text-center py-6 text-slate-400 text-xs">Loading Telegram accounts...</div>`;
    try {
     const res = await fetch(`/api/oauth/telegram/discover?refresh=${forceRefresh ? 'true' : 'false'}`);
     const data = await res.json();
@@ -1973,13 +1956,14 @@
    if (isAnalyticsLoading && !forceRefresh) return;
    isAnalyticsLoading = true;
    const pagesGrid = document.getElementById('analytics-pages-grid');
+   const postsContainer = document.getElementById('analytics-posts-container');
    if (pagesGrid && (!analyticsDataState.pages || analyticsDataState.pages.length === 0)) {
-    pagesGrid.innerHTML = `
- <div class="col-span-full flex flex-col items-center justify-center py-10 text-slate-400">
- <i class="fas fa-circle-notch fa-spin text-2xl text-gb-cyan mb-2"></i>
- <p class="text-xs">Loading analytics snapshot...</p>
- </div>
-                `;
+    pagesGrid.innerHTML = (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.cardGrid === 'function')
+     ? window.GlennBotSkeleton.cardGrid(3, 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3')
+     : `<div class="col-span-full py-10 text-center text-slate-400 text-xs">Loading analytics snapshot...</div>`;
+    if (postsContainer && (!analyticsDataState.posts || analyticsDataState.posts.length === 0) && window.GlennBotSkeleton) {
+     postsContainer.innerHTML = window.GlennBotSkeleton.listRows(4, { avatar: false, compact: true });
+    }
    }
    try {
     const res = await fetch(`/api/analytics?period=${encodeURIComponent(periodVal)}&force=${forceRefresh ? 'true' : 'false'}`);
@@ -2012,7 +1996,11 @@
       const pageExists = analyticsDataState.pages.some(p => p.page_key === analyticsSelectedPageKey);
       if (!pageExists) analyticsSelectedPageKey = 'all';
      }
+     const _wasPagesSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(pagesGrid);
+     const _wasPostsSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(postsContainer);
      renderAnalyticsView();
+     if (_wasPagesSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(pagesGrid);
+     if (_wasPostsSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(postsContainer);
      if (forceRefresh) {
       showToast(`📊 Synced Analytics across ${analyticsDataState.pages.length} connected page(s)!`);
      }

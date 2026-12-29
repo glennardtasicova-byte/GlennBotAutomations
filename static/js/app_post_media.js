@@ -325,9 +325,14 @@
    if (stepChoice) stepChoice.classList.add('hidden');
    if (stepVault) stepVault.classList.remove('hidden');
    updateCreatePostVaultFilterButtonUI();
-   renderCreatePostVaultPickerList();
    if (!Array.isArray(vaultFilesList) || vaultFilesList.length === 0) {
+    const listContainer = document.getElementById('cp-vault-picker-list');
+    if (listContainer && window.GlennBotSkeleton) {
+     listContainer.innerHTML = window.GlennBotSkeleton.listRows(5, { avatar: true, compact: true });
+    }
     await refreshCreatePostVaultPickerFiles();
+   } else {
+    renderCreatePostVaultPickerList();
    }
   }
   function updateCreatePostVaultFilterButtonUI() {
@@ -355,10 +360,16 @@
   async function refreshCreatePostVaultPickerFiles() {
    const icon = document.getElementById('cp-vault-refresh-icon');
    if (icon) icon.classList.add('fa-spin');
+   const listContainer = document.getElementById('cp-vault-picker-list');
+   if (listContainer && (!Array.isArray(vaultFilesList) || vaultFilesList.length === 0) && window.GlennBotSkeleton && !window.GlennBotSkeleton.hasSkeleton(listContainer)) {
+    listContainer.innerHTML = window.GlennBotSkeleton.listRows(5, { avatar: true, compact: true });
+   }
    try {
     await fetchVaultFiles(true);
     updateCreatePostVaultChoiceCountPill();
+    const _wasVaultPickerSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(listContainer);
     renderCreatePostVaultPickerList();
+    if (_wasVaultPickerSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(listContainer);
    } finally {
     if (icon) icon.classList.remove('fa-spin');
    }

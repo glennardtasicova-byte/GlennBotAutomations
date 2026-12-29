@@ -425,6 +425,10 @@
    if (!forceFetch && document.hidden) return;
    if (!forceFetch && typeof activeTab !== 'undefined' && activeTab !== 'automations') return;
    if (!forceFetch && !automationsExecAutoRefresh) return;
+   const _execSidebarEl = document.getElementById('auto-exec-sidebar-list');
+   if (forceFetch && _execSidebarEl && (!Array.isArray(automationsCanvasExecutionHistory) || automationsCanvasExecutionHistory.length === 0) && window.GlennBotSkeleton && !window.GlennBotSkeleton.hasSkeleton(_execSidebarEl)) {
+    _execSidebarEl.innerHTML = window.GlennBotSkeleton.listRows(5, { avatar: false, compact: true });
+   }
    try {
     const res = await fetch('/api/automations/executions?limit=80');
     const data = await res.json();
@@ -440,7 +444,9 @@
        showToast(`⚡ Live Automation Triggered (${latest.event_type}): "${latest.workflow_name}"!`);
       }
      }
+     const _wasExecSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(_execSidebarEl);
      renderAutomationsExecutionsLeftSidebar();
+     if (_wasExecSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(_execSidebarEl);
      renderAutomationsExecutionHistoryPane();
      if (automationsCanvasViewMode === 'executions' && automationsCanvasCurrentJson) {
       const filtered = getFilteredAutomationsExecutions();

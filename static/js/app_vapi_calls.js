@@ -771,6 +771,10 @@ async function refreshVapiCallsHub(forceRefresh = false) {
 
  const icon = document.getElementById('vapi-refresh-icon');
  if (icon) icon.classList.add('fa-spin');
+ const _vapiTbody = document.getElementById('vapi-calls-tbody');
+ if (_vapiTbody && (!Array.isArray(vapiCallsState.calls) || vapiCallsState.calls.length === 0) && window.GlennBotSkeleton) {
+  _vapiTbody.innerHTML = window.GlennBotSkeleton.tableRows(6, 6, true);
+ }
 
  const limitSel = document.getElementById('vapi-limit-select');
  const limitVal = limitSel ? parseInt(limitSel.value, 10) || 50 : 50;
@@ -827,7 +831,9 @@ async function refreshVapiCallsHub(forceRefresh = false) {
 
   vapiCallsState.calls = Array.isArray(callsData.calls) ? callsData.calls : [];
   _renderVapiSummaryKpis(callsData.summary_metrics || {});
+  const _wasVapiSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(_vapiTbody);
   renderVapiCallsTable();
+  if (_wasVapiSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(_vapiTbody);
 
   if (vapiCallsState.selectedCallId) {
    const stillExists = vapiCallsState.calls.some(c => c.id === vapiCallsState.selectedCallId);

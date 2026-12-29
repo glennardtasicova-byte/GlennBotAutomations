@@ -68,9 +68,11 @@
       <span id="messages-list-counter">0 chats</span>
      </div>
      <div id="messages-list-container" class="flex-1 overflow-y-auto p-2.5 space-y-2 max-h-[380px] lg:max-h-none">
-      <div class="flex flex-col items-center justify-center py-12 text-slate-500">
-       <i class="fas fa-circle-notch fa-spin text-2xl text-gb-cyan mb-2"></i>
-       <p class="text-xs">Loading conversations from connected pages...</p>
+      <div data-gb-skeleton="list" aria-busy="true" class="space-y-2">
+       <div class="gb-skel-card p-3 flex items-start gap-3"><div class="gb-skel gb-skel-circle w-9 h-9"></div><div class="flex-1 space-y-2"><div class="gb-skel gb-skel-line" style="width:54%"></div><div class="gb-skel gb-skel-line-sm" style="width:84%"></div></div></div>
+       <div class="gb-skel-card p-3 flex items-start gap-3"><div class="gb-skel gb-skel-circle w-9 h-9"></div><div class="flex-1 space-y-2"><div class="gb-skel gb-skel-line" style="width:64%"></div><div class="gb-skel gb-skel-line-sm" style="width:74%"></div></div></div>
+       <div class="gb-skel-card p-3 flex items-start gap-3"><div class="gb-skel gb-skel-circle w-9 h-9"></div><div class="flex-1 space-y-2"><div class="gb-skel gb-skel-line" style="width:48%"></div><div class="gb-skel gb-skel-line-sm" style="width:88%"></div></div></div>
+       <div class="gb-skel-card p-3 flex items-start gap-3"><div class="gb-skel gb-skel-circle w-9 h-9"></div><div class="flex-1 space-y-2"><div class="gb-skel gb-skel-line" style="width:60%"></div><div class="gb-skel gb-skel-line-sm" style="width:70%"></div></div></div>
       </div>
      </div>
     </div>

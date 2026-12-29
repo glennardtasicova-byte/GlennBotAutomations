@@ -638,14 +638,15 @@
    }
    const hasExistingList = Array.isArray(activeEmailMessages) && activeEmailMessages.length > 0;
    if (syncIcon && !silent) syncIcon.classList.add('fa-spin');
-   // Only show full loading spinner if list is currently empty (never wipe out list while user is browsing!)
+   // Only show skeleton loading if list is currently empty (never wipe out list while user is browsing!)
    if (listPane && !hasExistingList && !silent) {
-    listPane.innerHTML = `
- <div class="p-8 text-center text-slate-400 text-xs">
- <i class="fas fa-circle-notch fa-spin text-2xl text-gb-cyan mb-2"></i>
-                        <p>Loading ${activeEmailFolder.toUpperCase()} for selected email account...</p>
- </div>
-                `;
+    listPane.innerHTML = (window.GlennBotSkeleton && typeof window.GlennBotSkeleton.listRows === 'function')
+     ? window.GlennBotSkeleton.listRows(6, { avatar: false })
+     : `<div class="p-8 text-center text-slate-400 text-xs">Loading ${activeEmailFolder.toUpperCase()}...</div>`;
+    const readerPane = document.getElementById('email-reader-pane');
+    if (readerPane && !selectedEmailMessageId && window.GlennBotSkeleton && typeof window.GlennBotSkeleton.emailReader === 'function') {
+     readerPane.innerHTML = window.GlennBotSkeleton.emailReader();
+    }
    }
    const qVal = (document.getElementById('email-search-input')?.value || '').trim();
    try {
@@ -710,14 +711,19 @@
      if (silent && oldSig !== newSig) {
       pollRealtimeEmailWebhookEvents();
      }
+     const _wasEmailListSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(listPane);
      renderEmailMessagesList();
+     if (_wasEmailListSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(listPane);
      if (activeEmailMessages.length > 0) {
       const stillExists = activeEmailMessages.find(m => m.id === selectedEmailMessageId);
+      const _readerEl = document.getElementById('email-reader-pane');
+      const _wasReaderSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(_readerEl);
       if (!stillExists) {
        selectEmailMessageToRead(activeEmailMessages[0].id);
       } else if (lastRenderedEmailReaderMsgId !== stillExists.id) {
        selectEmailMessageToRead(stillExists.id);
       }
+      if (_wasReaderSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(_readerEl);
      } else {
       lastRenderedEmailReaderMsgId = '';
       renderEmptyEmailReader();

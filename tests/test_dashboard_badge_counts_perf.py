@@ -490,6 +490,63 @@ class TestDashboardBadgeCountsAndLazyPerf(unittest.TestCase):
         self.assertIn("/api/automations/workflows?include_executions=false", js_auto)
         self.assertIn("⏳ Loading Workflows...", js_auto)
 
+    def test_skeleton_handoff_system_css_engine_and_wiring(self):
+        with open(os.path.join(ROOT_DIR, "static/css/style.css"), "r", encoding="utf-8") as f:
+            css = f.read()
+        # 3-theme tokens + compositor-only shimmer + 180ms handoff + reduced-motion guard
+        for token in (
+            "--gb-skel-bg:",
+            "--gb-skel-sweep:",
+            "body.gb-theme-dark",
+            "body.gb-theme-light",
+            "@keyframes gbSkeletonSweep",
+            "transform: translateX(-100%)",
+            "@keyframes gbHandoffReveal",
+            ".gb-skel-badge",
+            ".gb-handoff-enter",
+            "@media (prefers-reduced-motion: reduce)",
+            "body.gb-no-fade .gb-skel::after",
+        ):
+            self.assertIn(token, css)
+
+        with open(os.path.join(ROOT_DIR, "static/js/app_core.js"), "r", encoding="utf-8") as f:
+            js_core = f.read()
+        for sym in (
+            "window.GlennBotSkeleton",
+            "listRows",
+            "tableRows",
+            "chatThread",
+            "commentThread",
+            "emailReader",
+            "cardGrid",
+            "calendarGrid",
+            "spreadsheetMatrix",
+            "forTab",
+            "markHandoff",
+            "handoff",
+            "setSidebarBadgesLoading",
+        ):
+            self.assertIn(sym, js_core)
+
+        # Verify key modal, detail pane, popup, sidebar boot, and idle eviction wiring
+        checks = {
+            "static/js/app_comments_inbox.js": ["GlennBotSkeleton.listRows", "GlennBotSkeleton.commentThread", "GlennBotSkeleton.chatThread", "GlennBotSkeleton.markHandoff"],
+            "static/js/app_email.js": ["GlennBotSkeleton.listRows", "GlennBotSkeleton.emailReader", "GlennBotSkeleton.markHandoff"],
+            "static/js/app_contacts_crm.js": ["GlennBotSkeleton.tableRows", "GlennBotSkeleton.markHandoff"],
+            "static/js/app_calendar_queue.js": ["GlennBotSkeleton.tableRows", "GlennBotSkeleton.calendarGrid", "GlennBotSkeleton.markHandoff"],
+            "static/js/app_accounts_analytics.js": ["GlennBotSkeleton.cardGrid", "GlennBotSkeleton.listRows", "GlennBotSkeleton.markHandoff"],
+            "static/js/app_files_sheets_sms.js": ["GlennBotSkeleton.tableRows", "GlennBotSkeleton.spreadsheetMatrix", "GlennBotSkeleton.setSidebarBadgesLoading(true)", "GlennBotSkeleton.setSidebarBadgesLoading(false)", "GlennBotSkeleton.forTab"],
+            "static/js/app_automations.js": ["GlennBotSkeleton.listRows", "GlennBotSkeleton.markHandoff"],
+            "static/js/app_vapi_calls.js": ["GlennBotSkeleton.tableRows", "GlennBotSkeleton.markHandoff"],
+            "static/js/app_post_media.js": ["GlennBotSkeleton.listRows", "GlennBotSkeleton.markHandoff"],
+        }
+        for rel_path, expected in checks.items():
+            with open(os.path.join(ROOT_DIR, rel_path), "r", encoding="utf-8") as f:
+                content = f.read()
+            for needle in expected:
+                self.assertIn(needle, content, f"Missing {needle} in {rel_path}")
+
 
 if __name__ == "__main__":
     unittest.main()
+

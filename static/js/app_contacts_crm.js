@@ -116,13 +116,19 @@
     }
     return;
    }
+   const _crmContainer = document.getElementById('crm-contacts-table-container');
+   if (_crmContainer && (!Array.isArray(crmContactsList) || crmContactsList.length === 0) && window.GlennBotSkeleton && !window.GlennBotSkeleton.hasSkeleton(_crmContainer)) {
+    _crmContainer.innerHTML = window.GlennBotSkeleton.tableRows(7, 5, false);
+   }
    try {
     const res = await fetch(`/api/contacts?refresh=${showFeedback ? 'true' : 'false'}`);
     const data = await res.json();
     if (data.status === 'success') {
      crmContactsList = data.contacts || [];
      updateCrmBadgesAndStats();
+     const _wasCrmSkel = window.GlennBotSkeleton && window.GlennBotSkeleton.hasSkeleton(_crmContainer);
      renderCrmContactsTable();
+     if (_wasCrmSkel && window.GlennBotSkeleton) window.GlennBotSkeleton.markHandoff(_crmContainer);
      if (typeof populateNewSmsCrmContactsDropdown === 'function') {
       populateNewSmsCrmContactsDropdown();
      }
