@@ -402,7 +402,7 @@ function openExpandedSpreadsheetWindow(event) {
         workbook_id: meta.workbookId || '',
         sheet_name: meta.sheetName || 'Sheet1',
         cell_coord: cleanCoord,
-        limit: '30',
+        limit: '5',
       });
       const res = await fetch(`/api/excel-portal/cell-history?${q.toString()}`, {
         headers: apiHeaders(),
@@ -412,8 +412,10 @@ function openExpandedSpreadsheetWindow(event) {
       const data = await res.json();
       if (reqSeq !== state.revReqSeq) return;
       const rawRevs = Array.isArray(data.revisions) ? data.revisions : [];
-      const revs = rawRevs.filter((rv) => String((rv && rv.cell_coord) || '').trim().toUpperCase() === cleanCoord);
-      if (countEl) countEl.textContent = `${revs.length} rev${revs.length === 1 ? '' : 's'}`;
+      const revs = rawRevs
+        .filter((rv) => String((rv && rv.cell_coord) || '').trim().toUpperCase() === cleanCoord)
+        .slice(0, 5);
+      if (countEl) countEl.textContent = `${revs.length}/5 rev${revs.length === 1 ? '' : 's'}`;
       if (!listEl) return;
       if (revs.length === 0) {
         listEl.innerHTML = `

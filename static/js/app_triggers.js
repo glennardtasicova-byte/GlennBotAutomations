@@ -864,6 +864,7 @@
      <button type="button" onclick="copyExcelPortalFileLink('${safeFid}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-gb-cyan cursor-pointer" title="Copy direct shareable portal URL for this file">Copy Link</button>
      <a href="${escHtml(directUrl)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-200">Open</a>
      <button type="button" onclick="copyExcelPortalVbaMacro('${safeFid}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-emerald-300 cursor-pointer" title="Copy .xlsm VBA Macro configured for this File ID">VBA</button>
+     <button type="button" onclick="clearExcelPortalRevisionHistory('${safeFid}', this)" class="px-2 py-1 rounded bg-slate-800 hover:bg-rose-900/80 border border-slate-700 hover:border-rose-500/50 text-[11px] font-medium text-rose-300 hover:text-white cursor-pointer" title="Clear saved cell revision history for this Excel file">Clear History</button>
      ${_xlpSyncedFileIds.length > 1 ? `<button type="button" onclick="removeExcelPortalSyncedFile('${safeFid}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-rose-600/80 border border-slate-700 text-[11px] font-medium text-slate-300 hover:text-white cursor-pointer" title="Remove from Excel Portal sync list">Remove</button>` : ''}
     </div>
    </div>`;
@@ -947,6 +948,12 @@
 
    if (minIn && document.activeElement !== minIn) minIn.value = String(Math.max(1, Math.round(Number(cfg.inactivity_timeout_seconds || 600) / 60)));
    const activeList = Array.isArray(data.active_sessions) ? data.active_sessions : [];
+   const revHint = document.getElementById('triggers-xlp-rev-count-hint');
+   if (revHint) {
+    const revTotal = Number(data.total_revisions || 0);
+    const maxPerCell = Number(data.max_revisions_per_cell || 5);
+    revHint.textContent = `${revTotal} saved rev${revTotal === 1 ? '' : 's'} in PostgreSQL · max ${maxPerCell}/cell`;
+   }
    if (statusEl) {
     const keyState = cfg.sheet_password_configured ? 'Unlock Key Ready' : 'Unlock Key Not Set';
     statusEl.textContent = `${keyState} · ${_xlpSyncedFileIds.length} synced file${_xlpSyncedFileIds.length === 1 ? '' : 's'} · ${activeList.length} active PC${activeList.length === 1 ? '' : 's'}`;
@@ -1060,6 +1067,57 @@
   } catch (e) {}
  }
 
+ let _xlpClearConfirmKey = '';
+ let _xlpClearConfirmTimer = null;
+
+ async function clearExcelPortalRevisionHistory(specificFileId, triggerBtn) {
+  const fid = String(specificFileId || '').trim();
+  const confirmKey = fid || '__ALL__';
+  const mainLbl = document.getElementById('triggers-xlp-clear-history-label');
+  if (_xlpClearConfirmKey !== confirmKey) {
+   _xlpClearConfirmKey = confirmKey;
+   if (_xlpClearConfirmTimer) clearTimeout(_xlpClearConfirmTimer);
+   if (triggerBtn) {
+    triggerBtn.dataset.origText = triggerBtn.dataset.origText || triggerBtn.textContent;
+    triggerBtn.textContent = 'Confirm Clear?';
+   } else if (mainLbl) {
+    mainLbl.textContent = 'Click Again to Confirm Clear';
+   }
+   showBoxFeedback('triggers-xlp-feedback', 'info', fid ? `Click "Confirm Clear?" again within 5s to erase cell history for ${fid}.` : 'Click "Click Again to Confirm Clear" within 5s to erase all stored cell revision history.');
+   _xlpClearConfirmTimer = setTimeout(() => {
+    _xlpClearConfirmKey = '';
+    if (triggerBtn && triggerBtn.dataset.origText) triggerBtn.textContent = triggerBtn.dataset.origText;
+    if (mainLbl) mainLbl.textContent = 'Clear All History';
+   }, 5000);
+   return;
+  }
+  _xlpClearConfirmKey = '';
+  if (_xlpClearConfirmTimer) {
+   clearTimeout(_xlpClearConfirmTimer);
+   _xlpClearConfirmTimer = null;
+  }
+  if (triggerBtn && triggerBtn.dataset.origText) triggerBtn.textContent = triggerBtn.dataset.origText;
+  if (mainLbl) mainLbl.textContent = 'Clear All History';
+
+  try {
+   const res = await fetch('/api/excel-portal/admin/clear-history', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ file_id: fid }),
+   });
+   const data = await res.json();
+   if (!res.ok || data.status !== 'success') {
+    showBoxFeedback('triggers-xlp-feedback', 'error', (data && data.message) || 'Failed to clear revision history.');
+    return;
+   }
+   showBoxFeedback('triggers-xlp-feedback', 'success', data.message || 'Revision history cleared from PostgreSQL.');
+   await loadExcelPortalAdminOverview();
+  } catch (err) {
+   showBoxFeedback('triggers-xlp-feedback', 'error', 'Clear history failed: ' + (err.message || err));
+  }
+ }
+
  window.isStrictTriggersAdmin = isStrictTriggersAdmin;
  window.initTriggersView = initTriggersView;
  window.loadTriggersConfig = loadTriggersConfig;
@@ -1071,6 +1129,7 @@
  window.copyExcelPortalFileLink = copyExcelPortalFileLink;
  window.copyExcelPortalShareUrl = copyExcelPortalShareUrl;
  window.copyExcelPortalVbaMacro = copyExcelPortalVbaMacro;
+ window.clearExcelPortalRevisionHistory = clearExcelPortalRevisionHistory;
  window.forceLogoutExcelPortalSession = forceLogoutExcelPortalSession;
  window.resetAsmrDefaultPrompt = resetAsmrDefaultPrompt;
  window.resetKieDefaultPrompt = resetKieDefaultPrompt;

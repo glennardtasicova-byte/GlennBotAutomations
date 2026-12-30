@@ -15,6 +15,7 @@ from core.database import db_engine, db_load_kv_state, db_save_kv_state
 EXCEL_PORTAL_CONFIG_KV_KEY = "excel_portal_config_v1"
 DEFAULT_EXCEL_PORTAL_FILE_ID = "file_9e592f16f450"
 DEFAULT_INACTIVITY_TIMEOUT_SECONDS = 600  # 10 minutes
+MAX_CELL_REVISIONS_PER_CELL = 5
 
 _EXCEL_PORTAL_DB_LOCK = threading.RLock()
 _EXCEL_PORTAL_TABLES_READY = False
@@ -757,7 +758,69 @@ def record_cell_revisions(
                 """),
                 rows_to_insert,
             )
+            # Enforce maximum 5 revisions per (file_id, sheet_name, cell_coord) by pruning older rows
+            touched_cells = sorted({(r["file_id"], r["sheet_name"], r["cell_coord"]) for r in rows_to_insert})
+            for t_fid, t_sheet, t_coord in touched_cells:
+                existing_ids = conn.execute(
+                    text("""
+                        SELECT revision_id
+                        FROM glennbot_spreadsheet_cell_revisions
+                        WHERE file_id = :fid
+                          AND LOWER(sheet_name) = LOWER(:sname)
+                          AND UPPER(cell_coord) = :coord
+                        ORDER BY created_at_ts DESC, revision_id DESC
+                    """),
+                    {"fid": t_fid, "sname": t_sheet, "coord": t_coord},
+                ).scalars().all()
+                stale_ids = list(existing_ids[MAX_CELL_REVISIONS_PER_CELL:])
+                if stale_ids:
+                    conn.execute(
+                        text("DELETE FROM glennbot_spreadsheet_cell_revisions WHERE revision_id = :rid"),
+                        [{"rid": rid} for rid in stale_ids],
+                    )
     return len(rows_to_insert)
+
+
+def clear_cell_revisions(*, file_id: str = "", workbook_id: str = "") -> int:
+    """Deletes stored cell revision history from PostgreSQL (for a specific file_id or all files if blank)."""
+    ensure_excel_portal_tables()
+    clean_fid = str(file_id or "").strip()[:120]
+    clean_wid = str(workbook_id or "").strip()[:120]
+    with _EXCEL_PORTAL_DB_LOCK:
+        with db_engine.begin() as conn:
+            if clean_fid and clean_wid:
+                res = conn.execute(
+                    text("DELETE FROM glennbot_spreadsheet_cell_revisions WHERE file_id = :fid OR workbook_id = :wid"),
+                    {"fid": clean_fid, "wid": clean_wid},
+                )
+            elif clean_fid:
+                res = conn.execute(
+                    text("DELETE FROM glennbot_spreadsheet_cell_revisions WHERE file_id = :fid OR workbook_id = :fid OR workbook_id = :wb_fid"),
+                    {"fid": clean_fid, "wb_fid": f"wb_{clean_fid}"},
+                )
+            elif clean_wid:
+                res = conn.execute(
+                    text("DELETE FROM glennbot_spreadsheet_cell_revisions WHERE workbook_id = :wid OR file_id = :wid"),
+                    {"wid": clean_wid},
+                )
+            else:
+                res = conn.execute(text("DELETE FROM glennbot_spreadsheet_cell_revisions"))
+            return int(res.rowcount or 0)
+
+
+def get_total_revision_count(*, file_id: str = "") -> int:
+    ensure_excel_portal_tables()
+    clean_fid = str(file_id or "").strip()[:120]
+    with _EXCEL_PORTAL_DB_LOCK:
+        with db_engine.connect() as conn:
+            if clean_fid:
+                val = conn.execute(
+                    text("SELECT COUNT(*) FROM glennbot_spreadsheet_cell_revisions WHERE file_id = :fid OR workbook_id = :fid OR workbook_id = :wb_fid"),
+                    {"fid": clean_fid, "wb_fid": f"wb_{clean_fid}"},
+                ).scalar()
+            else:
+                val = conn.execute(text("SELECT COUNT(*) FROM glennbot_spreadsheet_cell_revisions")).scalar()
+            return int(val or 0)
 
 
 def get_cell_revisions(
@@ -766,14 +829,16 @@ def get_cell_revisions(
     workbook_id: str = "",
     sheet_name: str = "",
     cell_coord: str = "",
-    limit: int = 40,
+    limit: int = MAX_CELL_REVISIONS_PER_CELL,
 ) -> List[Dict[str, Any]]:
     ensure_excel_portal_tables()
     clean_fid = str(file_id or "").strip()[:120]
     clean_wid = str(workbook_id or "").strip()[:120]
     clean_sheet = str(sheet_name or "").strip()[:160]
     clean_coord = str(cell_coord or "").strip().upper()[:32]
-    safe_limit = max(1, min(int(limit or 40), 200))
+    safe_limit = max(1, min(int(limit or MAX_CELL_REVISIONS_PER_CELL), 200))
+    if clean_coord:
+        safe_limit = min(safe_limit, MAX_CELL_REVISIONS_PER_CELL)
 
     where_clauses: List[str] = []
     params: Dict[str, Any] = {"lim": safe_limit}

@@ -429,6 +429,61 @@ class ExcelPortalEndToEndTests(unittest.TestCase):
                 inactivity_timeout_seconds=orig_cfg["inactivity_timeout_seconds"],
             )
 
+    def test_08_max_5_revisions_per_cell_and_admin_clear_history(self):
+        fid = "file_ut_cap5_clear"
+        eps.clear_cell_revisions(file_id=fid)
+        base_ts = time.time()
+        try:
+            # Record 8 edits to the exact same cell C4
+            prev = ""
+            for i in range(1, 9):
+                nxt = f"Rev #{i}"
+                eps.record_cell_revisions(
+                    file_id=fid,
+                    workbook_id=f"wb_{fid}",
+                    workbook_title="Cap5 Test.xlsx",
+                    sheet_name="Sheet1",
+                    changes=[("C4", prev, nxt)],
+                    editor={"user_id": "rye_cap", "display_name": "Ninong Rye", "edit_source": "excel_portal_web"},
+                    now_ts=base_ts + i,
+                )
+                prev = nxt
+
+            # Database must automatically keep ONLY the latest 5 revisions (Rev #8 down to Rev #4)
+            revs = eps.get_cell_revisions(file_id=fid, sheet_name="Sheet1", cell_coord="C4", limit=20)
+            self.assertEqual(len(revs), 5)
+            self.assertEqual([r["new_value"] for r in revs], ["Rev #8", "Rev #7", "Rev #6", "Rev #5", "Rev #4"])
+            self.assertEqual(eps.get_total_revision_count(file_id=fid), 5)
+
+            # Non-admin MUST receive 403 when attempting to clear history
+            reg_tok = settings_rbac_routes._create_dashboard_session_token(
+                role="registered", user_id="rye_cap", email="rye@example.test", display_name="Ninong Rye"
+            )
+            res_forbid = asyncio.run(
+                epr.api_excel_portal_admin_clear_history(
+                    _DummyRequest(body={"file_id": fid}, headers={"x-glennbot-session": reg_tok})
+                )
+            )
+            self.assertEqual(res_forbid.status_code, 403)
+            self.assertEqual(eps.get_total_revision_count(file_id=fid), 5)
+
+            # Admin can clear history for that specific file
+            admin_email = settings_rbac_routes._get_live_env_auth_config()["admin_email"]
+            admin_tok = settings_rbac_routes._create_dashboard_session_token(
+                role="admin", user_id="admin", email=admin_email, display_name="Administrator"
+            )
+            res_clear = asyncio.run(
+                epr.api_excel_portal_admin_clear_history(
+                    _DummyRequest(body={"file_id": fid}, headers={"x-glennbot-session": admin_tok})
+                )
+            )
+            self.assertEqual(res_clear["status"], "success")
+            self.assertEqual(res_clear["deleted_count"], 5)
+            self.assertEqual(eps.get_total_revision_count(file_id=fid), 0)
+            self.assertEqual(eps.get_cell_revisions(file_id=fid, sheet_name="Sheet1", cell_coord="C4"), [])
+        finally:
+            eps.clear_cell_revisions(file_id=fid)
+
 
 if __name__ == "__main__":
     unittest.main()

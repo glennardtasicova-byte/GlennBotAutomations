@@ -9,13 +9,16 @@ from fastapi.templating import Jinja2Templates
 from core.config import BASE_DIR, get_dynamic_base_url
 from services.excel_portal_service import (
     DEFAULT_EXCEL_PORTAL_FILE_ID,
+    MAX_CELL_REVISIONS_PER_CELL,
     bind_portal_session_pc,
     build_excel_vba_macro_source,
     check_desktop_excel_unlock,
+    clear_cell_revisions,
     get_cell_revisions,
     get_excel_portal_config,
     get_portal_session_by_id,
     get_sheet_revision_counts,
+    get_total_revision_count,
     list_active_portal_sessions,
     logout_portal_session,
     save_excel_portal_config,
@@ -435,7 +438,7 @@ async def api_excel_portal_cell_history(
     sheet_name: str = "Sheet1",
     cell_coord: str = "",
     cell: str = "",
-    limit: int = 40,
+    limit: int = MAX_CELL_REVISIONS_PER_CELL,
 ):
     sess = _get_session_user(request)
     if not sess:
@@ -447,15 +450,17 @@ async def api_excel_portal_cell_history(
             "cell_coord": "",
             "sheet_name": sheet_name,
             "count": 0,
+            "max_per_cell": MAX_CELL_REVISIONS_PER_CELL,
             "revisions": [],
         }
+    capped_limit = max(1, min(int(limit or MAX_CELL_REVISIONS_PER_CELL), MAX_CELL_REVISIONS_PER_CELL))
     revs = await run_in_threadpool(
         lambda: get_cell_revisions(
             file_id=file_id,
             workbook_id=workbook_id,
             sheet_name=sheet_name,
             cell_coord=effective_coord,
-            limit=limit,
+            limit=capped_limit,
         )
     )
     return {
@@ -463,6 +468,7 @@ async def api_excel_portal_cell_history(
         "cell_coord": effective_coord,
         "sheet_name": sheet_name,
         "count": len(revs),
+        "max_per_cell": MAX_CELL_REVISIONS_PER_CELL,
         "revisions": revs,
     }
 
@@ -557,16 +563,44 @@ async def api_excel_portal_admin_overview(request: Request):
                 "workbook_id": str(w.get("workbook_id") or ""),
                 "title": str(w.get("title") or w.get("name") or f"{fid}.xlsx"),
             })
-        return cfg, active_sessions, recent_revs, wb_opts
+        total_revs = get_total_revision_count()
+        return cfg, active_sessions, recent_revs, wb_opts, total_revs
 
-    cfg, active_sessions, recent_revs, wb_opts = await run_in_threadpool(_run)
+    cfg, active_sessions, recent_revs, wb_opts, total_revs = await run_in_threadpool(_run)
     return {
         "status": "success",
         "shareable_url": f"{base_url}/excel-portal",
         "config": _public_config_payload(cfg),
         "active_sessions": active_sessions,
         "recent_revisions": recent_revs,
+        "total_revisions": total_revs,
+        "max_revisions_per_cell": MAX_CELL_REVISIONS_PER_CELL,
         "workbooks": wb_opts,
+    }
+
+
+@router.post("/api/excel-portal/admin/clear-history")
+async def api_excel_portal_admin_clear_history(request: Request):
+    """Admin-only endpoint to clear stored cell revision history in PostgreSQL (all or per file_id)."""
+    sess = _get_session_user(request)
+    if not _is_admin_session(sess):
+        return JSONResponse(status_code=403, content={"status": "error", "message": "Admin access required."})
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    target_fid = str(body.get("file_id") or "").strip()
+    deleted_count = await run_in_threadpool(lambda: clear_cell_revisions(file_id=target_fid))
+    remaining_total = await run_in_threadpool(get_total_revision_count)
+    scope_label = f"for {target_fid}" if target_fid else "across all Excel Portal files"
+    return {
+        "status": "success",
+        "file_id": target_fid,
+        "deleted_count": deleted_count,
+        "total_revisions": remaining_total,
+        "message": f"Cleared {deleted_count} revision record{'s' if deleted_count != 1 else ''} {scope_label}.",
     }
 
 
