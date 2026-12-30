@@ -3396,7 +3396,7 @@
     return;
    }
    startSpreadsheetLiveAutoSyncPoller();
-   const found = (savedSpreadsheetsList || []).find(w => String(w.workbook_id) === cleanId);
+   const found = (savedSpreadsheetsList || []).find(w => String(w.workbook_id || '') === cleanId || String(w.file_id || '') === cleanId);
    const _ssTable = document.getElementById('ss-grid-table');
    if (found) {
     loadWorkbookObjectIntoEditor(found);
@@ -4439,7 +4439,7 @@
    }
   }
   async function bootGlennBotAuthAndDashboard() {
-   if (window.__gbAuthBootStarted) return;
+   if (window.__GB_EXCEL_PORTAL_MODE__ || window.__gbAuthBootStarted) return;
    window.__gbAuthBootStarted = true;
    const popoutParamsOnLoad = typeof getUrlPopoutParams === 'function' ? getUrlPopoutParams() : null;
    const isHeadlessPopout = Boolean(popoutParamsOnLoad && popoutParamsOnLoad.mode);

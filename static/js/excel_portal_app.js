@@ -237,15 +237,22 @@ function openExpandedSpreadsheetWindow(event) {
       const wb = typeof currentSpreadsheetWorkbook !== 'undefined' ? currentSpreadsheetWorkbook : null;
       const idx = typeof activeSheetIndex !== 'undefined' ? activeSheetIndex : 0;
       const sh = wb && Array.isArray(wb.sheets) ? (wb.sheets[idx] || wb.sheets[0]) : null;
+      const fid = String((wb && wb.file_id) || '').trim();
+      const wid = String((wb && wb.workbook_id) || '').trim();
+      const hasLoadedWorkbook = Boolean(
+        wb && (fid || (wid && wid !== 'wb_default_glennbot'))
+      );
       return {
-        fileId: (wb && wb.file_id) || state.config.target_file_id || 'file_9e592f16f450',
-        workbookId: (wb && wb.workbook_id) || '',
+        hasLoadedWorkbook,
+        fileId: hasLoadedWorkbook ? fid : '',
+        workbookId: hasLoadedWorkbook ? wid : '',
         sheetName: (sh && sh.name) || 'Sheet1',
         cells: (sh && sh.cells) || {},
       };
     } catch (_) {
       return {
-        fileId: state.config.target_file_id || 'file_9e592f16f450',
+        hasLoadedWorkbook: false,
+        fileId: '',
         workbookId: '',
         sheetName: 'Sheet1',
         cells: {},
@@ -256,7 +263,8 @@ function openExpandedSpreadsheetWindow(event) {
   function paintRevisionIndicatorsOnGrid() {
     const table = document.getElementById('ss-grid-table');
     if (!table) return;
-    const counts = state.revisionCounts || {};
+    const meta = getActiveSheetMeta();
+    const counts = meta.hasLoadedWorkbook ? (state.revisionCounts || {}) : {};
     table.querySelectorAll('td[data-coord]').forEach((td) => {
       const coord = String(td.getAttribute('data-coord') || '').toUpperCase();
       if (coord && Number(counts[coord] || 0) > 0) {
@@ -270,6 +278,12 @@ function openExpandedSpreadsheetWindow(event) {
   async function refreshRevisionCounts(force) {
     if (!state.authenticated) return;
     const meta = getActiveSheetMeta();
+    if (!meta.hasLoadedWorkbook) {
+      state.revisionCounts = {};
+      paintRevisionIndicatorsOnGrid();
+      hideRevisionBubble();
+      return;
+    }
     const key = `${meta.fileId}|${meta.workbookId}|${meta.sheetName}`;
     const now = Date.now();
     if (!force && key === state.lastRevFetchKey && (now - state.lastRevFetchTs) < 1800) {
@@ -359,6 +373,10 @@ function openExpandedSpreadsheetWindow(event) {
 
   async function loadCellHistoryIntoBubble(coord, silent) {
     const meta = getActiveSheetMeta();
+    if (!meta.hasLoadedWorkbook) {
+      hideRevisionBubble();
+      return;
+    }
     const cleanCoord = String(coord || '').toUpperCase();
     state.bubbleOpenCoord = cleanCoord;
     state.bubbleOpenSheet = meta.sheetName;
@@ -439,33 +457,46 @@ function openExpandedSpreadsheetWindow(event) {
   function renderSyncedFilesSwitcher(list, activeWorkbook) {
     const bar = document.getElementById('ep-synced-files-bar');
     if (!bar) return;
-    if (!Array.isArray(list) || list.length <= 1) {
+    const syncedIds = Array.isArray(state.config && state.config.synced_file_ids) && state.config.synced_file_ids.length
+      ? state.config.synced_file_ids
+      : [String((state.config && state.config.target_file_id) || 'file_9e592f16f450')];
+
+    // Build displayed tabs strictly from Triggers-configured synced files
+    const items = (Array.isArray(list) && list.length)
+      ? list
+      : syncedIds.map((fid) => ({
+          file_id: fid,
+          workbook_id: `wb_${fid}`,
+          title: fid === 'file_9e592f16f450' ? 'Excel Sync Test.xlsx' : `${fid}.xlsx`,
+        }));
+
+    if (!items.length) {
       bar.classList.add('hidden');
       bar.innerHTML = '';
       return;
     }
     const activeFid = String((activeWorkbook && activeWorkbook.file_id) || '').trim();
     const activeWid = String((activeWorkbook && activeWorkbook.workbook_id) || '').trim();
-    bar.innerHTML = `<span class="text-[10px] uppercase tracking-wider text-slate-400 font-bold mr-1">Synced Files:</span>` + list.map((w) => {
+    bar.innerHTML = `<span class="text-[10px] uppercase tracking-wider text-slate-400 font-bold mr-1">Synced Excel Files (Triggers):</span>` + items.map((w) => {
       const fid = String(w.file_id || '').trim();
       const wid = String(w.workbook_id || fid).trim();
       const title = escapeHTML(w.title || w.name || `${fid}.xlsx`);
-      const isAct = (fid && fid === activeFid) || (wid && wid === activeWid);
-      return `<button type="button" data-ep-wb="${escapeHTML(wid)}" class="ep-wb-tab px-2.5 py-1 rounded-lg text-xs font-semibold transition-all ${
+      const isAct = Boolean((fid && fid === activeFid) || (wid && wid === activeWid));
+      return `<button type="button" data-ep-wb="${escapeHTML(wid)}" data-ep-fid="${escapeHTML(fid)}" class="ep-wb-tab px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
         isAct
           ? 'bg-emerald-500/20 border border-emerald-400/60 text-emerald-300'
           : 'bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300'
-      }"><i class="fas fa-file-excel mr-1.5 text-[10px]"></i>${title}</button>`;
+      }"><i class="fas fa-file-excel mr-1.5 text-[10px]"></i>${title} <span class="text-[10px] opacity-70 font-mono ml-1">[${escapeHTML(fid || wid)}]</span></button>`;
     }).join('');
     bar.classList.remove('hidden');
     bar.querySelectorAll('button.ep-wb-tab').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const targetWid = btn.getAttribute('data-ep-wb');
+        const targetWid = btn.getAttribute('data-ep-wb') || btn.getAttribute('data-ep-fid');
         if (!targetWid || typeof onSelectSavedSpreadsheetWorkbook !== 'function') return;
         hideRevisionBubble();
         await onSelectSavedSpreadsheetWorkbook(targetWid);
         const curWb = typeof currentSpreadsheetWorkbook !== 'undefined' ? currentSpreadsheetWorkbook : null;
-        renderSyncedFilesSwitcher(list, curWb);
+        renderSyncedFilesSwitcher(items, curWb);
         await refreshRevisionCounts(true);
       });
     });
@@ -478,8 +509,9 @@ function openExpandedSpreadsheetWindow(event) {
     if (typeof startSpreadsheetLiveAutoSyncPoller === 'function') {
       startSpreadsheetLiveAutoSyncPoller();
     }
+    // Use fast-path listing (force=false, syncGdrive=false) so it NEVER times out scanning all Google Drive folders!
     if (typeof fetchSavedSpreadsheets === 'function') {
-      await fetchSavedSpreadsheets(true, { syncGdrive: false });
+      await fetchSavedSpreadsheets(false, { syncGdrive: false });
     }
     const targetFid = String((state.config && state.config.target_file_id) || 'file_9e592f16f450').trim();
     const rawList = (typeof savedSpreadsheetsList !== 'undefined' && Array.isArray(savedSpreadsheetsList)) ? savedSpreadsheetsList : [];
@@ -488,12 +520,24 @@ function openExpandedSpreadsheetWindow(event) {
       return t !== 'accounts.xlsx' && t !== 'accounts.xls' && t !== 'accounts';
     });
     const matched = list.find((w) => String(w.file_id || '') === targetFid || String(w.workbook_id || '') === targetFid || String(w.workbook_id || '') === `wb_${targetFid}`) || list[0];
-    if (matched && typeof onSelectSavedSpreadsheetWorkbook === 'function') {
-      await onSelectSavedSpreadsheetWorkbook(matched.workbook_id || matched.file_id);
+    const loadTargetId = (matched && (matched.workbook_id || matched.file_id)) || targetFid;
+
+    // Render Triggers Synced Files bar immediately so user can ALWAYS see & click/reload their synced Excel file(s)
+    renderSyncedFilesSwitcher(list, matched || null);
+
+    if (loadTargetId && typeof onSelectSavedSpreadsheetWorkbook === 'function') {
+      await onSelectSavedSpreadsheetWorkbook(loadTargetId);
+      const curWb = typeof currentSpreadsheetWorkbook !== 'undefined' ? currentSpreadsheetWorkbook : null;
+      const refreshedList = (typeof savedSpreadsheetsList !== 'undefined' && Array.isArray(savedSpreadsheetsList) && savedSpreadsheetsList.length)
+        ? savedSpreadsheetsList.filter((w) => {
+            const t = String((w && (w.title || w.name)) || '').trim().toLowerCase();
+            return t !== 'accounts.xlsx' && t !== 'accounts.xls' && t !== 'accounts';
+          })
+        : list;
+      renderSyncedFilesSwitcher(refreshedList, curWb || matched);
     } else if (typeof initSpreadsheetView === 'function') {
       initSpreadsheetView();
     }
-    renderSyncedFilesSwitcher(list, matched);
     await refreshRevisionCounts(true);
     state.spreadsheetBooted = true;
   }
@@ -803,6 +847,13 @@ function openExpandedSpreadsheetWindow(event) {
       if (ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
       if (typeof ssSelectedCells !== 'undefined' && ssSelectedCells && ssSelectedCells.size > 1) return;
       if (typeof ssEditingCellCoord !== 'undefined' && ssEditingCellCoord) return;
+
+      // Never open revision bubble if no real workbook is loaded yet
+      const meta = getActiveSheetMeta();
+      if (!meta.hasLoadedWorkbook) {
+        hideRevisionBubble();
+        return;
+      }
 
       const coord = String(td.getAttribute('data-coord') || '').toUpperCase();
       if (!coord) return;

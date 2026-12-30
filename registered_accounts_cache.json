@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-30 06:06:43 PM",
+  "updated_at": "2026-12-30 06:19:56 PM",
   "accounts": [
     {
       "first_name": "Ninong",
@@ -41,8 +41,16 @@
       "username": "rye_iso2_03005",
       "email": "rye_iso2_03005@example.com",
       "password": "scrypt$3899a2e8ebea74f138b916a3a7af2730$a5bbea7ba88752ef7d1b9373f3047a832bada8eea4c290d7eaba7a41020c86dc",
-      "created_at": "2026-12-30 06:06:43 PM",
       "row_number": 8
+    },
+    {
+      "first_name": "Ninong",
+      "last_name": "Rye",
+      "username": "rye_fix_96206",
+      "email": "rye_fix_96206@example.com",
+      "password": "scrypt$df1ef65a9fbf728a8089886150568820$92b5ee27a405296cfe84ed64913754a3465fcc18676f4316af473690af378026",
+      "created_at": "2026-12-30 06:19:56 PM",
+      "row_number": 9
     }
   ]
 }

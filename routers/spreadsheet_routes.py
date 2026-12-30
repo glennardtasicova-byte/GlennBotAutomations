@@ -3686,7 +3686,7 @@ async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdri
  def _sync_list():
   sp_store = _load_spreadsheets_store(force_cloud=False)
   # FAST PATH (<5ms): return workbooks immediately from RAM/PostgreSQL without blocking on Google Drive HTTP calls
-  if not force and not sync_gdrive:
+  if (not sync_gdrive) and (not force or portal_mode):
    raw_all = [
     w for w in list((sp_store or {}).get("workbooks") or [])
     if isinstance(w, dict) and not _is_unsaved_legacy_default_workbook(w)
@@ -3722,7 +3722,7 @@ async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdri
     "workbooks": filtered_wbs,
    }
   _load_files_vault_store(force_cloud=False)
-  if is_admin:
+  if is_admin and not portal_mode:
    all_scopes = _discover_all_admin_drive_scopes(include_gdrive=bool(force or sync_gdrive))
    combined_wbs: List[Dict[str, Any]] = []
    seen_wids: Set[str] = set()
@@ -3741,8 +3741,6 @@ async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdri
      if wid:
       seen_wids.add(wid)
      combined_wbs.append(_with_workbook_folder_meta(w))
-   if portal_mode:
-    combined_wbs = _ensure_portal_target_workbook_in_list(combined_wbs)
    return {
    "status": "success",
    "count": len(combined_wbs),
@@ -3833,16 +3831,19 @@ async def api_sync_single_spreadsheet(workbook_id: str, request: Request, force:
     for w in (SPREADSHEETS_STORE.get("workbooks") or [])
     if isinstance(w, dict) and _portal_can_access_workbook(w, owner_scope, is_admin, portal_mode)
    ]
+   if portal_mode:
+    all_wbs = _ensure_portal_target_workbook_in_list(all_wbs)
    if not target and portal_mode:
     from services.excel_portal_service import get_excel_portal_config
     pcfg = get_excel_portal_config()
-    pfid = str(pcfg.get("target_file_id") or "file_9e592f16f450")
-    if clean_id in (pfid, f"wb_{pfid}"):
+    synced_ids = list(pcfg.get("synced_file_ids") or [pcfg.get("target_file_id") or "file_9e592f16f450"])
+    matched_fid = next((fid for fid in synced_ids if clean_id in (fid, f"wb_{fid}")), "")
+    if matched_fid:
      target = {
-      "workbook_id": f"wb_{pfid}",
-      "file_id": pfid,
+      "workbook_id": f"wb_{matched_fid}",
+      "file_id": matched_fid,
       "owner_scope": "",
-      "title": "Excel Sync Test.xlsx",
+      "title": "Excel Sync Test.xlsx" if matched_fid == "file_9e592f16f450" else f"{matched_fid}.xlsx",
       "sheets": [{"id": "sheet_1", "name": "Sheet1", "row_count": 25, "col_count": 10, "cells": {}}],
      }
      return _with_workbook_folder_meta(target), all_wbs or [_with_workbook_folder_meta(target)], False
