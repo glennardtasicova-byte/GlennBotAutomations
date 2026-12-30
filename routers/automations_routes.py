@@ -3676,10 +3676,8 @@ async def api_get_automations_canvas_workflows(
  request: Request,
  include_executions: bool = True,
 ):
- """Returns all workflows saved in the In-Dashboard 'Automations' Canvas plus any imported n8n workflows."""
- from routers.internal_api_routes import _load_internal_api_state
+ """Returns ONLY workflows saved directly in the In-Dashboard 'Automations' Canvas (strictly independent from Internal API n8n cards)."""
  canvas_state = await run_in_threadpool(lambda: _load_automations_canvas_state(force_cloud=False))
- api_state = await run_in_threadpool(lambda: _load_internal_api_state(force_cloud=False))
  base_url = (get_dynamic_base_url(request=request, prefer_public=True) or "https://app.glennardtasico.com").rstrip("/")
  if "onrender.com" in base_url.lower():
   base_url = "https://app.glennardtasico.com"
@@ -3689,12 +3687,10 @@ async def api_get_automations_canvas_workflows(
  active_key_tok = _get_active_internal_api_key_token() if is_admin_viewer else ""
 
  raw_canvas_wfs = list(canvas_state.get("workflows") or [])
- raw_n8n_wfs = list(api_state.get("n8n_workflows") or [])
  wf_sig = "|".join([
   str(canvas_state.get("_loaded_mtime") or 0),
   str(len(raw_canvas_wfs)),
   ",".join(f"{w.get('id','')}:{w.get('updated_at','')}:{w.get('active','')}" for w in raw_canvas_wfs if isinstance(w, dict)),
-  str(len(raw_n8n_wfs)),
   live_base_api,
   "admin" if is_admin_viewer else "public",
   active_key_tok[:12],
@@ -3743,27 +3739,9 @@ async def api_get_automations_canvas_workflows(
    if healed_any_render_url:
     # Never block the GET dropdown response on a synchronous Cloudinary upload
     _schedule_debounced_automations_canvas_save(delay_seconds=0.8)
-   existing_ids = {str(w.get("id")) for w in canvas_wfs if isinstance(w, dict)}
-   existing_slots = {_canonical_automation_slot(w) for w in canvas_wfs if isinstance(w, dict) and _canonical_automation_slot(w)}
-   for n8n_w in raw_n8n_wfs:
-    if isinstance(n8n_w, dict) and isinstance(n8n_w.get("workflow_json"), dict) and n8n_w["workflow_json"].get("nodes"):
-     wid = str(n8n_w.get("id") or "")
-     wslot = _canonical_automation_slot(n8n_w)
-     if wslot and wslot in existing_slots:
-      continue
-     if wid and wid not in existing_ids:
-      patched = _auto_inject_credentials_into_workflow_json(n8n_w["workflow_json"], live_base_api)
-      canvas_wfs.append({
-      "id": wid,
-      "name": str(n8n_w.get("name") or patched.get("name") or "n8n Workflow"),
-      "active": bool(n8n_w.get("canvas_active", False)),
-      "events": n8n_w.get("events") or _analyze_n8n_workflow_json(patched).get("events") or {},
-      "detected_conditions": n8n_w.get("detected_conditions") or [],
-      "workflow_json": patched,
-      "updated_at": str(n8n_w.get("updated_at") or "")
-      })
-      if wslot:
-       existing_slots.add(wslot)
+   # Keep Automations Modal and Internal API (n8n) strictly independent:
+   # Never auto-inject Outbound n8n Webhook cards from INTERNAL_API_STATE["n8n_workflows"]
+   # into the Automations Modal dropdown.
    if not is_admin_viewer:
     redacted_wfs = []
     for wf_item in canvas_wfs:
