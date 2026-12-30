@@ -249,7 +249,8 @@ class ExcelPortalEndToEndTests(unittest.TestCase):
                  patch.object(spreadsheet_routes, "_load_files_vault_store", return_value={"files": []}), \
                  patch.object(spreadsheet_routes, "_save_spreadsheets_store"), \
                  patch.object(spreadsheet_routes, "_schedule_debounced_workbook_cloud_sync"), \
-                 patch.object(spreadsheet_routes, "is_gdrive_authorized", return_value=False):
+                 patch.object(spreadsheet_routes, "is_gdrive_authorized", return_value=False), \
+                 patch.object(eps, "get_allowed_portal_file_ids", return_value=["file_ut_del_01"]):
                 # 1) Desktop Excel deletes A5 and pushes full sheet with replace_sheet=True
                 r_del = spreadsheet_routes._update_spreadsheet_cells_sync({
                     "file_id": "file_ut_del_01",
@@ -361,6 +362,72 @@ class ExcelPortalEndToEndTests(unittest.TestCase):
                     self.assertTrue(pull_body.startswith("EMPTY\t"))
         finally:
             spreadsheet_routes.SPREADSHEETS_STORE["workbooks"] = orig_wbs
+
+    def test_07_per_cell_history_filter_and_triggers_synced_files_whitelist(self):
+        orig_cfg = eps.get_excel_portal_config()
+        reg_tok = settings_rbac_routes._create_dashboard_session_token(
+            role="registered", user_id="rye_filter", email="rye@example.test", display_name="Ninong Rye"
+        )
+        try:
+            # 1) Record revisions on two DIFFERENT cells (A5 and B2) of the same sheet
+            eps.record_cell_revisions(
+                file_id="file_ut_cell_iso",
+                workbook_id="wb_ut_cell_iso",
+                workbook_title="Iso Test.xlsx",
+                sheet_name="Sheet1",
+                changes=[("A5", "", "Only A5 Value"), ("B2", "", "Only B2 Value")],
+                editor={"user_id": "rye_filter", "display_name": "Ninong Rye", "edit_source": "excel_portal_web"},
+            )
+            req = _DummyRequest(headers={"x-glennbot-session": reg_tok})
+            res_a5 = asyncio.run(
+                epr.api_excel_portal_cell_history(req, file_id="file_ut_cell_iso", sheet_name="Sheet1", cell_coord="A5")
+            )
+            self.assertEqual(res_a5["status"], "success")
+            self.assertTrue(res_a5["revisions"])
+            self.assertTrue(all(r["cell_coord"] == "A5" for r in res_a5["revisions"]))
+
+            # Legacy alias ?cell=B2 also strictly filters to B2
+            res_b2 = asyncio.run(
+                epr.api_excel_portal_cell_history(req, file_id="file_ut_cell_iso", sheet_name="Sheet1", cell="B2")
+            )
+            self.assertTrue(res_b2["revisions"])
+            self.assertTrue(all(r["cell_coord"] == "B2" for r in res_b2["revisions"]))
+
+            # Empty cell coord returns [] instead of dumping all cells
+            res_empty = asyncio.run(
+                epr.api_excel_portal_cell_history(req, file_id="file_ut_cell_iso", sheet_name="Sheet1")
+            )
+            self.assertEqual(res_empty["revisions"], [])
+
+            # 2) Triggers synced_file_ids strictly controls which shared workbooks non-admin portal users see
+            eps.save_excel_portal_config(
+                target_file_id="file_allowed_1",
+                synced_file_ids=["file_allowed_1", "file_allowed_2"],
+                updated_by="admin",
+            )
+            wb_ok_1 = {"workbook_id": "wb_file_allowed_1", "file_id": "file_allowed_1", "owner_scope": "", "title": "Allowed 1.xlsx", "sheets": [{"id": "s1", "name": "Sheet1", "cells": {}}]}
+            wb_unlisted = {"workbook_id": "wb_unlisted", "file_id": "file_unlisted_999", "owner_scope": "", "title": "Secret Company Sheet.xlsx", "sheets": [{"id": "s1", "name": "Sheet1", "cells": {}}]}
+            orig_wbs = list(spreadsheet_routes.SPREADSHEETS_STORE.get("workbooks") or [])
+            try:
+                spreadsheet_routes.SPREADSHEETS_STORE["workbooks"] = [wb_ok_1, wb_unlisted]
+                with patch.object(spreadsheet_routes, "_load_spreadsheets_store", return_value={"workbooks": [wb_ok_1, wb_unlisted]}), \
+                     patch.object(spreadsheet_routes, "_load_files_vault_store", return_value={"files": []}), \
+                     patch.object(spreadsheet_routes, "_trigger_background_spreadsheets_gdrive_sync", return_value=False), \
+                     patch.object(spreadsheet_routes, "is_gdrive_authorized", return_value=False):
+                    req_list = _DummyRequest(headers={"x-glennbot-session": reg_tok, "x-excel-portal-mode": "1"})
+                    list_res = asyncio.run(spreadsheet_routes.api_list_spreadsheets(req_list, force=False, sync_gdrive=False))
+                    returned_fids = [str(w.get("file_id") or "") for w in (list_res.get("workbooks") or [])]
+                    self.assertIn("file_allowed_1", returned_fids)
+                    self.assertIn("file_allowed_2", returned_fids)
+                    self.assertNotIn("file_unlisted_999", returned_fids)
+            finally:
+                spreadsheet_routes.SPREADSHEETS_STORE["workbooks"] = orig_wbs
+        finally:
+            eps.save_excel_portal_config(
+                target_file_id=orig_cfg["target_file_id"],
+                synced_file_ids=orig_cfg["synced_file_ids"],
+                inactivity_timeout_seconds=orig_cfg["inactivity_timeout_seconds"],
+            )
 
 
 if __name__ == "__main__":

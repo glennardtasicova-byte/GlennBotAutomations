@@ -43,8 +43,13 @@ def _resolve_public_origin(request: Request) -> str:
 
 
 def _public_config_payload(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    target_fid = str(cfg.get("target_file_id") or DEFAULT_EXCEL_PORTAL_FILE_ID)
+    synced_ids = list(cfg.get("synced_file_ids") or [target_fid])
+    if target_fid and target_fid not in synced_ids:
+        synced_ids.insert(0, target_fid)
     return {
-        "target_file_id": str(cfg.get("target_file_id") or DEFAULT_EXCEL_PORTAL_FILE_ID),
+        "target_file_id": target_fid,
+        "synced_file_ids": synced_ids,
         "inactivity_timeout_seconds": int(cfg.get("inactivity_timeout_seconds") or 600),
         "sheet_password_configured": bool(cfg.get("sheet_password_configured")),
         "sheet_password_source": str(cfg.get("sheet_password_source") or "unset"),
@@ -58,7 +63,12 @@ async def render_excel_portal_page(request: Request, file_id: str = ""):
     cfg = await run_in_threadpool(get_excel_portal_config)
     base_url = _resolve_public_origin(request)
     sess = _get_session_user(request)
-    target_fid = str(file_id or cfg.get("target_file_id") or DEFAULT_EXCEL_PORTAL_FILE_ID).strip()
+    allowed_ids = list(cfg.get("synced_file_ids") or [cfg.get("target_file_id") or DEFAULT_EXCEL_PORTAL_FILE_ID])
+    req_fid = str(file_id or "").strip()
+    if req_fid and (req_fid in allowed_ids or _is_admin_session(sess)):
+        target_fid = req_fid
+    else:
+        target_fid = str(cfg.get("target_file_id") or allowed_ids[0] or DEFAULT_EXCEL_PORTAL_FILE_ID).strip()
     ctx = {
         "request": request,
         "portal_base_url": base_url,
@@ -424,23 +434,33 @@ async def api_excel_portal_cell_history(
     workbook_id: str = "",
     sheet_name: str = "Sheet1",
     cell_coord: str = "",
+    cell: str = "",
     limit: int = 40,
 ):
     sess = _get_session_user(request)
     if not sess:
         return JSONResponse(status_code=401, content={"status": "error", "message": "Sign in required."})
+    effective_coord = str(cell_coord or cell or "").strip().upper()
+    if not effective_coord:
+        return {
+            "status": "success",
+            "cell_coord": "",
+            "sheet_name": sheet_name,
+            "count": 0,
+            "revisions": [],
+        }
     revs = await run_in_threadpool(
         lambda: get_cell_revisions(
             file_id=file_id,
             workbook_id=workbook_id,
             sheet_name=sheet_name,
-            cell_coord=cell_coord,
+            cell_coord=effective_coord,
             limit=limit,
         )
     )
     return {
         "status": "success",
-        "cell_coord": str(cell_coord or "").strip().upper(),
+        "cell_coord": effective_coord,
         "sheet_name": sheet_name,
         "count": len(revs),
         "revisions": revs,
@@ -514,20 +534,29 @@ async def api_excel_portal_admin_overview(request: Request):
     base_url = _resolve_public_origin(request)
 
     def _run():
-        from routers.spreadsheet_routes import SPREADSHEETS_STORE, _load_spreadsheets_store
+        from routers.spreadsheet_routes import (
+            SPREADSHEETS_STORE,
+            _is_restricted_system_workbook,
+            _load_spreadsheets_store,
+        )
         cfg = get_excel_portal_config()
         active_sessions = list_active_portal_sessions()
         recent_revs = get_cell_revisions(file_id=cfg["target_file_id"], limit=25)
         wbs = list(SPREADSHEETS_STORE.get("workbooks") or (_load_spreadsheets_store() or {}).get("workbooks") or [])
-        wb_opts = [
-            {
-                "file_id": str(w.get("file_id") or ""),
+        wb_opts = []
+        seen_fids = set()
+        for w in wbs:
+            if not isinstance(w, dict) or _is_restricted_system_workbook(w):
+                continue
+            fid = str(w.get("file_id") or "").strip()
+            if not fid or fid in seen_fids:
+                continue
+            seen_fids.add(fid)
+            wb_opts.append({
+                "file_id": fid,
                 "workbook_id": str(w.get("workbook_id") or ""),
-                "title": str(w.get("title") or w.get("name") or "Workbook"),
-            }
-            for w in wbs
-            if isinstance(w, dict)
-        ]
+                "title": str(w.get("title") or w.get("name") or f"{fid}.xlsx"),
+            })
         return cfg, active_sessions, recent_revs, wb_opts
 
     cfg, active_sessions, recent_revs, wb_opts = await run_in_threadpool(_run)
@@ -553,9 +582,12 @@ async def api_excel_portal_admin_save_config(request: Request):
     if not isinstance(body, dict):
         body = {}
     updated_by = str(sess.get("email") or sess.get("user_id") or "admin")
+    raw_synced = body.get("synced_file_ids")
+    synced_arg = raw_synced if isinstance(raw_synced, list) else None
     saved_cfg = await run_in_threadpool(
         lambda: save_excel_portal_config(
             target_file_id=body.get("target_file_id"),
+            synced_file_ids=synced_arg,
             sheet_password=body.get("sheet_password"),
             clear_sheet_password=bool(body.get("clear_sheet_password", False)),
             inactivity_timeout_seconds=body.get("inactivity_timeout_seconds"),
@@ -591,17 +623,18 @@ async def api_excel_portal_admin_force_logout(request: Request):
 
 
 @router.get("/api/excel-portal/admin/vba-macro")
-async def api_excel_portal_admin_vba_macro(request: Request):
+async def api_excel_portal_admin_vba_macro(request: Request, file_id: str = ""):
     sess = _get_session_user(request)
     if not _is_admin_session(sess):
         return JSONResponse(status_code=403, content={"status": "error", "message": "Admin access required."})
     base_url = _resolve_public_origin(request)
     cfg = await run_in_threadpool(get_excel_portal_config)
-    vba_src = build_excel_vba_macro_source(base_url, cfg["target_file_id"])
+    chosen_fid = str(file_id or cfg["target_file_id"] or DEFAULT_EXCEL_PORTAL_FILE_ID).strip()
+    vba_src = build_excel_vba_macro_source(base_url, chosen_fid)
     return {
         "status": "success",
-        "file_id": cfg["target_file_id"],
-        "shareable_url": f"{base_url}/excel-portal",
+        "file_id": chosen_fid,
+        "shareable_url": f"{base_url}/excel-portal?file_id={chosen_fid}",
         "vba_code": vba_src,
     }
 

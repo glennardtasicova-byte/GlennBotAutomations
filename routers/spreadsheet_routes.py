@@ -3565,33 +3565,49 @@ def _portal_can_access_workbook(wb: Optional[Dict[str, Any]], owner_scope: str, 
  if _is_restricted_system_workbook(wb):
   return False
  wb_scope = _record_owner_scope(wb)
- if wb_scope == owner_scope:
-  return True
- if portal_mode and wb_scope == "":
-  return True
- return False
+ if portal_mode:
+  from services.excel_portal_service import get_allowed_portal_file_ids
+  allowed_ids = set(get_allowed_portal_file_ids())
+  wb_fid = str(wb.get("file_id") or "").strip()
+  wb_wid = str(wb.get("workbook_id") or "").strip()
+  is_whitelisted = (wb_fid in allowed_ids) or (wb_wid in allowed_ids) or any(wb_wid == f"wb_{aid}" for aid in allowed_ids)
+  return is_whitelisted and (wb_scope == "" or wb_scope == owner_scope)
+ return wb_scope == owner_scope
 
 def _ensure_portal_target_workbook_in_list(filtered_wbs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
  from services.excel_portal_service import get_excel_portal_config
  pcfg = get_excel_portal_config()
- pfid = str(pcfg.get("target_file_id") or "file_9e592f16f450").strip()
- if not pfid:
-  return filtered_wbs
- has_target = any(
-  str(w.get("file_id") or "") == pfid or str(w.get("workbook_id") or "") in (pfid, f"wb_{pfid}")
-  for w in filtered_wbs
-  if isinstance(w, dict)
- )
- if not has_target:
-  starter_wb = {
-   "workbook_id": f"wb_{pfid}",
-   "file_id": pfid,
-   "owner_scope": "",
-   "title": "Excel Sync Test.xlsx",
-   "sheets": [{"id": "sheet_1", "name": "Sheet1", "row_count": 25, "col_count": 10, "cells": {}}],
-  }
-  filtered_wbs.insert(0, _with_workbook_folder_meta(starter_wb))
- return filtered_wbs
+ target_fid = str(pcfg.get("target_file_id") or "file_9e592f16f450").strip()
+ synced_ids = list(pcfg.get("synced_file_ids") or [target_fid])
+ # In portal mode, only keep whitelisted files (in Triggers order) and inject starter entries if not yet synced to RAM
+ out_list: List[Dict[str, Any]] = []
+ for fid in synced_ids:
+  clean_fid = str(fid or "").strip()
+  if not clean_fid:
+   continue
+  matched = next(
+   (
+    w for w in filtered_wbs
+    if isinstance(w, dict) and (
+     str(w.get("file_id") or "") == clean_fid
+     or str(w.get("workbook_id") or "") in (clean_fid, f"wb_{clean_fid}")
+    )
+   ),
+   None,
+  )
+  if matched:
+   out_list.append(matched)
+  else:
+   starter_title = "Excel Sync Test.xlsx" if clean_fid == "file_9e592f16f450" else f"{clean_fid}.xlsx"
+   starter_wb = {
+    "workbook_id": f"wb_{clean_fid}",
+    "file_id": clean_fid,
+    "owner_scope": "",
+    "title": starter_title,
+    "sheets": [{"id": "sheet_1", "name": "Sheet1", "row_count": 25, "col_count": 10, "cells": {}}],
+   }
+   out_list.append(_with_workbook_folder_meta(starter_wb))
+ return out_list
 
 def _record_spreadsheet_save_revisions(
  existing_wb: Optional[Dict[str, Any]],
@@ -3725,6 +3741,8 @@ async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdri
      if wid:
       seen_wids.add(wid)
      combined_wbs.append(_with_workbook_folder_meta(w))
+   if portal_mode:
+    combined_wbs = _ensure_portal_target_workbook_in_list(combined_wbs)
    return {
    "status": "success",
    "count": len(combined_wbs),

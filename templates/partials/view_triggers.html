@@ -331,18 +331,39 @@
 
       <!-- CONFIG CONTROLS -->
       <div class="grid grid-cols-1 sm:grid-cols-12 gap-3.5 pt-1">
-       <div class="sm:col-span-5">
+       <div class="sm:col-span-8">
         <label for="triggers-xlp-sheet-pwd" class="block text-xs font-medium text-slate-300 mb-1.5">Protected Sheet Unlock Key (.xlsm Password)</label>
         <input id="triggers-xlp-sheet-pwd" type="password" autocomplete="new-password" placeholder="Enter sheet password to save (stored on server)" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400">
         <div id="triggers-xlp-key-hint" class="mt-1 text-[11px] text-slate-400">Delivered only to authenticated PC sessions; never embedded in browser HTML.</div>
        </div>
        <div class="sm:col-span-4">
-        <label for="triggers-xlp-file-id" class="block text-xs font-medium text-slate-300 mb-1.5">Default Target Workbook</label>
-        <input id="triggers-xlp-file-id" type="text" value="file_9e592f16f450" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-emerald-400">
-       </div>
-       <div class="sm:col-span-3">
         <label for="triggers-xlp-timeout-min" class="block text-xs font-medium text-slate-300 mb-1.5">Inactivity Logout (min)</label>
         <input id="triggers-xlp-timeout-min" type="number" min="1" max="120" step="1" value="10" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-emerald-400">
+       </div>
+      </div>
+
+      <!-- SYNCED EXCEL FILES MANAGER (Controls which Excel file(s) appear in /excel-portal) -->
+      <div class="border-t border-slate-800/80 pt-4 space-y-2.5">
+       <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+         <div class="text-xs font-medium text-white">Synced Excel Files (Shown in Excel Portal)</div>
+         <div class="text-[11px] text-slate-400 mt-0.5">Only the Excel files listed here can be opened in <code class="font-mono text-gb-cyan">/excel-portal</code> (the Select Spreadsheet dropdown is hidden from portal users).</div>
+        </div>
+       </div>
+
+       <div id="triggers-xlp-synced-files-list" class="divide-y divide-slate-800/80 border border-slate-800 rounded-lg bg-slate-950/60 text-xs">
+        <div class="px-3.5 py-3 text-slate-400">Loading synced Excel files...</div>
+       </div>
+
+       <div class="flex flex-wrap items-center gap-2 pt-0.5">
+        <select id="triggers-xlp-add-file-select" class="min-w-[200px] flex-1 px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-400">
+         <option value="">-- Choose an Excel file from Spread Sheet Modal --</option>
+        </select>
+        <input id="triggers-xlp-add-file-manual" type="text" placeholder="or paste file_id (e.g. file_9e592f16f450)" class="w-56 px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400">
+        <button type="button" id="triggers-xlp-add-file-btn" onclick="addExcelPortalSyncedFile()" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-emerald-500/50 text-xs font-semibold text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5">
+         <i class="fas fa-plus text-[10px]"></i>
+         <span>Add Excel File</span>
+        </button>
        </div>
       </div>
 
@@ -350,7 +371,7 @@
       <div class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-4">
        <button type="button" id="triggers-xlp-copy-vba-btn" onclick="copyExcelPortalVbaMacro()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-2">
         <i class="fas fa-code text-[11px] text-emerald-400"></i>
-        <span>Copy Desktop .xlsm VBA Macro</span>
+        <span>Copy Active .xlsm VBA Macro</span>
        </button>
        <button type="button" id="triggers-xlp-save-btn" onclick="saveExcelPortalAdminConfig()" class="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-2">
         <i class="fas fa-save text-[11px]"></i>

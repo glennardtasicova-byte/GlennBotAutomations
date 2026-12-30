@@ -40,8 +40,10 @@
    pointer-events: none;
    z-index: 6;
   }
-  /* Hide Expanded View button inside standalone /excel-portal since it is already full-screen */
-  #ep-workspace #btn-ss-expanded-view {
+  /* Hide Expanded View, Select Spreadsheet dropdown, and New Blank inside standalone /excel-portal (files are configured in Triggers Modal) */
+  #ep-workspace #btn-ss-expanded-view,
+  #ep-workspace #ss-saved-workbooks-select,
+  #ep-workspace button[onclick*="createNewBlankSpreadsheetWorkbook"] {
    display: none !important;
   }
  </style>
@@ -216,6 +218,9 @@
    </div>
   </header>
 
+  <!-- Optional Multi-File Tabs (ONLY shown when Admin lists 2+ synced Excel files in Triggers Modal) -->
+  <div id="ep-synced-files-bar" class="hidden glass-panel rounded-xl px-3 py-1.5 border border-slate-700/80 flex flex-wrap items-center gap-1.5 shrink-0"></div>
+
   <!-- EXACT SPREAD SHEET MODAL ENGINE (Identical UI, Formulas, Live 2-Way Sync, Sheet Tabs) -->
   <main class="flex-1 min-h-0 flex flex-col">
    {% include 'partials/view_spreadsheet.html' %}
@@ -259,7 +264,7 @@
  <script src="/static/js/timezone_utils.js?v=20261230_excel_portal_exact_v1"></script>
  <script src="/static/js/app_spreadsheet_formulas.js?v=20261230_excel_portal_exact_v1"></script>
  <script src="/static/js/spreadsheet_overflow.js?v=20261230_excel_portal_exact_v1"></script>
- <script src="/static/js/excel_portal_app.js?v=20261230_excel_portal_exact_v1"></script>
- <script src="/static/js/app_files_sheets_sms.js?v=20261230_excel_portal_exact_v1"></script>
+ <script src="/static/js/excel_portal_app.js?v=20261230_excel_portal_exact_v2"></script>
+ <script src="/static/js/app_files_sheets_sms.js?v=20261230_excel_portal_exact_v2"></script>
 </body>
 </html>

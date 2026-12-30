@@ -808,11 +808,120 @@
   await openTriggerWorkflowInAutomations(wfId, openExecutions);
  }
 
+ let _xlpSyncedFileIds = ['file_9e592f16f450'];
+ let _xlpTargetFileId = 'file_9e592f16f450';
+ let _xlpAvailableWorkbooks = [];
+ let _xlpShareBaseUrl = '';
+
+ function _xlpTitleForFileId(fid) {
+  const clean = String(fid || '').trim();
+  const found = _xlpAvailableWorkbooks.find(w => String(w.file_id || '') === clean);
+  if (found && found.title) return found.title;
+  if (clean === 'file_9e592f16f450') return 'Excel Sync Test.xlsx';
+  return clean ? `${clean}.xlsx` : 'Workbook.xlsx';
+ }
+
+ function renderExcelPortalSyncedFilesList() {
+  const box = document.getElementById('triggers-xlp-synced-files-list');
+  const sel = document.getElementById('triggers-xlp-add-file-select');
+  if (sel) {
+   const curVal = sel.value;
+   const opts = ['<option value="">-- Choose an Excel file from Spread Sheet Modal --</option>'];
+   _xlpAvailableWorkbooks.forEach(w => {
+    const fid = String(w.file_id || '').trim();
+    if (!fid) return;
+    const already = _xlpSyncedFileIds.includes(fid);
+    const title = escHtml(w.title || `${fid}.xlsx`);
+    opts.push(`<option value="${escHtml(fid)}" ${already ? 'disabled' : ''}>${title} [${escHtml(fid)}]${already ? ' (Already listed)' : ''}</option>`);
+   });
+   sel.innerHTML = opts.join('');
+   if (curVal && !_xlpSyncedFileIds.includes(curVal)) sel.value = curVal;
+  }
+  if (!box) return;
+  if (!_xlpSyncedFileIds.length) {
+   box.innerHTML = '<div class="px-3.5 py-3 text-slate-400">No synced Excel files added yet. Select a file below and click Add Excel File.</div>';
+   return;
+  }
+  const baseShare = _xlpShareBaseUrl || (window.location.origin + '/excel-portal');
+  box.innerHTML = _xlpSyncedFileIds.map(fid => {
+   const isDefault = fid === _xlpTargetFileId;
+   const title = escHtml(_xlpTitleForFileId(fid));
+   const safeFid = escHtml(fid);
+   const directUrl = `${baseShare}?file_id=${encodeURIComponent(fid)}`;
+   return `<div class="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+    <div class="min-w-0 flex items-center gap-2.5">
+     <i class="fas fa-file-excel text-emerald-400 shrink-0"></i>
+     <div class="min-w-0">
+      <div class="font-semibold text-white truncate flex items-center gap-2">
+       <span class="truncate">${title}</span>
+       ${isDefault ? '<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 shrink-0">ACTIVE DEFAULT</span>' : ''}
+      </div>
+      <div class="text-[11px] text-slate-400 font-mono truncate">${safeFid}</div>
+     </div>
+    </div>
+    <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+     ${isDefault ? '' : `<button type="button" onclick="setExcelPortalDefaultFile('${safeFid}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-emerald-500/20 border border-slate-700 hover:border-emerald-500/50 text-[11px] font-medium text-slate-200 hover:text-emerald-300 cursor-pointer">Set Active</button>`}
+     <button type="button" onclick="copyExcelPortalFileLink('${safeFid}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-gb-cyan cursor-pointer" title="Copy direct shareable portal URL for this file">Copy Link</button>
+     <a href="${escHtml(directUrl)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-200">Open</a>
+     <button type="button" onclick="copyExcelPortalVbaMacro('${safeFid}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-emerald-300 cursor-pointer" title="Copy .xlsm VBA Macro configured for this File ID">VBA</button>
+     ${_xlpSyncedFileIds.length > 1 ? `<button type="button" onclick="removeExcelPortalSyncedFile('${safeFid}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-rose-600/80 border border-slate-700 text-[11px] font-medium text-slate-300 hover:text-white cursor-pointer" title="Remove from Excel Portal sync list">Remove</button>` : ''}
+    </div>
+   </div>`;
+  }).join('');
+ }
+
+ function addExcelPortalSyncedFile() {
+  const sel = document.getElementById('triggers-xlp-add-file-select');
+  const man = document.getElementById('triggers-xlp-add-file-manual');
+  const picked = ((man && man.value.trim()) || (sel && sel.value.trim()) || '').trim();
+  if (!picked) {
+   showBoxFeedback('triggers-xlp-feedback', 'error', 'Choose an Excel file from the list or paste a File ID first.');
+   return;
+  }
+  if (!_xlpSyncedFileIds.includes(picked)) {
+   _xlpSyncedFileIds.push(picked);
+  }
+  if (!_xlpTargetFileId) _xlpTargetFileId = picked;
+  if (sel) sel.value = '';
+  if (man) man.value = '';
+  renderExcelPortalSyncedFilesList();
+  showBoxFeedback('triggers-xlp-feedback', 'success', `Added ${_xlpTitleForFileId(picked)} to the sync list. Click "Save Excel Portal Settings" to apply.`);
+ }
+
+ function setExcelPortalDefaultFile(fid) {
+  const clean = String(fid || '').trim();
+  if (!clean) return;
+  _xlpTargetFileId = clean;
+  if (!_xlpSyncedFileIds.includes(clean)) _xlpSyncedFileIds.unshift(clean);
+  renderExcelPortalSyncedFilesList();
+  showBoxFeedback('triggers-xlp-feedback', 'success', `Set ${_xlpTitleForFileId(clean)} as the Active Default file. Click "Save Excel Portal Settings" to apply.`);
+ }
+
+ function removeExcelPortalSyncedFile(fid) {
+  const clean = String(fid || '').trim();
+  if (_xlpSyncedFileIds.length <= 1) return;
+  _xlpSyncedFileIds = _xlpSyncedFileIds.filter(x => x !== clean);
+  if (_xlpTargetFileId === clean) {
+   _xlpTargetFileId = _xlpSyncedFileIds[0] || 'file_9e592f16f450';
+  }
+  renderExcelPortalSyncedFilesList();
+  showBoxFeedback('triggers-xlp-feedback', 'success', `Removed ${clean} from the sync list. Click "Save Excel Portal Settings" to apply.`);
+ }
+
+ function copyExcelPortalFileLink(fid) {
+  const baseShare = _xlpShareBaseUrl || (window.location.origin + '/excel-portal');
+  const url = `${baseShare}?file_id=${encodeURIComponent(fid)}`;
+  if (navigator.clipboard) {
+   navigator.clipboard.writeText(url).then(() => {
+    showBoxFeedback('triggers-xlp-feedback', 'success', 'Copied direct Excel Portal link: ' + url);
+   }).catch(() => {});
+  }
+ }
+
  async function loadExcelPortalAdminOverview() {
   const statusEl = document.getElementById('triggers-xlp-status-summary');
   const urlIn = document.getElementById('triggers-xlp-share-url');
   const openBtn = document.getElementById('triggers-xlp-open-url-btn');
-  const fileIn = document.getElementById('triggers-xlp-file-id');
   const minIn = document.getElementById('triggers-xlp-timeout-min');
   const keyHint = document.getElementById('triggers-xlp-key-hint');
   const sessBox = document.getElementById('triggers-xlp-sessions-list');
@@ -823,14 +932,24 @@
    if (!data || data.status !== 'success') return;
    const cfg = data.config || {};
    const shareUrl = data.shareable_url || (window.location.origin + '/excel-portal');
+   _xlpShareBaseUrl = shareUrl;
    if (urlIn) urlIn.value = shareUrl;
    if (openBtn) openBtn.href = shareUrl;
-   if (fileIn && document.activeElement !== fileIn) fileIn.value = cfg.target_file_id || 'file_9e592f16f450';
+   _xlpAvailableWorkbooks = Array.isArray(data.workbooks) ? data.workbooks : [];
+   _xlpTargetFileId = String(cfg.target_file_id || 'file_9e592f16f450').trim();
+   _xlpSyncedFileIds = Array.isArray(cfg.synced_file_ids) && cfg.synced_file_ids.length
+    ? cfg.synced_file_ids.map(x => String(x || '').trim()).filter(Boolean)
+    : [_xlpTargetFileId];
+   if (!_xlpSyncedFileIds.includes(_xlpTargetFileId)) {
+    _xlpSyncedFileIds.unshift(_xlpTargetFileId);
+   }
+   renderExcelPortalSyncedFilesList();
+
    if (minIn && document.activeElement !== minIn) minIn.value = String(Math.max(1, Math.round(Number(cfg.inactivity_timeout_seconds || 600) / 60)));
    const activeList = Array.isArray(data.active_sessions) ? data.active_sessions : [];
    if (statusEl) {
     const keyState = cfg.sheet_password_configured ? 'Unlock Key Ready' : 'Unlock Key Not Set';
-    statusEl.textContent = `${keyState} · ${activeList.length} active PC${activeList.length === 1 ? '' : 's'}`;
+    statusEl.textContent = `${keyState} · ${_xlpSyncedFileIds.length} synced file${_xlpSyncedFileIds.length === 1 ? '' : 's'} · ${activeList.length} active PC${activeList.length === 1 ? '' : 's'}`;
    }
    if (keyHint) {
     if (cfg.sheet_password_configured) {
@@ -864,11 +983,11 @@
 
  async function saveExcelPortalAdminConfig() {
   const pwdIn = document.getElementById('triggers-xlp-sheet-pwd');
-  const fileIn = document.getElementById('triggers-xlp-file-id');
   const minIn = document.getElementById('triggers-xlp-timeout-min');
   const btn = document.getElementById('triggers-xlp-save-btn');
   const payload = {
-   target_file_id: fileIn ? fileIn.value.trim() : 'file_9e592f16f450',
+   target_file_id: _xlpTargetFileId || (_xlpSyncedFileIds[0] || 'file_9e592f16f450'),
+   synced_file_ids: _xlpSyncedFileIds.length ? _xlpSyncedFileIds : ['file_9e592f16f450'],
    inactivity_timeout_seconds: Math.max(60, Math.min(7200, (parseInt((minIn && minIn.value) || '10', 10) || 10) * 60)),
   };
   if (pwdIn && pwdIn.value.trim()) {
@@ -888,7 +1007,7 @@
     return;
    }
    if (pwdIn) pwdIn.value = '';
-   showBoxFeedback('triggers-xlp-feedback', 'success', 'Excel Access Portal settings & unlock key saved to server!');
+   showBoxFeedback('triggers-xlp-feedback', 'success', 'Excel Access Portal settings & synced Excel files list saved!');
    await loadExcelPortalAdminOverview();
   } catch (err) {
    showBoxFeedback('triggers-xlp-feedback', 'error', 'Save failed: ' + (err.message || err));
@@ -907,9 +1026,10 @@
   }
  }
 
- async function copyExcelPortalVbaMacro() {
+ async function copyExcelPortalVbaMacro(specificFileId) {
   try {
-   const res = await fetch('/api/excel-portal/admin/vba-macro', { credentials: 'include', cache: 'no-store' });
+   const q = specificFileId ? `?file_id=${encodeURIComponent(specificFileId)}` : '';
+   const res = await fetch(`/api/excel-portal/admin/vba-macro${q}`, { credentials: 'include', cache: 'no-store' });
    const data = await res.json();
    if (!res.ok || !data || !data.vba_code) {
     showBoxFeedback('triggers-xlp-feedback', 'error', (data && data.message) || 'Could not generate VBA macro.');
@@ -917,7 +1037,7 @@
    }
    if (navigator.clipboard) {
     await navigator.clipboard.writeText(data.vba_code);
-    showBoxFeedback('triggers-xlp-feedback', 'success', 'Copied Desktop .xlsm VBA Macro! Paste into a Standard Module + the 3 hooks into ThisWorkbook.');
+    showBoxFeedback('triggers-xlp-feedback', 'success', `Copied Desktop .xlsm VBA Macro for ${data.file_id}! Paste into modGlennBotSync, set GBP_API_KEY, and Save.`);
    }
   } catch (err) {
    showBoxFeedback('triggers-xlp-feedback', 'error', 'Copy VBA failed: ' + (err.message || err));
@@ -945,6 +1065,10 @@
  window.loadTriggersConfig = loadTriggersConfig;
  window.loadExcelPortalAdminOverview = loadExcelPortalAdminOverview;
  window.saveExcelPortalAdminConfig = saveExcelPortalAdminConfig;
+ window.addExcelPortalSyncedFile = addExcelPortalSyncedFile;
+ window.setExcelPortalDefaultFile = setExcelPortalDefaultFile;
+ window.removeExcelPortalSyncedFile = removeExcelPortalSyncedFile;
+ window.copyExcelPortalFileLink = copyExcelPortalFileLink;
  window.copyExcelPortalShareUrl = copyExcelPortalShareUrl;
  window.copyExcelPortalVbaMacro = copyExcelPortalVbaMacro;
  window.forceLogoutExcelPortalSession = forceLogoutExcelPortalSession;

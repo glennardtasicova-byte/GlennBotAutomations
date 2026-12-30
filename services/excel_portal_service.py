@@ -100,6 +100,23 @@ def ensure_excel_portal_tables() -> None:
         _EXCEL_PORTAL_TABLES_READY = True
 
 
+def _normalize_synced_file_ids(raw_list: Any, default_fid: str = "") -> List[str]:
+    out: List[str] = []
+    seen = set()
+    items = raw_list if isinstance(raw_list, list) else []
+    for item in items:
+        fid = str(item or "").strip()[:120]
+        if fid and fid not in seen:
+            seen.add(fid)
+            out.append(fid)
+    clean_def = str(default_fid or "").strip()[:120]
+    if clean_def and clean_def not in seen:
+        out.insert(0, clean_def)
+    if not out:
+        out.append(DEFAULT_EXCEL_PORTAL_FILE_ID)
+    return out
+
+
 def get_excel_portal_config() -> Dict[str, Any]:
     saved = db_load_kv_state(EXCEL_PORTAL_CONFIG_KV_KEY)
     saved_dict = saved if isinstance(saved, dict) else {}
@@ -107,6 +124,9 @@ def get_excel_portal_config() -> Dict[str, Any]:
     db_pwd = str(saved_dict.get("sheet_password") or "").strip()
     effective_pwd = env_pwd or db_pwd
     target_file_id = str(saved_dict.get("target_file_id") or DEFAULT_EXCEL_PORTAL_FILE_ID).strip() or DEFAULT_EXCEL_PORTAL_FILE_ID
+    synced_file_ids = _normalize_synced_file_ids(saved_dict.get("synced_file_ids"), default_fid=target_file_id)
+    if target_file_id not in synced_file_ids:
+        target_file_id = synced_file_ids[0]
     try:
         timeout_sec = int(saved_dict.get("inactivity_timeout_seconds") or DEFAULT_INACTIVITY_TIMEOUT_SECONDS)
     except Exception:
@@ -114,12 +134,18 @@ def get_excel_portal_config() -> Dict[str, Any]:
     timeout_sec = max(60, min(timeout_sec, 7200))
     return {
         "target_file_id": target_file_id,
+        "synced_file_ids": synced_file_ids,
         "inactivity_timeout_seconds": timeout_sec,
         "sheet_password_configured": bool(effective_pwd),
         "sheet_password_source": "env" if env_pwd else ("admin_saved" if db_pwd else "unset"),
         "updated_at": str(saved_dict.get("updated_at") or ""),
         "_effective_sheet_password": effective_pwd,
     }
+
+
+def get_allowed_portal_file_ids() -> List[str]:
+    cfg = get_excel_portal_config()
+    return list(cfg.get("synced_file_ids") or [cfg.get("target_file_id") or DEFAULT_EXCEL_PORTAL_FILE_ID])
 
 
 def get_configured_sheet_password() -> str:
@@ -129,6 +155,7 @@ def get_configured_sheet_password() -> str:
 def save_excel_portal_config(
     *,
     target_file_id: Optional[str] = None,
+    synced_file_ids: Optional[List[str]] = None,
     sheet_password: Optional[str] = None,
     clear_sheet_password: bool = False,
     inactivity_timeout_seconds: Optional[int] = None,
@@ -140,6 +167,18 @@ def save_excel_portal_config(
         cfg["target_file_id"] = str(target_file_id).strip()[:120]
     elif not cfg.get("target_file_id"):
         cfg["target_file_id"] = DEFAULT_EXCEL_PORTAL_FILE_ID
+
+    if synced_file_ids is not None:
+        norm_list = _normalize_synced_file_ids(synced_file_ids, default_fid=cfg["target_file_id"])
+        # If target_file_id was explicitly removed from synced_file_ids (and caller didn't pass a new target_file_id), pick first item
+        raw_clean = [str(x or "").strip()[:120] for x in synced_file_ids if str(x or "").strip()]
+        if raw_clean and cfg["target_file_id"] not in raw_clean:
+            cfg["target_file_id"] = raw_clean[0]
+            norm_list = _normalize_synced_file_ids(raw_clean, default_fid=cfg["target_file_id"])
+        cfg["synced_file_ids"] = norm_list
+    else:
+        cfg["synced_file_ids"] = _normalize_synced_file_ids(cfg.get("synced_file_ids"), default_fid=cfg["target_file_id"])
+
     if clear_sheet_password:
         cfg["sheet_password"] = ""
     elif sheet_password is not None and str(sheet_password).strip():

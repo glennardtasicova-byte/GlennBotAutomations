@@ -69,6 +69,7 @@ function openExpandedSpreadsheetWindow(event) {
     revisionCounts: {},
     lastRevFetchKey: '',
     lastRevFetchTs: 0,
+    revReqSeq: 0,
     spreadsheetBooted: false,
   };
 
@@ -376,21 +377,24 @@ function openExpandedSpreadsheetWindow(event) {
       listEl.innerHTML = '<div class="py-4 text-center text-slate-400"><i class="fas fa-circle-notch fa-spin mr-1.5 text-gb-cyan"></i>Loading cell history...</div>';
     }
 
+    const reqSeq = ++state.revReqSeq;
     try {
       const q = new URLSearchParams({
         file_id: meta.fileId || '',
         workbook_id: meta.workbookId || '',
         sheet_name: meta.sheetName || 'Sheet1',
-        cell: cleanCoord,
+        cell_coord: cleanCoord,
         limit: '30',
       });
       const res = await fetch(`/api/excel-portal/cell-history?${q.toString()}`, {
         headers: apiHeaders(),
         cache: 'no-store',
       });
-      if (!res.ok) return;
+      if (!res.ok || reqSeq !== state.revReqSeq) return;
       const data = await res.json();
-      const revs = Array.isArray(data.revisions) ? data.revisions : [];
+      if (reqSeq !== state.revReqSeq) return;
+      const rawRevs = Array.isArray(data.revisions) ? data.revisions : [];
+      const revs = rawRevs.filter((rv) => String((rv && rv.cell_coord) || '').trim().toUpperCase() === cleanCoord);
       if (countEl) countEl.textContent = `${revs.length} rev${revs.length === 1 ? '' : 's'}`;
       if (!listEl) return;
       if (revs.length === 0) {
@@ -432,6 +436,41 @@ function openExpandedSpreadsheetWindow(event) {
     }
   }
 
+  function renderSyncedFilesSwitcher(list, activeWorkbook) {
+    const bar = document.getElementById('ep-synced-files-bar');
+    if (!bar) return;
+    if (!Array.isArray(list) || list.length <= 1) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+    const activeFid = String((activeWorkbook && activeWorkbook.file_id) || '').trim();
+    const activeWid = String((activeWorkbook && activeWorkbook.workbook_id) || '').trim();
+    bar.innerHTML = `<span class="text-[10px] uppercase tracking-wider text-slate-400 font-bold mr-1">Synced Files:</span>` + list.map((w) => {
+      const fid = String(w.file_id || '').trim();
+      const wid = String(w.workbook_id || fid).trim();
+      const title = escapeHTML(w.title || w.name || `${fid}.xlsx`);
+      const isAct = (fid && fid === activeFid) || (wid && wid === activeWid);
+      return `<button type="button" data-ep-wb="${escapeHTML(wid)}" class="ep-wb-tab px-2.5 py-1 rounded-lg text-xs font-semibold transition-all ${
+        isAct
+          ? 'bg-emerald-500/20 border border-emerald-400/60 text-emerald-300'
+          : 'bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300'
+      }"><i class="fas fa-file-excel mr-1.5 text-[10px]"></i>${title}</button>`;
+    }).join('');
+    bar.classList.remove('hidden');
+    bar.querySelectorAll('button.ep-wb-tab').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const targetWid = btn.getAttribute('data-ep-wb');
+        if (!targetWid || typeof onSelectSavedSpreadsheetWorkbook !== 'function') return;
+        hideRevisionBubble();
+        await onSelectSavedSpreadsheetWorkbook(targetWid);
+        const curWb = typeof currentSpreadsheetWorkbook !== 'undefined' ? currentSpreadsheetWorkbook : null;
+        renderSyncedFilesSwitcher(list, curWb);
+        await refreshRevisionCounts(true);
+      });
+    });
+  }
+
   async function bootSpreadSheetEngineForPortal() {
     const viewEl = document.getElementById('view-spreadsheet');
     if (viewEl) viewEl.classList.remove('hidden');
@@ -454,6 +493,7 @@ function openExpandedSpreadsheetWindow(event) {
     } else if (typeof initSpreadsheetView === 'function') {
       initSpreadsheetView();
     }
+    renderSyncedFilesSwitcher(list, matched);
     await refreshRevisionCounts(true);
     state.spreadsheetBooted = true;
   }
