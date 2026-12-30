@@ -1033,6 +1033,29 @@
   }
  }
 
+ async function _xlpWriteClipboardText(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+   try {
+    await navigator.clipboard.writeText(text);
+    return true;
+   } catch (e) {}
+  }
+  try {
+   const ta = document.createElement('textarea');
+   ta.value = text;
+   ta.setAttribute('readonly', '');
+   ta.style.position = 'fixed';
+   ta.style.opacity = '0';
+   document.body.appendChild(ta);
+   ta.select();
+   const ok = document.execCommand('copy');
+   document.body.removeChild(ta);
+   return !!ok;
+  } catch (e) {
+   return false;
+  }
+ }
+
  async function copyExcelPortalVbaMacro(specificFileId) {
   try {
    const q = specificFileId ? `?file_id=${encodeURIComponent(specificFileId)}` : '';
@@ -1042,12 +1065,25 @@
     showBoxFeedback('triggers-xlp-feedback', 'error', (data && data.message) || 'Could not generate VBA macro.');
     return;
    }
-   if (navigator.clipboard) {
-    await navigator.clipboard.writeText(data.vba_code);
-    showBoxFeedback('triggers-xlp-feedback', 'success', `Copied Desktop .xlsm VBA Macro for ${data.file_id}! Paste into modGlennBotSync, set GBP_API_KEY, and Save.`);
-   }
+   await _xlpWriteClipboardText(data.vba_code);
+   showBoxFeedback('triggers-xlp-feedback', 'success', `Copied Desktop .xlsm VBA Macro for ${data.file_id}! Paste into modGlennBotSync, set GBP_API_KEY, and Save.`);
   } catch (err) {
    showBoxFeedback('triggers-xlp-feedback', 'error', 'Copy VBA failed: ' + (err.message || err));
+  }
+ }
+
+ async function copyExcelPortalThisWorkbookCode() {
+  try {
+   const res = await fetch('/api/excel-portal/admin/vba-macro', { credentials: 'include', cache: 'no-store' });
+   const data = await res.json();
+   if (!res.ok || !data || !data.this_workbook_vba) {
+    showBoxFeedback('triggers-xlp-feedback', 'error', (data && data.message) || 'Could not load ThisWorkbook VBA code.');
+    return;
+   }
+   await _xlpWriteClipboardText(data.this_workbook_vba);
+   showBoxFeedback('triggers-xlp-feedback', 'success', 'Copied ThisWorkbook VBA Code! In Excel VBA (Alt+F11), double-click "ThisWorkbook", press Ctrl+A, Paste, and Ctrl+S.');
+  } catch (err) {
+   showBoxFeedback('triggers-xlp-feedback', 'error', 'Copy ThisWorkbook failed: ' + (err.message || err));
   }
  }
 
@@ -1129,6 +1165,7 @@
  window.copyExcelPortalFileLink = copyExcelPortalFileLink;
  window.copyExcelPortalShareUrl = copyExcelPortalShareUrl;
  window.copyExcelPortalVbaMacro = copyExcelPortalVbaMacro;
+ window.copyExcelPortalThisWorkbookCode = copyExcelPortalThisWorkbookCode;
  window.clearExcelPortalRevisionHistory = clearExcelPortalRevisionHistory;
  window.forceLogoutExcelPortalSession = forceLogoutExcelPortalSession;
  window.resetAsmrDefaultPrompt = resetAsmrDefaultPrompt;

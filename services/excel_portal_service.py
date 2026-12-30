@@ -926,7 +926,7 @@ def build_excel_vba_macro_source(base_url: str, file_id: str = DEFAULT_EXCEL_POR
         "' WHERE TO PASTE (2 STEPS ONLY):",
         "' 1. Open `modGlennBotSync` (Standard Module), press Ctrl+A, and paste ALL of this code.",
         "' 2. Paste your GlennBot Internal API Key into GBP_API_KEY below (never hardcode your sheet password!).",
-        "' 3. Keep your existing `ThisWorkbook` as-is -> Debug -> Compile VBAProject -> Ctrl+S!",
+        "' 3. Paste the `ThisWorkbook` event code (via 'Copy ThisWorkbook Code' button in Triggers Modal) into `ThisWorkbook` -> Debug -> Compile VBAProject -> Ctrl+S!",
         "' ==============================================================================",
         "Option Explicit",
         "",
@@ -1356,5 +1356,49 @@ def build_excel_vba_macro_source(base_url: str, file_id: str = DEFAULT_EXCEL_POR
         "    If endQ = 0 Then Exit Function",
         "    GBP_ExtractJsonString = Mid(jsonText, startQ + 1, endQ - startQ - 1)",
         "End Function",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def build_excel_thisworkbook_vba_source() -> str:
+    """
+    Generate the exact `ThisWorkbook` VBA event hook code required in every
+    `.xlsm` workbook alongside `modGlennBotSync` (Standard Module).
+    """
+    lines = [
+        "' ==============================================================================",
+        "' GlennBot `ThisWorkbook` Event Hooks",
+        "' WHERE TO PASTE: Excel VBA Editor (Alt+F11) -> Double-click `ThisWorkbook` -> Ctrl+A -> Paste -> Ctrl+S",
+        "' Works together with `modGlennBotSync` (Copy Active .xlsm VBA Macro / per-file VBA button).",
+        "' ==============================================================================",
+        "Option Explicit",
+        "",
+        "Private Sub Workbook_Open()",
+        "    ' Pull latest changes mula sa GlennBot Spread Sheet pagkabukas at start auto-unlock polling",
+        "    SyncNow",
+        "End Sub",
+        "",
+        "Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)",
+        "    If gIsSyncing Then Exit Sub",
+        '    If StrComp(Sh.Name, "_GB_SyncState", vbTextCompare) = 0 Then Exit Sub',
+        "    ScheduleDebouncedPush",
+        "End Sub",
+        "",
+        "Private Sub Workbook_NewSheet(ByVal Sh As Object)",
+        "    If gIsSyncing Then Exit Sub",
+        '    If StrComp(Sh.Name, "_GB_SyncState", vbTextCompare) = 0 Then Exit Sub',
+        "    ScheduleDebouncedPush",
+        "End Sub",
+        "",
+        "Private Sub Workbook_BeforeSave(ByVal SaveAsUI As Boolean, Cancel As Boolean)",
+        "    If Not gIsSyncing Then",
+        '        SyncWorkbookWithGlennBot "SAVE", False',
+        "    End If",
+        "End Sub",
+        "",
+        "Private Sub Workbook_BeforeClose(Cancel As Boolean)",
+        "    CancelScheduledTimers",
+        "    Application.StatusBar = False",
+        "End Sub",
     ]
     return "\n".join(lines) + "\n"

@@ -11,6 +11,7 @@ from services.excel_portal_service import (
     DEFAULT_EXCEL_PORTAL_FILE_ID,
     MAX_CELL_REVISIONS_PER_CELL,
     bind_portal_session_pc,
+    build_excel_thisworkbook_vba_source,
     build_excel_vba_macro_source,
     check_desktop_excel_unlock,
     clear_cell_revisions,
@@ -665,11 +666,13 @@ async def api_excel_portal_admin_vba_macro(request: Request, file_id: str = ""):
     cfg = await run_in_threadpool(get_excel_portal_config)
     chosen_fid = str(file_id or cfg["target_file_id"] or DEFAULT_EXCEL_PORTAL_FILE_ID).strip()
     vba_src = build_excel_vba_macro_source(base_url, chosen_fid)
+    this_wb_src = build_excel_thisworkbook_vba_source()
     return {
         "status": "success",
         "file_id": chosen_fid,
         "shareable_url": f"{base_url}/excel-portal?file_id={chosen_fid}",
         "vba_code": vba_src,
+        "this_workbook_vba": this_wb_src,
     }
 
 

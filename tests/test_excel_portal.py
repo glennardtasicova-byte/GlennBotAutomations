@@ -195,6 +195,33 @@ class ExcelPortalEndToEndTests(unittest.TestCase):
         self.assertIn("c.ClearContents", vba)
         self.assertIn("gLastSyncedHash", vba)
 
+        # ThisWorkbook event hooks code is generated and returned by the admin VBA endpoint
+        this_wb = eps.build_excel_thisworkbook_vba_source()
+        self.assertIn("Option Explicit", this_wb)
+        self.assertIn("Private Sub Workbook_Open()", this_wb)
+        self.assertIn("SyncNow", this_wb)
+        self.assertIn("Private Sub Workbook_SheetChange(", this_wb)
+        self.assertIn("Private Sub Workbook_NewSheet(", this_wb)
+        self.assertIn("ScheduleDebouncedPush", this_wb)
+        self.assertIn("Private Sub Workbook_BeforeSave(", this_wb)
+        self.assertIn('SyncWorkbookWithGlennBot "SAVE", False', this_wb)
+        self.assertIn("Private Sub Workbook_BeforeClose(", this_wb)
+        self.assertIn("CancelScheduledTimers", this_wb)
+
+        admin_email = settings_rbac_routes._get_live_env_auth_config()["admin_email"]
+        adm_tok = settings_rbac_routes._create_dashboard_session_token(
+            role="admin", user_id="admin_vba_ut", email=admin_email, display_name="Admin"
+        )
+        vba_res = asyncio.run(
+            epr.api_excel_portal_admin_vba_macro(
+                _DummyRequest(headers={"x-glennbot-session": adm_tok}),
+                file_id="file_9e592f16f450",
+            )
+        )
+        self.assertEqual(vba_res["status"], "success")
+        self.assertIn("Private Sub Workbook_Open()", vba_res["this_workbook_vba"])
+        self.assertIn("Private Sub Workbook_BeforeClose(", vba_res["this_workbook_vba"])
+
         # pull-snapshot rejects unauthorized requests (401)
         res_pull_unauth = asyncio.run(epr.api_v1_excel_portal_pull_snapshot(_DummyRequest()))
         self.assertEqual(res_pull_unauth.status_code, 401)
