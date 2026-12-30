@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
 
 from core.config import BASE_DIR, get_dynamic_base_url
@@ -642,3 +642,72 @@ async def api_v1_excel_portal_session_logout(request: Request):
         "closed_sessions": closed,
         "reason": reason,
     }
+
+
+@router.get("/api/v1/excel-portal/pull-snapshot")
+async def api_v1_excel_portal_pull_snapshot(request: Request, file_id: str = ""):
+    """
+    Lightweight TSV workbook snapshot for Desktop Excel (.xlsm) VBA `SyncNow` pull.
+    Requires a valid Internal API Key (`X-API-Key`).
+    Format:
+      OK\\t<file_id>\\t<title>
+      SHEET\\t<sheet_name>
+      CELL\\t<sheet_name>\\t<coord>\\t<escaped_value>
+    """
+    from routers.internal_api_routes import _verify_internal_api_key
+    key_obj = _verify_internal_api_key(request)
+    if not key_obj:
+        return PlainTextResponse("ERROR\tUnauthorized", status_code=401)
+
+    def _build_tsv() -> str:
+        from routers.spreadsheet_routes import (
+            SPREADSHEETS_STORE,
+            _find_workbook_by_query,
+            _load_spreadsheets_store,
+            _record_owner_scope,
+            _sync_spreadsheets_with_gdrive_and_vault,
+        )
+        cfg = get_excel_portal_config()
+        target_q = str(file_id or cfg["target_file_id"] or DEFAULT_EXCEL_PORTAL_FILE_ID).strip()
+        try:
+            workbooks, _ = _sync_spreadsheets_with_gdrive_and_vault(
+                force_gdrive_check=False,
+                target_id=target_q,
+                owner_scope="",
+            )
+        except Exception:
+            workbooks = list((_load_spreadsheets_store(force_cloud=False) or {}).get("workbooks") or [])
+        if not workbooks:
+            workbooks = list(SPREADSHEETS_STORE.get("workbooks") or [])
+        workbooks = [
+            w for w in workbooks
+            if isinstance(w, dict) and (_record_owner_scope(w) == "" or str(w.get("file_id") or "") == target_q)
+        ]
+        target_wb = _find_workbook_by_query(workbooks, target_q) if workbooks else None
+        if not target_wb:
+            return f"EMPTY\t{target_q}\tNotFound\n"
+
+        def _esc(val: Any) -> str:
+            s = "" if val is None else str(val)
+            return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "").replace("\n", "\\n")
+
+        out_lines = [f"OK\t{_esc(target_wb.get('file_id') or target_q)}\t{_esc(target_wb.get('title') or '')}"]
+        for sh in (target_wb.get("sheets") or []):
+            sname = str(sh.get("name") or "").strip()
+            if not sname or sname.lower() == "_gb_syncstate":
+                continue
+            out_lines.append(f"SHEET\t{_esc(sname)}")
+            cells = sh.get("cells") or {}
+            if isinstance(cells, dict):
+                for coord, raw_v in cells.items():
+                    c_str = str(coord or "").strip().upper()
+                    if not c_str:
+                        continue
+                    v_str = "" if raw_v is None else str(raw_v)
+                    if v_str == "":
+                        continue
+                    out_lines.append(f"CELL\t{_esc(sname)}\t{c_str}\t{_esc(v_str)}")
+        return "\n".join(out_lines) + "\n"
+
+    tsv_body = await run_in_threadpool(_build_tsv)
+    return PlainTextResponse(tsv_body, media_type="text/plain; charset=utf-8")

@@ -176,15 +176,43 @@ class ExcelPortalEndToEndTests(unittest.TestCase):
         )
         self.assertEqual(res_forbid.status_code, 403)
 
-        # VBA macro never hardcodes the sheet password and never collides with existing GLENNBOT_* sync constants
+        # VBA macro never hardcodes the sheet password and includes all ThisWorkbook compatibility entry points
         vba = eps.build_excel_vba_macro_source("https://app.glennardtasico.com", "file_9e592f16f450")
         self.assertIn("/api/v1/excel-portal/session-check", vba)
         self.assertIn("/api/v1/excel-portal/session-logout", vba)
+        self.assertIn("/api/v1/excel-portal/pull-snapshot", vba)
         self.assertNotIn("UnitTest_Unlock_Key_2026", vba)
         self.assertNotIn("Public Const GLENNBOT_FILE_ID", vba)
         self.assertNotIn("Public Const GLENNBOT_API_KEY", vba)
         self.assertIn("Private Const GBP_FILE_ID", vba)
         self.assertIn("_GB_SyncState", vba)
+        self.assertIn("Public gIsSyncing As Boolean", vba)
+        self.assertIn("Public Sub SyncNow()", vba)
+        self.assertIn("Public Sub ScheduleDebouncedPush()", vba)
+        self.assertIn("Public Sub SyncWorkbookWithGlennBot(", vba)
+        self.assertIn("Public Sub CancelScheduledTimers()", vba)
+
+        # pull-snapshot rejects unauthorized requests (401)
+        res_pull_unauth = asyncio.run(epr.api_v1_excel_portal_pull_snapshot(_DummyRequest()))
+        self.assertEqual(res_pull_unauth.status_code, 401)
+
+        # pull-snapshot returns clean TSV lines when authenticated
+        fake_wb = {
+            "workbook_id": "wb_ut_pull_01",
+            "file_id": "file_ut_pull_01",
+            "title": "Pull Test.xlsx",
+            "sheets": [{"id": "s1", "name": "Sheet1", "cells": {"A1": "Header", "B2": "Line1\nLine2"}}],
+        }
+        with patch("routers.internal_api_routes._verify_internal_api_key", return_value={"id": "k1"}), \
+             patch.object(spreadsheet_routes, "_sync_spreadsheets_with_gdrive_and_vault", return_value=([fake_wb], False)):
+            res_pull_ok = asyncio.run(
+                epr.api_v1_excel_portal_pull_snapshot(_DummyRequest(), file_id="file_ut_pull_01")
+            )
+            self.assertEqual(res_pull_ok.status_code, 200)
+            body_text = res_pull_ok.body.decode("utf-8")
+            self.assertIn("OK\tfile_ut_pull_01\tPull Test.xlsx", body_text)
+            self.assertIn("SHEET\tSheet1", body_text)
+            self.assertIn("CELL\tSheet1\tB2\tLine1\\nLine2", body_text)
 
 
 if __name__ == "__main__":
