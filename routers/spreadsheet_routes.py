@@ -3555,7 +3555,28 @@ def _compute_portal_workbook_hash(wb: Optional[Dict[str, Any]]) -> str:
     v = cells_raw[k]
     if v is not None and str(v) != "":
      clean_cells[str(k).upper()] = str(v)
-  sheets_canon.append({"name": sname, "cells": clean_cells})
+  clean_styles = normalize_cell_styles_map(sh.get("cell_styles") or {})
+  wrap_raw = sh.get("wrap_cells") or {}
+  clean_wrap = {}
+  if isinstance(wrap_raw, dict):
+   for k in sorted(wrap_raw.keys()):
+    if wrap_raw[k]:
+     clean_wrap[str(k).upper()] = True
+  clean_af = normalize_auto_filter(sh.get("auto_filter"))
+  clean_tables = normalize_tables(sh.get("tables") or [])
+  clean_dvs = normalize_data_validations(sh.get("data_validations") or [])
+  sheet_entry: Dict[str, Any] = {"name": sname, "cells": clean_cells}
+  if clean_styles:
+   sheet_entry["cell_styles"] = clean_styles
+  if clean_wrap:
+   sheet_entry["wrap_cells"] = clean_wrap
+  if clean_af:
+   sheet_entry["auto_filter"] = clean_af
+  if clean_tables:
+   sheet_entry["tables"] = clean_tables
+  if clean_dvs:
+   sheet_entry["data_validations"] = clean_dvs
+  sheets_canon.append(sheet_entry)
  payload_str = json.dumps(sheets_canon, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
  return hashlib.sha256(payload_str.encode("utf-8")).hexdigest()[:12]
 

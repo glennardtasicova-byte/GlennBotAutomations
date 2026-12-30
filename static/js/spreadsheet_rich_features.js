@@ -202,10 +202,29 @@
     return null;
   }
 
+  function extractBorderSides(styleObj) {
+    if (!styleObj || typeof styleObj !== 'object') {
+      return { bt: false, br: false, bb: false, bl: false, bc: '' };
+    }
+    const hasSideKeys = (
+      Object.prototype.hasOwnProperty.call(styleObj, 'bt') ||
+      Object.prototype.hasOwnProperty.call(styleObj, 'br') ||
+      Object.prototype.hasOwnProperty.call(styleObj, 'bb') ||
+      Object.prototype.hasOwnProperty.call(styleObj, 'bl')
+    );
+    const legacyAll = styleObj.border === true && !hasSideKeys;
+    const bt = styleObj.bt === true || legacyAll;
+    const br = styleObj.br === true || legacyAll;
+    const bb = styleObj.bb === true || legacyAll;
+    const bl = styleObj.bl === true || legacyAll;
+    const bc = (bt || br || bb || bl) ? (normalizeHexColor(styleObj.bc) || '') : '';
+    return { bt, br, bb, bl, bc };
+  }
+
   /**
    * Computes effective visual style for a cell by layering:
    *  1. Excel Table style (header fill/text, alternating banded rows, table borders)
-   *  2. Explicit cell_styles[coord] overrides (bold, italic, underline, fg, bg, align, border)
+   *  2. Explicit cell_styles[coord] overrides (bold, italic, underline, fg, bg, align, per-side borders)
    */
   function getCellEffectiveStyle(sheet, coord, rowNum, colIndex) {
     const out = {
@@ -215,6 +234,10 @@
       fg: '',
       bg: '',
       align: '',
+      bt: false,
+      br: false,
+      bb: false,
+      bl: false,
       border: false,
       bc: '',
       inTable: false,
@@ -229,6 +252,10 @@
       const rng = parseA1Range(tbl.ref);
       if (!rng || !coordInRange(colIndex, rowNum, rng)) continue;
       out.inTable = true;
+      out.bt = true;
+      out.br = true;
+      out.bb = true;
+      out.bl = true;
       out.border = true;
       out.bc = normalizeHexColor(tbl.border_color) || '#93c5fd';
       const hasHeader = tbl.header_row !== false;
@@ -262,41 +289,144 @@
       if (bg) out.bg = bg;
       const al = String(explicit.align || '').toLowerCase();
       if (al === 'left' || al === 'center' || al === 'right') out.align = al;
-      if (explicit.border === true) {
+
+      const hasExplicitSides = (
+        Object.prototype.hasOwnProperty.call(explicit, 'bt') ||
+        Object.prototype.hasOwnProperty.call(explicit, 'br') ||
+        Object.prototype.hasOwnProperty.call(explicit, 'bb') ||
+        Object.prototype.hasOwnProperty.call(explicit, 'bl')
+      );
+      if (hasExplicitSides) {
+        if (explicit.bt === true) out.bt = true;
+        else if (explicit.bt === false) out.bt = false;
+        if (explicit.br === true) out.br = true;
+        else if (explicit.br === false) out.br = false;
+        if (explicit.bb === true) out.bb = true;
+        else if (explicit.bb === false) out.bb = false;
+        if (explicit.bl === true) out.bl = true;
+        else if (explicit.bl === false) out.bl = false;
+        out.border = Boolean(out.bt && out.br && out.bb && out.bl);
+        if (out.bt || out.br || out.bb || out.bl) {
+          const bc = normalizeHexColor(explicit.bc);
+          if (bc) out.bc = bc;
+        }
+      } else if (explicit.border === true) {
+        out.bt = true;
+        out.br = true;
+        out.bb = true;
+        out.bl = true;
         out.border = true;
         const bc = normalizeHexColor(explicit.bc);
         if (bc) out.bc = bc;
+      } else if (explicit.border === false) {
+        out.bt = false;
+        out.br = false;
+        out.bb = false;
+        out.bl = false;
+        out.border = false;
+        out.bc = '';
       }
     }
     return out;
   }
 
-  function buildCellInlineStyleStrings(effStyle) {
-    if (!effStyle) return { tdStyle: '', textStyle: '', hasBg: false };
+  /**
+   * Resolves per-side rendered borders for CSS `border-collapse: collapse` tables.
+   * Under border-collapse, when two adjacent cells share a 1px solid border edge,
+   * the left cell's border-right beats the right cell's border-left, and the top cell's
+   * border-bottom beats the bottom cell's border-top. Mirroring the right neighbor's `bl`
+   * onto this cell's `right` and the bottom neighbor's `bt` onto this cell's `bottom`
+   * guarantees crisp 1:1 Excel border alignment even when outer empty neighbor cells
+   * have no explicit style.
+   */
+  function resolveCellCollapsedBorders(sheet, rowNum, colIndex, effStyle) {
+    const coord = `${colIdxToLetter(colIndex)}${rowNum}`;
+    const eff = effStyle || getCellEffectiveStyle(sheet, coord, rowNum, colIndex);
+    const defaultCol = '#1e293b';
+    const selfBc = eff && eff.bc ? eff.bc : defaultCol;
+
+    const top = eff && eff.bt ? selfBc : '';
+    const left = eff && eff.bl ? selfBc : '';
+    let right = eff && eff.br ? selfBc : '';
+    let bottom = eff && eff.bb ? selfBc : '';
+
+    if (!right && sheet) {
+      const rightCoord = `${colIdxToLetter(colIndex + 1)}${rowNum}`;
+      const rightEff = getCellEffectiveStyle(sheet, rightCoord, rowNum, colIndex + 1);
+      if (rightEff && rightEff.bl) {
+        right = rightEff.bc || defaultCol;
+      }
+    }
+    if (!bottom && sheet) {
+      const bottomCoord = `${colIdxToLetter(colIndex)}${rowNum + 1}`;
+      const bottomEff = getCellEffectiveStyle(sheet, bottomCoord, rowNum + 1, colIndex);
+      if (bottomEff && bottomEff.bt) {
+        bottom = bottomEff.bc || defaultCol;
+      }
+    }
+    return { top, right, bottom, left };
+  }
+
+  function buildCellInlineStyleStrings(effStyle, resolvedBorders) {
+    if (!effStyle && !resolvedBorders) {
+      return { tdStyle: '', textStyle: '', hasBg: false, hasRightBorder: false, hasLeftBorder: false };
+    }
     let tdStyle = '';
     let textStyle = '';
     let hasBg = false;
 
-    if (effStyle.bg) {
+    if (effStyle && effStyle.bg) {
       tdStyle += `background-color:${effStyle.bg};`;
       hasBg = true;
     }
-    if (effStyle.border) {
-      const bc = effStyle.bc || '#64748b';
-      tdStyle += `border:1px solid ${bc};`;
+
+    let bTop = '';
+    let bRight = '';
+    let bBottom = '';
+    let bLeft = '';
+    if (resolvedBorders && typeof resolvedBorders === 'object') {
+      bTop = resolvedBorders.top || '';
+      bRight = resolvedBorders.right || '';
+      bBottom = resolvedBorders.bottom || '';
+      bLeft = resolvedBorders.left || '';
+    } else if (effStyle) {
+      const sides = extractBorderSides(effStyle);
+      const fallbackBc = sides.bc || '#1e293b';
+      if (sides.bt) bTop = fallbackBc;
+      if (sides.br) bRight = fallbackBc;
+      if (sides.bb) bBottom = fallbackBc;
+      if (sides.bl) bLeft = fallbackBc;
     }
-    if (effStyle.b) textStyle += 'font-weight:700;';
-    if (effStyle.i) textStyle += 'font-style:italic;';
-    if (effStyle.u) textStyle += 'text-decoration:underline;';
-    if (effStyle.fg) textStyle += `color:${effStyle.fg};`;
-    if (effStyle.align === 'center') {
-      textStyle += 'text-align:center;justify-content:center;width:100%;';
-    } else if (effStyle.align === 'right') {
-      textStyle += 'text-align:right;justify-content:flex-end;width:100%;';
-    } else if (effStyle.align === 'left') {
-      textStyle += 'text-align:left;justify-content:flex-start;';
+
+    if (bTop && bRight && bBottom && bLeft && bTop === bRight && bRight === bBottom && bBottom === bLeft) {
+      tdStyle += `border:1px solid ${bTop};`;
+    } else {
+      if (bTop) tdStyle += `border-top:1px solid ${bTop};`;
+      if (bRight) tdStyle += `border-right:1px solid ${bRight};`;
+      if (bBottom) tdStyle += `border-bottom:1px solid ${bBottom};`;
+      if (bLeft) tdStyle += `border-left:1px solid ${bLeft};`;
     }
-    return { tdStyle, textStyle, hasBg };
+
+    if (effStyle) {
+      if (effStyle.b) textStyle += 'font-weight:700;';
+      if (effStyle.i) textStyle += 'font-style:italic;';
+      if (effStyle.u) textStyle += 'text-decoration:underline;';
+      if (effStyle.fg) textStyle += `color:${effStyle.fg};`;
+      if (effStyle.align === 'center') {
+        textStyle += 'text-align:center;justify-content:center;width:100%;';
+      } else if (effStyle.align === 'right') {
+        textStyle += 'text-align:right;justify-content:flex-end;width:100%;';
+      } else if (effStyle.align === 'left') {
+        textStyle += 'text-align:left;justify-content:flex-start;';
+      }
+    }
+    return {
+      tdStyle,
+      textStyle,
+      hasBg,
+      hasRightBorder: Boolean(bRight),
+      hasLeftBorder: Boolean(bLeft)
+    };
   }
 
   /**
@@ -612,15 +742,33 @@
       const entry = sheet.cell_styles[key] ? { ...sheet.cell_styles[key] } : {};
       if (nextVal) {
         entry[flag] = true;
-        if (flag === 'border' && !entry.bc) entry.bc = '#64748b';
+        if (flag === 'border') {
+          entry.bt = true;
+          entry.br = true;
+          entry.bb = true;
+          entry.bl = true;
+          if (!entry.bc) entry.bc = '#1e293b';
+        }
       } else {
         const p = parseCoord(key);
         const tblOnly = p ? getCellEffectiveStyle({ ...sheet, cell_styles: {} }, key, p.rowNum, p.colIndex) : null;
         if (tblOnly && tblOnly[flag]) {
           entry[flag] = false;
+          if (flag === 'border') {
+            entry.bt = false;
+            entry.br = false;
+            entry.bb = false;
+            entry.bl = false;
+          }
         } else {
           delete entry[flag];
-          if (flag === 'border') delete entry.bc;
+          if (flag === 'border') {
+            delete entry.bt;
+            delete entry.br;
+            delete entry.bb;
+            delete entry.bl;
+            delete entry.bc;
+          }
         }
       }
       if (Object.keys(entry).length > 0) sheet.cell_styles[key] = entry;
@@ -1185,7 +1333,9 @@
     normalizeHexColor,
     resolveDataValidationOptions,
     resolveDataValidationForCell,
+    extractBorderSides,
     getCellEffectiveStyle,
+    resolveCellCollapsedBorders,
     buildCellInlineStyleStrings,
     getEffectiveAutoFilter,
     isAutoFilterHeaderCell,

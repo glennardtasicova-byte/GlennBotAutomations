@@ -153,3 +153,103 @@ test('computeSortedSheetRows sorts numerically/alphabetically while keeping cell
   assert.equal(sheet.wrap_cells.A2, true); // Alpha's wrap moved to row 2!
   assert.equal(sheet.cell_styles.A4.fg, '#991b1b'); // Gamma's style moved to row 4!
 });
+
+test('resolveCellCollapsedBorders reproduces Desktop Excel B5:C11 exact borders without expanding outward', () => {
+  const sheet = {
+    name: 'Sheet1',
+    cells: { B5: 'Anyare sayo boss?', C5: 'asdasd', B6: 'asdsad', C6: 'asdasd' },
+    cell_styles: {
+      // Excel stores shared outer edges on adjacent empty cells:
+      B4: { bb: true, bc: '#000000' },
+      C4: { bb: true, bc: '#000000' },
+      B5: { bt: true, br: true, bb: true, bl: true, bc: '#000000' },
+      C5: { bt: true, br: true, bb: true, bl: true, bc: '#000000' },
+      D5: { bl: true, bc: '#000000' },
+      B6: { bt: true, br: true, bb: true, bl: true, bc: '#000000', b: true, i: true },
+      C6: { bt: true, br: true, bb: true, bl: true, bc: '#000000', bg: '#7dd3fc' },
+      D6: { bl: true, bc: '#000000' },
+      B7: { bt: true, bc: '#000000' },
+      C7: { bt: true, bc: '#000000' }
+    }
+  };
+
+  // A5 (empty cell left of B5): mirrors B5's left border onto A5's right border so CSS border-collapse renders B5's left wall!
+  const a5 = rich.resolveCellCollapsedBorders(sheet, 5, 0);
+  assert.deepEqual(a5, { top: '', right: '#000000', bottom: '', left: '' });
+
+  // B4 (above B5): ONLY bottom border — no side walls, no top wall!
+  const b4 = rich.resolveCellCollapsedBorders(sheet, 4, 1);
+  assert.deepEqual(b4, { top: '', right: '', bottom: '#000000', left: '' });
+
+  // D5 (right of C5): ONLY left border — no outer box on column D!
+  const d5 = rich.resolveCellCollapsedBorders(sheet, 5, 3);
+  assert.deepEqual(d5, { top: '', right: '', bottom: '', left: '#000000' });
+
+  // B7 (below B6): ONLY top border — no outer box on row 7!
+  const b7 = rich.resolveCellCollapsedBorders(sheet, 7, 1);
+  assert.deepEqual(b7, { top: '#000000', right: '', bottom: '', left: '' });
+
+  // B5 (inside bordered table): all 4 sides #000000
+  const b5Eff = rich.getCellEffectiveStyle(sheet, 'B5', 5, 1);
+  assert.equal(b5Eff.border, true);
+  const b5Borders = rich.resolveCellCollapsedBorders(sheet, 5, 1, b5Eff);
+  assert.deepEqual(b5Borders, { top: '#000000', right: '#000000', bottom: '#000000', left: '#000000' });
+  const b5Css = rich.buildCellInlineStyleStrings(b5Eff, b5Borders);
+  assert.equal(b5Css.hasRightBorder, true);
+  assert.equal(b5Css.hasLeftBorder, true);
+  assert.ok(b5Css.tdStyle.includes('border:1px solid #000000;'));
+
+  const d5Css = rich.buildCellInlineStyleStrings(rich.getCellEffectiveStyle(sheet, 'D5', 5, 3), d5);
+  assert.equal(d5Css.hasRightBorder, false);
+  assert.equal(d5Css.hasLeftBorder, true);
+  assert.ok(d5Css.tdStyle.includes('border-left:1px solid #000000;'));
+  assert.ok(!d5Css.tdStyle.includes('border-right:'));
+});
+
+test('Excel_XLSM_TwoWay_Workbook_Sync_Workflow.json Code node runs cleanly in standalone n8n JS runtime and hashes rich formatting', () => {
+  const wf = JSON.parse(
+    fs.readFileSync(new URL('../Excel_XLSM_TwoWay_Workbook_Sync_Workflow.json', import.meta.url), 'utf8')
+  );
+  const pullNode = wf.nodes.find((n) => n.name === 'Format Whole-Workbook Snapshot (All Sheets)');
+  assert.ok(pullNode && pullNode.parameters && pullNode.parameters.jsCode);
+
+  const runPullNode = (wb) => {
+    const $ = (name) => {
+      if (name === 'Parse Excel Sync Request') return { item: { json: { fileId: wb.file_id } } };
+      return { item: { json: {} } };
+    };
+    const fn = new Function('$', '$json', pullNode.parameters.jsCode);
+    return fn($, { workbooks: [wb] })[0].json;
+  };
+
+  const wb1 = {
+    file_id: 'file_n8n_portable',
+    workbook_id: 'wb_n8n_1',
+    title: 'Portable.xlsx',
+    sheets: [
+      {
+        name: 'Sheet1',
+        cells: { B5: 'Header', C5: 'Value' },
+        cell_styles: { B5: { b: true, bt: true, br: true, bb: true, bl: true, bc: '#000000' } },
+        wrap_cells: { B5: true },
+        auto_filter: { ref: 'B5:C6' },
+        tables: [{ name: 'Table1', ref: 'B5:C6', header_row: true, banded_rows: true, style_name: 'TableStyleMedium2' }],
+        data_validations: [{ sqref: 'C6:C10', formula: '"OK,NG"', options: ['OK', 'NG'] }]
+      }
+    ]
+  };
+  const out1 = runPullNode(wb1);
+  assert.equal(out1.status, 'success');
+  assert.equal(out1.sheets.length, 1);
+  assert.deepEqual(out1.sheets[0].cell_styles.B5, { b: true, bb: true, bc: '#000000', bl: true, br: true, bt: true });
+  assert.equal(out1.sheets[0].wrap_cells.B5, true);
+  assert.deepEqual(out1.sheets[0].auto_filter, { ref: 'B5:C6' });
+  assert.equal(out1.sheets[0].tables[0].name, 'Table1');
+  assert.deepEqual(out1.sheets[0].data_validations[0].options, ['OK', 'NG']);
+
+  // Changing only style must change workbook_hash deterministically
+  const wb2 = JSON.parse(JSON.stringify(wb1));
+  wb2.sheets[0].cell_styles.C5 = { bg: '#7dd3fc' };
+  const out2 = runPullNode(wb2);
+  assert.notEqual(out1.workbook_hash, out2.workbook_hash);
+});

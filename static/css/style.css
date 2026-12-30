@@ -405,7 +405,7 @@ body.gb-theme-light #ss-grid-table th.ss-col-hdr-cell,
 body.gb-theme-light #ss-grid-table td.ss-row-hdr-cell {
     background-color: #f1f5f9 !important;
     color: #334155 !important;
-    border: 1px solid #cbd5e1 !important;
+    border: 1px solid #cbd5e1;
 }
 #ss-grid-table th.ss-corner-hdr-cell:hover,
 #ss-grid-table th.ss-col-hdr-cell:hover,
@@ -450,14 +450,14 @@ body.gb-theme-light #ss-grid-table td.ss-row-hdr-cell.ss-hdr-full-selected {
 #ss-grid-table td.ss-data-cell.ss-unwrap-td {
     overflow: visible;
 }
-#ss-grid-table td.ss-data-cell.ss-overflow-cross-right,
-body.gb-theme-dark #ss-grid-table td.ss-data-cell.ss-overflow-cross-right,
-body.gb-theme-light #ss-grid-table td.ss-data-cell.ss-overflow-cross-right {
+#ss-grid-table td.ss-data-cell.ss-overflow-cross-right:not([data-has-border-right="1"]),
+body.gb-theme-dark #ss-grid-table td.ss-data-cell.ss-overflow-cross-right:not([data-has-border-right="1"]),
+body.gb-theme-light #ss-grid-table td.ss-data-cell.ss-overflow-cross-right:not([data-has-border-right="1"]) {
     border-right-color: transparent !important;
 }
-#ss-grid-table td.ss-data-cell.ss-overflow-cross-left,
-body.gb-theme-dark #ss-grid-table td.ss-data-cell.ss-overflow-cross-left,
-body.gb-theme-light #ss-grid-table td.ss-data-cell.ss-overflow-cross-left {
+#ss-grid-table td.ss-data-cell.ss-overflow-cross-left:not([data-has-border-left="1"]),
+body.gb-theme-dark #ss-grid-table td.ss-data-cell.ss-overflow-cross-left:not([data-has-border-left="1"]),
+body.gb-theme-light #ss-grid-table td.ss-data-cell.ss-overflow-cross-left:not([data-has-border-left="1"]) {
     border-left-color: transparent !important;
 }
 /* Selection & active rings use inset overlays so custom Excel cell fill colors stay visible */

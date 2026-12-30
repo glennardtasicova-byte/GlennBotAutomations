@@ -2218,13 +2218,15 @@
    for (let c = 0; c < colCount; c++) {
     const colLetter = ssColIdxToLetter(c);
     const wPx = colWidthsPx[c];
+    const r1Eff = richApi ? richApi.getCellEffectiveStyle(sheet, `${colLetter}1`, 1, c) : null;
+    const colHdrBorderBottom = (r1Eff && r1Eff.bt) ? ` border-bottom:1px solid ${r1Eff.bc || '#1e293b'};` : '';
     theadCols += `
  <th
                         id="ss-col-hdr-${colLetter}"
                         data-col="${colLetter}"
                         onmousedown="onSpreadsheetColHeaderMouseDown(event, '${colLetter}')"
                         onmouseenter="onSpreadsheetColHeaderMouseEnter(event, '${colLetter}')"
-                        style="width:${wPx}px; min-width:${wPx}px; max-width:${wPx}px;"
+                        style="width:${wPx}px; min-width:${wPx}px; max-width:${wPx}px;${colHdrBorderBottom}"
                         title="Click or Drag to select Column ${colLetter} (Ctrl+Click for multiple columns) • Drag right border to resize column width"
                         class="ss-col-hdr-cell sticky top-0 z-20 px-2 py-1.5 text-center font-mono font-extrabold text-xs cursor-pointer select-none relative"
                     >
@@ -2245,7 +2247,9 @@
    for (let r = 1; r <= rowCount; r++) {
     const customRowH = ssGetRowHeightPx(sheet, r);
     const trStyle = customRowH > 0 ? `height:${customRowH}px;` : '';
-    const rowHdrStyle = customRowH > 0 ? `height:${customRowH}px;` : 'height:28px;';
+    const rowA1Eff = richApi ? richApi.getCellEffectiveStyle(sheet, `A${r}`, r, 0) : null;
+    const rowHdrBorderRight = (rowA1Eff && rowA1Eff.bl) ? ` border-right:1px solid ${rowA1Eff.bc || '#1e293b'};` : '';
+    const rowHdrStyle = (customRowH > 0 ? `height:${customRowH}px;` : 'height:28px;') + rowHdrBorderRight;
     const isRowHidden = hiddenRows.has(r);
     const rowDisplayVals = new Array(colCount);
     const rowWrapFlags = new Array(colCount);
@@ -2291,7 +2295,10 @@
      const inputStateCls = isEditingThis ? 'ss-cell-input-editing' : 'ss-cell-input-locked';
      const readOnlyAttr = isEditingThis ? '' : 'readonly';
      const effStyle = richApi ? richApi.getCellEffectiveStyle(sheet, coord, r, c) : null;
-     const styleStrings = richApi ? richApi.buildCellInlineStyleStrings(effStyle) : { tdStyle: '', textStyle: '', hasBg: false };
+     const resolvedBorders = richApi && typeof richApi.resolveCellCollapsedBorders === 'function'
+      ? richApi.resolveCellCollapsedBorders(sheet, r, c, effStyle)
+      : null;
+     const styleStrings = richApi ? richApi.buildCellInlineStyleStrings(effStyle, resolvedBorders) : { tdStyle: '', textStyle: '', hasBg: false, hasRightBorder: false, hasLeftBorder: false };
      const isFilterHdr = richApi ? richApi.isAutoFilterHeaderCell(sheet, c, r) : false;
      const isColFiltered = isFilterHdr && richApi ? richApi.isColumnFilterActive(sheet, c) : false;
      const dvMatch = (!isFilterHdr && richApi) ? richApi.resolveDataValidationForCell(sheet, coord, allSheets) : null;
@@ -2303,13 +2310,14 @@
      }
      const ctrlCls = ctrlBtnHtml ? ' ss-has-ctrl-btn' : '';
      const hasBgAttr = styleStrings.hasBg ? ' data-has-bg="1"' : '';
+     const hasBorderAttrs = (styleStrings.hasRightBorder ? ' data-has-border-right="1"' : '') + (styleStrings.hasLeftBorder ? ' data-has-border-left="1"' : '');
      if (isWrapped) {
       rowCells += `
  <td
                                 id="ss-td-${coord}"
                                 data-coord="${coord}"
                                 data-col="${colLetter}"
-                                data-row="${r}"${hasBgAttr}
+                                data-row="${r}"${hasBgAttr}${hasBorderAttrs}
                                 onmousedown="onSpreadsheetCellMouseDown(event, '${coord}')"
                                 onmouseenter="onSpreadsheetCellMouseEnter(event, '${coord}')"
                                 ondblclick="onSpreadsheetCellDblClick(event, '${coord}')"
@@ -2341,7 +2349,7 @@
                                 id="ss-td-${coord}"
                                 data-coord="${coord}"
                                 data-col="${colLetter}"
-                                data-row="${r}"${hasBgAttr}
+                                data-row="${r}"${hasBgAttr}${hasBorderAttrs}
                                 onmousedown="onSpreadsheetCellMouseDown(event, '${coord}')"
                                 onmouseenter="onSpreadsheetCellMouseEnter(event, '${coord}')"
                                 ondblclick="onSpreadsheetCellDblClick(event, '${coord}')"

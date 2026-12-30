@@ -25,6 +25,12 @@ from services.excel_portal_service import (
     save_excel_portal_config,
     start_or_resume_portal_session,
 )
+from services.spreadsheet_formatting import (
+    normalize_auto_filter,
+    normalize_cell_styles_map,
+    normalize_data_validations,
+    normalize_tables,
+)
 
 router = APIRouter()
 _templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
@@ -399,6 +405,13 @@ async def api_excel_portal_get_workbook(
                 "row_count": int((active_sheet or {}).get("row_count") or 25),
                 "col_count": int((active_sheet or {}).get("col_count") or 10),
                 "cells": dict((active_sheet or {}).get("cells") or {}),
+                "cell_styles": normalize_cell_styles_map((active_sheet or {}).get("cell_styles") or {}),
+                "wrap_cells": dict((active_sheet or {}).get("wrap_cells") or {}),
+                "auto_filter": normalize_auto_filter((active_sheet or {}).get("auto_filter")),
+                "tables": normalize_tables((active_sheet or {}).get("tables") or []),
+                "data_validations": normalize_data_validations((active_sheet or {}).get("data_validations") or []),
+                "col_widths": dict((active_sheet or {}).get("col_widths") or {}),
+                "row_heights": dict((active_sheet or {}).get("row_heights") or {}),
             } if active_sheet else None,
             "revision_counts": rev_counts,
             "recent_revisions": recent_revs,
@@ -862,6 +875,65 @@ async def api_v1_excel_portal_pull_snapshot(request: Request, file_id: str = "")
                     if v_str == "":
                         continue
                     out_lines.append(f"CELL\t{_esc(sname)}\t{c_str}\t{_esc(v_str)}")
+            norm_styles = normalize_cell_styles_map(sh.get("cell_styles") or {})
+            wrap_map = {str(k).strip().upper(): True for k, v in (sh.get("wrap_cells") or {}).items() if v}
+            all_style_coords = sorted(set(norm_styles.keys()) | set(wrap_map.keys()))
+            for c_str in all_style_coords:
+                st = dict(norm_styles.get(c_str) or {})
+                if wrap_map.get(c_str):
+                    st["wrap"] = True
+                kv_parts: List[str] = []
+                if st.get("b"):
+                    kv_parts.append("b=1")
+                if st.get("i"):
+                    kv_parts.append("i=1")
+                if st.get("u"):
+                    kv_parts.append("u=1")
+                if st.get("wrap"):
+                    kv_parts.append("w=1")
+                if st.get("fg"):
+                    kv_parts.append(f"fg={st['fg']}")
+                if st.get("bg"):
+                    kv_parts.append(f"bg={st['bg']}")
+                if st.get("align") in ("left", "center", "right"):
+                    kv_parts.append(f"al={st['align']}")
+                has_side_keys = any(k in st for k in ("bt", "br", "bb", "bl"))
+                legacy_all = bool(st.get("border")) and not has_side_keys
+                bt = bool(st.get("bt")) or legacy_all
+                br = bool(st.get("br")) or legacy_all
+                bb = bool(st.get("bb")) or legacy_all
+                bl = bool(st.get("bl")) or legacy_all
+                if bt:
+                    kv_parts.append("bt=1")
+                if br:
+                    kv_parts.append("br=1")
+                if bb:
+                    kv_parts.append("bb=1")
+                if bl:
+                    kv_parts.append("bl=1")
+                if (bt or br or bb or bl) and st.get("bc"):
+                    kv_parts.append(f"bc={st['bc']}")
+                if kv_parts:
+                    out_lines.append(f"STYLE\t{_esc(sname)}\t{c_str}\t{_esc(';'.join(kv_parts))}")
+            for tbl in normalize_tables(sh.get("tables") or []):
+                t_name = str(tbl.get("name") or "Table1")
+                t_ref = str(tbl.get("ref") or "")
+                if not t_ref:
+                    continue
+                t_hdr = "1" if tbl.get("header_row", True) else "0"
+                t_band = "1" if tbl.get("banded_rows", True) else "0"
+                t_style = str(tbl.get("style_name") or "TableStyleMedium2")
+                out_lines.append(f"TABLE\t{_esc(sname)}\t{_esc(t_name)}\t{_esc(t_ref)}\t{t_hdr}\t{t_band}\t{_esc(t_style)}")
+            norm_af = normalize_auto_filter(sh.get("auto_filter"))
+            if norm_af and norm_af.get("ref"):
+                out_lines.append(f"AUTOFILTER\t{_esc(sname)}\t{_esc(norm_af['ref'])}")
+            for dv in normalize_data_validations(sh.get("data_validations") or []):
+                sqref = str(dv.get("sqref") or "").strip()
+                formula_val = str(dv.get("formula") or "").strip()
+                if not formula_val and isinstance(dv.get("options"), list) and dv["options"]:
+                    formula_val = ",".join(str(o) for o in dv["options"])
+                if sqref and formula_val:
+                    out_lines.append(f"DV\t{_esc(sname)}\t{_esc(sqref)}\t{_esc(formula_val)}")
         return 200, "\n".join(out_lines) + "\n"
 
     status_code, tsv_body = await run_in_threadpool(_build_tsv)

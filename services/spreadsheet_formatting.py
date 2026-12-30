@@ -230,7 +230,7 @@ def _parse_theme_colors_from_zip(zf: zipfile.ZipFile, names: Set[str]) -> List[s
 
 
 def normalize_cell_style_entry(raw: Any) -> Dict[str, Any]:
-    """Sanitize a single cell style dict to compact canonical keys."""
+    """Sanitize a single cell style dict to compact canonical keys, preserving exact per-side borders."""
     if not isinstance(raw, dict):
         return {}
     out: Dict[str, Any] = {}
@@ -242,8 +242,37 @@ def normalize_cell_style_entry(raw: Any) -> Dict[str, Any]:
         out["u"] = True
     if raw.get("wrap") or raw.get("wrapText"):
         out["wrap"] = True
-    if raw.get("border") or raw.get("borders"):
+
+    # Support explicit per-side borders (`bt`, `br`, `bb`, `bl`, or nested `borders: {t,r,b,l}`)
+    # while staying 100% backward-compatible with legacy boolean `border: true` (all 4 sides).
+    nested_b = raw.get("borders") if isinstance(raw.get("borders"), dict) else None
+    has_explicit_side_keys = any(
+        k in raw
+        for k in ("bt", "br", "bb", "bl", "border_top", "border_right", "border_bottom", "border_left", "borderTop", "borderRight", "borderBottom", "borderLeft")
+    ) or (nested_b is not None)
+
+    if has_explicit_side_keys:
+        bt = bool(raw.get("bt") or raw.get("border_top") or raw.get("borderTop") or (nested_b and (nested_b.get("t") or nested_b.get("top"))))
+        br = bool(raw.get("br") or raw.get("border_right") or raw.get("borderRight") or (nested_b and (nested_b.get("r") or nested_b.get("right"))))
+        bb = bool(raw.get("bb") or raw.get("border_bottom") or raw.get("borderBottom") or (nested_b and (nested_b.get("b") or nested_b.get("bottom"))))
+        bl = bool(raw.get("bl") or raw.get("border_left") or raw.get("borderLeft") or (nested_b and (nested_b.get("l") or nested_b.get("left"))))
+        if bt:
+            out["bt"] = True
+        if br:
+            out["br"] = True
+        if bb:
+            out["bb"] = True
+        if bl:
+            out["bl"] = True
+        if bt and br and bb and bl:
+            out["border"] = True
+    elif raw.get("border") is True or (isinstance(raw.get("borders"), bool) and raw.get("borders") is True):
         out["border"] = True
+        out["bt"] = True
+        out["br"] = True
+        out["bb"] = True
+        out["bl"] = True
+
     fg = normalize_hex_color(raw.get("fg") or raw.get("color") or raw.get("font_color"))
     if fg:
         out["fg"] = fg
@@ -253,8 +282,9 @@ def normalize_cell_style_entry(raw: Any) -> Dict[str, Any]:
     align = str(raw.get("align") or raw.get("horizontal") or "").strip().lower()
     if align in ("left", "center", "right"):
         out["align"] = align
+    has_any_border = bool(out.get("border") or out.get("bt") or out.get("br") or out.get("bb") or out.get("bl"))
     bc = normalize_hex_color(raw.get("border_color") or raw.get("bc"))
-    if bc and out.get("border"):
+    if bc and has_any_border:
         out["bc"] = bc
     return out
 
@@ -465,7 +495,7 @@ def parse_xlsx_formatting_from_zip(
     # 1. Parse xl/styles.xml -> fonts, fills, borders, cellXfs
     fonts: List[Dict[str, Any]] = []
     fills: List[str] = []
-    borders: List[Tuple[bool, str]] = []
+    borders: List[Tuple[bool, bool, bool, bool, str]] = []
     xf_styles: List[Dict[str, Any]] = []
 
     if "xl/styles.xml" in names:
@@ -517,19 +547,29 @@ def parse_xlsx_formatting_from_zip(
                     for brd_el in child:
                         if brd_el.tag.split("}")[-1] != "border":
                             continue
-                        has_b = False
+                        bt = False
+                        br = False
+                        bb = False
+                        bl = False
                         b_col = ""
                         for side in brd_el:
                             st = side.tag.split("}")[-1]
                             if st in ("left", "right", "top", "bottom"):
                                 b_style = str(side.attrib.get("style") or "").strip().lower()
                                 if b_style and b_style != "none":
-                                    has_b = True
+                                    if st == "top":
+                                        bt = True
+                                    elif st == "right":
+                                        br = True
+                                    elif st == "bottom":
+                                        bb = True
+                                    elif st == "left":
+                                        bl = True
                                     if not b_col:
                                         for c_sub in side:
                                             if c_sub.tag.split("}")[-1] == "color":
                                                 b_col = _resolve_xml_color_el(c_sub, theme_colors)
-                        borders.append((has_b, b_col))
+                        borders.append((bt, br, bb, bl, b_col))
                 elif tag == "cellXfs":
                     for xf in child:
                         if xf.tag.split("}")[-1] != "xf":
@@ -551,10 +591,21 @@ def parse_xlsx_formatting_from_zip(
                             pass
                         try:
                             brd_id = int(xf.attrib.get("borderId") or 0)
-                            if 0 <= brd_id < len(borders) and borders[brd_id][0]:
-                                style_dict["border"] = True
-                                if borders[brd_id][1]:
-                                    style_dict["bc"] = borders[brd_id][1]
+                            if 0 <= brd_id < len(borders):
+                                bt, br, bb, bl, b_col = borders[brd_id]
+                                if bt or br or bb or bl:
+                                    if bt:
+                                        style_dict["bt"] = True
+                                    if br:
+                                        style_dict["br"] = True
+                                    if bb:
+                                        style_dict["bb"] = True
+                                    if bl:
+                                        style_dict["bl"] = True
+                                    if bt and br and bb and bl:
+                                        style_dict["border"] = True
+                                    if b_col:
+                                        style_dict["bc"] = b_col
                         except Exception:
                             pass
                         for sub in xf:
@@ -704,8 +755,8 @@ def build_styles_xml_and_cell_xf_lookup(
     fills_list: List[str] = ["__none__", "__gray125__"]
     fills_idx: Dict[str, int] = {"__none__": 0, "__gray125__": 1}
 
-    borders_list: List[Tuple[bool, str]] = [(False, "")]
-    borders_idx: Dict[Tuple[bool, str], int] = {borders_list[0]: 0}
+    borders_list: List[Tuple[bool, bool, bool, bool, str]] = [(False, False, False, False, "")]
+    borders_idx: Dict[Tuple[bool, bool, bool, bool, str], int] = {borders_list[0]: 0}
 
     # xf tuple: (font_id, fill_id, border_id, wrap_bool, align_str)
     xfs_list: List[Tuple[int, int, int, bool, str]] = [
@@ -744,7 +795,14 @@ def build_styles_xml_and_cell_xf_lookup(
             else:
                 fill_id = 0
 
-            b_key = (bool(st.get("border")), str(st.get("bc") or ""))
+            has_side_keys = any(k in st for k in ("bt", "br", "bb", "bl"))
+            legacy_all = bool(st.get("border")) and not has_side_keys
+            bt = bool(st.get("bt")) or legacy_all
+            br = bool(st.get("br")) or legacy_all
+            bb = bool(st.get("bb")) or legacy_all
+            bl = bool(st.get("bl")) or legacy_all
+            bc_val = str(st.get("bc") or "") if (bt or br or bb or bl) else ""
+            b_key = (bt, br, bb, bl, bc_val)
             if b_key not in borders_idx:
                 borders_idx[b_key] = len(borders_list)
                 borders_list.append(b_key)
@@ -784,14 +842,17 @@ def build_styles_xml_and_cell_xf_lookup(
             fill_tags.append(f'<fill><patternFill patternType="solid"><fgColor rgb="{argb}"/><bgColor indexed="64"/></patternFill></fill>')
 
     border_tags: List[str] = []
-    for has_b, bc in borders_list:
-        if not has_b:
+    for bt, br, bb, bl, bc in borders_list:
+        if not (bt or br or bb or bl):
             border_tags.append("<border><left/><right/><top/><bottom/><diagonal/></border>")
         else:
             argb = f"FF{(bc or '#cbd5e1').lstrip('#').upper()}"
-            side = f' style="thin"><color rgb="{argb}"/>'
+            def _side_xml(side_name: str, is_on: bool) -> str:
+                if not is_on:
+                    return f"<{side_name}/>"
+                return f'<{side_name} style="thin"><color rgb="{argb}"/></{side_name}>'
             border_tags.append(
-                f"<border><left{side}</left><right{side}</right><top{side}</top><bottom{side}</bottom><diagonal/></border>"
+                f"<border>{_side_xml('left', bl)}{_side_xml('right', br)}{_side_xml('top', bt)}{_side_xml('bottom', bb)}<diagonal/></border>"
             )
 
     xf_tags: List[str] = []

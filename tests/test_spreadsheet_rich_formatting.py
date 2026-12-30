@@ -182,21 +182,84 @@ class TestSpreadsheetRichFormatting(unittest.TestCase):
         self.assertEqual(len(dvs), 1)
         self.assertEqual(dvs[0]["options"], ["Pass", "Fail", "Hold"])
 
+    def test_xlsx_roundtrip_per_side_borders_do_not_expand_neighbors(self):
+        sheets = [
+            {
+                "id": "sheet_1",
+                "name": "Sheet1",
+                "row_count": 15,
+                "col_count": 6,
+                "cells": {"B5": "Anyare sayo boss?", "C5": "asdasd"},
+                "cell_styles": {
+                    "B4": {"bb": True, "bc": "#000000"},
+                    "B5": {"bt": True, "br": True, "bb": True, "bl": True, "bc": "#000000"},
+                    "C5": {"bt": True, "br": True, "bb": True, "bl": True, "bc": "#000000"},
+                    "D5": {"bl": True, "bc": "#000000"},
+                    "B12": {"bt": True, "bc": "#000000"},
+                },
+            }
+        ]
+        xlsx_bytes = build_xlsx_bytes_from_sheets(sheets)
+        parsed = validate_and_parse_xlsx_bytes(xlsx_bytes, "PerSideBorders.xlsx")
+        self.assertEqual(parsed.get("status"), "success", parsed.get("message"))
+        cs = parsed["sheets"][0]["cell_styles"]
+
+        # B4 must ONLY have bottom border (not full box)
+        self.assertTrue(cs["B4"].get("bb"))
+        self.assertFalse(cs["B4"].get("bt", False))
+        self.assertFalse(cs["B4"].get("br", False))
+        self.assertFalse(cs["B4"].get("bl", False))
+        self.assertFalse(cs["B4"].get("border", False))
+
+        # D5 must ONLY have left border
+        self.assertTrue(cs["D5"].get("bl"))
+        self.assertFalse(cs["D5"].get("br", False))
+        self.assertFalse(cs["D5"].get("border", False))
+
+        # B12 must ONLY have top border
+        self.assertTrue(cs["B12"].get("bt"))
+        self.assertFalse(cs["B12"].get("bb", False))
+        self.assertFalse(cs["B12"].get("border", False))
+
+        # B5 and C5 have all 4 sides + border=True
+        for coord in ("B5", "C5"):
+            self.assertTrue(cs[coord].get("border"))
+            self.assertTrue(cs[coord].get("bt"))
+            self.assertTrue(cs[coord].get("br"))
+            self.assertTrue(cs[coord].get("bb"))
+            self.assertTrue(cs[coord].get("bl"))
+            self.assertEqual(cs[coord].get("bc"), "#000000")
+
     def test_vba_macro_contains_rich_sync_and_close_flush(self):
         vba = build_excel_vba_macro_source(
             base_url="https://app.glennardtasico.com",
             file_id="file_123",
         )
         self.assertIn("GBP_ColorToHex", vba)
+        self.assertIn("GBP_HexToBgr", vba)
         self.assertIn("GBP_BuildCellStyleJson", vba)
         self.assertIn("GBP_BuildAutoFilterJson", vba)
         self.assertIn("GBP_BuildTablesJson", vba)
         self.assertIn("GBP_BuildDataValidationsJson", vba)
+        self.assertIn("GBP_ApplyTablesToSheet", vba)
+        self.assertIn("GBP_ApplyStylesToSheet", vba)
+        self.assertIn("GBP_ApplyAutoFilterToSheet", vba)
+        self.assertIn("GBP_ApplyDataValidationsToSheet", vba)
         self.assertIn("gHasPendingLocalPush", vba)
         self.assertIn('""cell_styles"":', vba)
         self.assertIn('""auto_filter"":', vba)
         self.assertIn('""tables"":', vba)
         self.assertIn('""data_validations"":', vba)
+        # Per-side border push keys
+        self.assertIn('""bt"":true', vba)
+        self.assertIn('""br"":true', vba)
+        self.assertIn('""bb"":true', vba)
+        self.assertIn('""bl"":true', vba)
+        # 2-way pull TSV record parsers
+        self.assertIn('parts(0) = "STYLE"', vba)
+        self.assertIn('parts(0) = "TABLE"', vba)
+        self.assertIn('parts(0) = "AUTOFILTER"', vba)
+        self.assertIn('parts(0) = "DV"', vba)
 
 
 if __name__ == "__main__":
