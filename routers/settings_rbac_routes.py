@@ -908,6 +908,7 @@ def _build_registered_user_isolated_response(path: str, method: str, has_own_zer
  "/api/contacts",
  "/api/oauth/google-contacts/",
  "/api/dashboard/",
+ "/api/excel-portal/",
  )
  if any(p.startswith(bp) for bp in bypass_prefixes):
   return None

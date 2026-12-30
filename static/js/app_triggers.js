@@ -482,6 +482,7 @@
   updateKieSpecSummary();
 
   renderRecentTriggerRuns(data.recent_executions || []);
+  loadExcelPortalAdminOverview();
 
   if (!mh.configured) {
    showTriggersFeedback('warning', 'MAGIC_HOUR_API_KEY is not set in .env yet. Add your Magic Hour API key to .env and restart GlennBot before running this trigger.');
@@ -807,9 +808,146 @@
   await openTriggerWorkflowInAutomations(wfId, openExecutions);
  }
 
+ async function loadExcelPortalAdminOverview() {
+  const statusEl = document.getElementById('triggers-xlp-status-summary');
+  const urlIn = document.getElementById('triggers-xlp-share-url');
+  const openBtn = document.getElementById('triggers-xlp-open-url-btn');
+  const fileIn = document.getElementById('triggers-xlp-file-id');
+  const minIn = document.getElementById('triggers-xlp-timeout-min');
+  const keyHint = document.getElementById('triggers-xlp-key-hint');
+  const sessBox = document.getElementById('triggers-xlp-sessions-list');
+  try {
+   const res = await fetch('/api/excel-portal/admin/overview', { credentials: 'include', cache: 'no-store' });
+   if (!res.ok) return;
+   const data = await res.json();
+   if (!data || data.status !== 'success') return;
+   const cfg = data.config || {};
+   const shareUrl = data.shareable_url || (window.location.origin + '/excel-portal');
+   if (urlIn) urlIn.value = shareUrl;
+   if (openBtn) openBtn.href = shareUrl;
+   if (fileIn && document.activeElement !== fileIn) fileIn.value = cfg.target_file_id || 'file_9e592f16f450';
+   if (minIn && document.activeElement !== minIn) minIn.value = String(Math.max(1, Math.round(Number(cfg.inactivity_timeout_seconds || 600) / 60)));
+   const activeList = Array.isArray(data.active_sessions) ? data.active_sessions : [];
+   if (statusEl) {
+    const keyState = cfg.sheet_password_configured ? 'Unlock Key Ready' : 'Unlock Key Not Set';
+    statusEl.textContent = `${keyState} · ${activeList.length} active PC${activeList.length === 1 ? '' : 's'}`;
+   }
+   if (keyHint) {
+    if (cfg.sheet_password_configured) {
+     const srcTxt = cfg.sheet_password_source === 'env' ? '.env (EXCEL_PORTAL_SHEET_PASSWORD)' : 'Admin-saved in PostgreSQL';
+     keyHint.textContent = `Configured via ${srcTxt}. Leave blank to keep current password.`;
+    } else {
+     keyHint.textContent = 'Not set yet. Enter your .xlsm Protected Sheet password above and click Save.';
+    }
+   }
+   if (sessBox) {
+    if (activeList.length === 0) {
+     sessBox.innerHTML = '<div class="px-3.5 py-3 text-slate-400">No active Excel Portal sessions right now.</div>';
+    } else {
+     sessBox.innerHTML = activeList.map(s => {
+      const remMin = Math.floor(Number(s.remaining_seconds || 0) / 60);
+      const remSec = Number(s.remaining_seconds || 0) % 60;
+      const remStr = String(remMin).padStart(2, '0') + ':' + String(remSec).padStart(2, '0');
+      const pcLabel = s.pc_name ? escHtml(s.pc_name) : 'Web Only (Code ' + escHtml(s.session_code || '') + ')';
+      return `<div class="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+       <div class="min-w-0">
+        <div class="font-medium text-white truncate">${escHtml(s.display_name || s.user_id)} <span class="text-slate-400 font-normal">· ${pcLabel}</span></div>
+        <div class="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">Code: ${escHtml(s.session_code || '')} · Expires in ${remStr}</div>
+       </div>
+       <button type="button" onclick="forceLogoutExcelPortalSession('${escHtml(s.session_id)}')" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-rose-600/90 border border-slate-700 text-[11px] font-medium text-slate-200 hover:text-white whitespace-nowrap shrink-0 cursor-pointer">Force Logout</button>
+      </div>`;
+     }).join('');
+    }
+   }
+  } catch (e) {}
+ }
+
+ async function saveExcelPortalAdminConfig() {
+  const pwdIn = document.getElementById('triggers-xlp-sheet-pwd');
+  const fileIn = document.getElementById('triggers-xlp-file-id');
+  const minIn = document.getElementById('triggers-xlp-timeout-min');
+  const btn = document.getElementById('triggers-xlp-save-btn');
+  const payload = {
+   target_file_id: fileIn ? fileIn.value.trim() : 'file_9e592f16f450',
+   inactivity_timeout_seconds: Math.max(60, Math.min(7200, (parseInt((minIn && minIn.value) || '10', 10) || 10) * 60)),
+  };
+  if (pwdIn && pwdIn.value.trim()) {
+   payload.sheet_password = pwdIn.value.trim();
+  }
+  if (btn) btn.disabled = true;
+  try {
+   const res = await fetch('/api/excel-portal/admin/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+   });
+   const data = await res.json();
+   if (!res.ok || data.status !== 'success') {
+    showBoxFeedback('triggers-xlp-feedback', 'error', (data && data.message) || 'Failed to save Excel Portal settings.');
+    return;
+   }
+   if (pwdIn) pwdIn.value = '';
+   showBoxFeedback('triggers-xlp-feedback', 'success', 'Excel Access Portal settings & unlock key saved to server!');
+   await loadExcelPortalAdminOverview();
+  } catch (err) {
+   showBoxFeedback('triggers-xlp-feedback', 'error', 'Save failed: ' + (err.message || err));
+  } finally {
+   if (btn) btn.disabled = false;
+  }
+ }
+
+ function copyExcelPortalShareUrl() {
+  const urlIn = document.getElementById('triggers-xlp-share-url');
+  const val = urlIn ? urlIn.value : (window.location.origin + '/excel-portal');
+  if (navigator.clipboard) {
+   navigator.clipboard.writeText(val).then(() => {
+    showBoxFeedback('triggers-xlp-feedback', 'success', 'Copied shareable Excel Portal URL: ' + val);
+   }).catch(() => {});
+  }
+ }
+
+ async function copyExcelPortalVbaMacro() {
+  try {
+   const res = await fetch('/api/excel-portal/admin/vba-macro', { credentials: 'include', cache: 'no-store' });
+   const data = await res.json();
+   if (!res.ok || !data || !data.vba_code) {
+    showBoxFeedback('triggers-xlp-feedback', 'error', (data && data.message) || 'Could not generate VBA macro.');
+    return;
+   }
+   if (navigator.clipboard) {
+    await navigator.clipboard.writeText(data.vba_code);
+    showBoxFeedback('triggers-xlp-feedback', 'success', 'Copied Desktop .xlsm VBA Macro! Paste into a Standard Module + the 3 hooks into ThisWorkbook.');
+   }
+  } catch (err) {
+   showBoxFeedback('triggers-xlp-feedback', 'error', 'Copy VBA failed: ' + (err.message || err));
+  }
+ }
+
+ async function forceLogoutExcelPortalSession(sessionId) {
+  if (!sessionId) return;
+  try {
+   const res = await fetch('/api/excel-portal/admin/force-logout', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ session_id: sessionId }),
+   });
+   if (res.ok) {
+    showBoxFeedback('triggers-xlp-feedback', 'success', 'Session ended. That PC will automatically sign out and re-lock Excel.');
+    await loadExcelPortalAdminOverview();
+   }
+  } catch (e) {}
+ }
+
  window.isStrictTriggersAdmin = isStrictTriggersAdmin;
  window.initTriggersView = initTriggersView;
  window.loadTriggersConfig = loadTriggersConfig;
+ window.loadExcelPortalAdminOverview = loadExcelPortalAdminOverview;
+ window.saveExcelPortalAdminConfig = saveExcelPortalAdminConfig;
+ window.copyExcelPortalShareUrl = copyExcelPortalShareUrl;
+ window.copyExcelPortalVbaMacro = copyExcelPortalVbaMacro;
+ window.forceLogoutExcelPortalSession = forceLogoutExcelPortalSession;
  window.resetAsmrDefaultPrompt = resetAsmrDefaultPrompt;
  window.resetKieDefaultPrompt = resetKieDefaultPrompt;
  window.runAsmrVideoTrigger = runAsmrVideoTrigger;

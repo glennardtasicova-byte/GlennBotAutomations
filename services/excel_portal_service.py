@@ -1,0 +1,1018 @@
+import os
+import re
+import secrets
+import threading
+import time
+import uuid
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+from sqlalchemy import text
+
+from core.config import MANILA_TZ
+from core.database import db_engine, db_load_kv_state, db_save_kv_state
+
+EXCEL_PORTAL_CONFIG_KV_KEY = "excel_portal_config_v1"
+DEFAULT_EXCEL_PORTAL_FILE_ID = "file_9e592f16f450"
+DEFAULT_INACTIVITY_TIMEOUT_SECONDS = 600  # 10 minutes
+
+_EXCEL_PORTAL_DB_LOCK = threading.RLock()
+_EXCEL_PORTAL_TABLES_READY = False
+
+
+def _now_manila_str(ts: Optional[float] = None) -> str:
+    dt = datetime.fromtimestamp(ts, tz=MANILA_TZ) if ts is not None else datetime.now(MANILA_TZ)
+    return dt.strftime("%b %d, %Y · %I:%M:%S %p GMT+8")
+
+
+def _normalize_pc_name(raw: Any) -> str:
+    s = re.sub(r"[^A-Za-z0-9._\- ]+", "", str(raw or "").strip())
+    return s[:64].strip().upper()
+
+
+def _normalize_session_code(raw: Any) -> str:
+    s = re.sub(r"[^A-Za-z0-9\-]+", "", str(raw or "").strip().upper())
+    return s[:24]
+
+
+def _generate_session_code() -> str:
+    alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+    part = "".join(secrets.choice(alphabet) for _ in range(6))
+    return f"GB-{part[:3]}-{part[3:]}"
+
+
+def ensure_excel_portal_tables() -> None:
+    global _EXCEL_PORTAL_TABLES_READY
+    if _EXCEL_PORTAL_TABLES_READY:
+        return
+    with _EXCEL_PORTAL_DB_LOCK:
+        if _EXCEL_PORTAL_TABLES_READY:
+            return
+        with db_engine.begin() as conn:
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS glennbot_excel_portal_sessions (
+                    session_id VARCHAR(120) PRIMARY KEY,
+                    session_code VARCHAR(32) NOT NULL,
+                    user_id VARCHAR(160) NOT NULL,
+                    display_name VARCHAR(200) NOT NULL,
+                    email VARCHAR(200) DEFAULT '',
+                    role VARCHAR(40) DEFAULT 'registered',
+                    pc_name VARCHAR(120) DEFAULT '',
+                    browser_id VARCHAR(120) DEFAULT '',
+                    file_id VARCHAR(120) DEFAULT '',
+                    active BOOLEAN DEFAULT TRUE,
+                    logout_reason VARCHAR(80) DEFAULT '',
+                    created_at_ts DOUBLE PRECISION NOT NULL,
+                    last_activity_ts DOUBLE PRECISION NOT NULL,
+                    updated_at_str VARCHAR(80) DEFAULT ''
+                )
+            """))
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS glennbot_spreadsheet_cell_revisions (
+                    revision_id VARCHAR(120) PRIMARY KEY,
+                    file_id VARCHAR(120) DEFAULT '',
+                    workbook_id VARCHAR(120) DEFAULT '',
+                    workbook_title VARCHAR(255) DEFAULT '',
+                    sheet_name VARCHAR(160) NOT NULL,
+                    cell_coord VARCHAR(32) NOT NULL,
+                    old_value TEXT DEFAULT '',
+                    new_value TEXT DEFAULT '',
+                    edited_by_user_id VARCHAR(160) DEFAULT '',
+                    edited_by_name VARCHAR(200) DEFAULT '',
+                    edited_by_email VARCHAR(200) DEFAULT '',
+                    pc_name VARCHAR(120) DEFAULT '',
+                    edit_source VARCHAR(60) DEFAULT 'excel_desktop',
+                    created_at_ts DOUBLE PRECISION NOT NULL,
+                    created_at_str VARCHAR(80) DEFAULT ''
+                )
+            """))
+            try:
+                conn.execute(text("""
+                    CREATE INDEX IF NOT EXISTS idx_gb_cell_rev_lookup
+                    ON glennbot_spreadsheet_cell_revisions (file_id, sheet_name, cell_coord, created_at_ts DESC)
+                """))
+                conn.execute(text("""
+                    CREATE INDEX IF NOT EXISTS idx_gb_excel_sess_active
+                    ON glennbot_excel_portal_sessions (active, last_activity_ts DESC)
+                """))
+            except Exception:
+                pass
+        _EXCEL_PORTAL_TABLES_READY = True
+
+
+def get_excel_portal_config() -> Dict[str, Any]:
+    saved = db_load_kv_state(EXCEL_PORTAL_CONFIG_KV_KEY)
+    saved_dict = saved if isinstance(saved, dict) else {}
+    env_pwd = str(os.getenv("EXCEL_PORTAL_SHEET_PASSWORD") or "").strip()
+    db_pwd = str(saved_dict.get("sheet_password") or "").strip()
+    effective_pwd = env_pwd or db_pwd
+    target_file_id = str(saved_dict.get("target_file_id") or DEFAULT_EXCEL_PORTAL_FILE_ID).strip() or DEFAULT_EXCEL_PORTAL_FILE_ID
+    try:
+        timeout_sec = int(saved_dict.get("inactivity_timeout_seconds") or DEFAULT_INACTIVITY_TIMEOUT_SECONDS)
+    except Exception:
+        timeout_sec = DEFAULT_INACTIVITY_TIMEOUT_SECONDS
+    timeout_sec = max(60, min(timeout_sec, 7200))
+    return {
+        "target_file_id": target_file_id,
+        "inactivity_timeout_seconds": timeout_sec,
+        "sheet_password_configured": bool(effective_pwd),
+        "sheet_password_source": "env" if env_pwd else ("admin_saved" if db_pwd else "unset"),
+        "updated_at": str(saved_dict.get("updated_at") or ""),
+        "_effective_sheet_password": effective_pwd,
+    }
+
+
+def get_configured_sheet_password() -> str:
+    return str(get_excel_portal_config().get("_effective_sheet_password") or "")
+
+
+def save_excel_portal_config(
+    *,
+    target_file_id: Optional[str] = None,
+    sheet_password: Optional[str] = None,
+    clear_sheet_password: bool = False,
+    inactivity_timeout_seconds: Optional[int] = None,
+    updated_by: str = "",
+) -> Dict[str, Any]:
+    existing = db_load_kv_state(EXCEL_PORTAL_CONFIG_KV_KEY)
+    cfg = dict(existing) if isinstance(existing, dict) else {}
+    if target_file_id is not None and str(target_file_id).strip():
+        cfg["target_file_id"] = str(target_file_id).strip()[:120]
+    elif not cfg.get("target_file_id"):
+        cfg["target_file_id"] = DEFAULT_EXCEL_PORTAL_FILE_ID
+    if clear_sheet_password:
+        cfg["sheet_password"] = ""
+    elif sheet_password is not None and str(sheet_password).strip():
+        cfg["sheet_password"] = str(sheet_password).strip()
+    if inactivity_timeout_seconds is not None:
+        try:
+            t_val = int(inactivity_timeout_seconds)
+            cfg["inactivity_timeout_seconds"] = max(60, min(t_val, 7200))
+        except Exception:
+            pass
+    elif not cfg.get("inactivity_timeout_seconds"):
+        cfg["inactivity_timeout_seconds"] = DEFAULT_INACTIVITY_TIMEOUT_SECONDS
+    cfg["updated_at"] = _now_manila_str()
+    if updated_by:
+        cfg["updated_by"] = str(updated_by)[:160]
+    db_save_kv_state(EXCEL_PORTAL_CONFIG_KV_KEY, cfg)
+    public_cfg = get_excel_portal_config()
+    public_cfg.pop("_effective_sheet_password", None)
+    return public_cfg
+
+
+def expire_stale_portal_sessions(now_ts: Optional[float] = None) -> int:
+    ensure_excel_portal_tables()
+    now_val = float(now_ts if now_ts is not None else time.time())
+    timeout_sec = int(get_excel_portal_config().get("inactivity_timeout_seconds") or DEFAULT_INACTIVITY_TIMEOUT_SECONDS)
+    cutoff_ts = now_val - float(timeout_sec)
+    with _EXCEL_PORTAL_DB_LOCK:
+        with db_engine.begin() as conn:
+            res = conn.execute(
+                text("""
+                    UPDATE glennbot_excel_portal_sessions
+                    SET active = FALSE,
+                        logout_reason = CASE WHEN COALESCE(logout_reason, '') = '' THEN 'inactivity_timeout' ELSE logout_reason END,
+                        updated_at_str = :updated_str
+                    WHERE active = TRUE AND last_activity_ts <= :cutoff_ts
+                """),
+                {"cutoff_ts": cutoff_ts, "updated_str": _now_manila_str(now_val)},
+            )
+            return int(res.rowcount or 0)
+
+
+def _format_session_row(row: Dict[str, Any], now_ts: float, timeout_sec: int) -> Dict[str, Any]:
+    last_ts = float(row.get("last_activity_ts") or 0.0)
+    is_active = bool(row.get("active"))
+    elapsed = max(0.0, now_ts - last_ts)
+    remaining = max(0, int(round(float(timeout_sec) - elapsed))) if is_active else 0
+    if is_active and remaining <= 0:
+        is_active = False
+    return {
+        "session_id": str(row.get("session_id") or ""),
+        "session_code": str(row.get("session_code") or ""),
+        "user_id": str(row.get("user_id") or ""),
+        "display_name": str(row.get("display_name") or row.get("user_id") or ""),
+        "email": str(row.get("email") or ""),
+        "role": str(row.get("role") or "registered"),
+        "pc_name": str(row.get("pc_name") or ""),
+        "file_id": str(row.get("file_id") or DEFAULT_EXCEL_PORTAL_FILE_ID),
+        "active": is_active,
+        "logout_reason": str(row.get("logout_reason") or ("" if is_active else "inactivity_timeout")),
+        "remaining_seconds": remaining,
+        "timeout_seconds": timeout_sec,
+        "last_activity_ts": last_ts,
+        "updated_at": str(row.get("updated_at_str") or ""),
+    }
+
+
+def start_or_resume_portal_session(
+    user_obj: Dict[str, Any],
+    *,
+    existing_session_id: str = "",
+    pc_name: str = "",
+    browser_id: str = "",
+    file_id: str = "",
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    ensure_excel_portal_tables()
+    now_val = float(now_ts if now_ts is not None else time.time())
+    expire_stale_portal_sessions(now_ts=now_val)
+    cfg = get_excel_portal_config()
+    timeout_sec = int(cfg["inactivity_timeout_seconds"])
+    clean_uid = str(user_obj.get("user_id") or user_obj.get("email") or "user").strip()[:160]
+    clean_name = str(user_obj.get("display_name") or clean_uid).strip()[:200]
+    clean_email = str(user_obj.get("email") or "").strip()[:200]
+    clean_role = str(user_obj.get("role") or "registered").strip()[:40]
+    norm_pc = _normalize_pc_name(pc_name)
+    clean_browser = str(browser_id or "").strip()[:120]
+    target_fid = str(file_id or cfg["target_file_id"] or DEFAULT_EXCEL_PORTAL_FILE_ID).strip()[:120]
+    now_str = _now_manila_str(now_val)
+
+    with _EXCEL_PORTAL_DB_LOCK:
+        with db_engine.begin() as conn:
+            found_row = None
+            if existing_session_id:
+                row = conn.execute(
+                    text("""
+                        SELECT * FROM glennbot_excel_portal_sessions
+                        WHERE session_id = :sid AND user_id = :uid AND active = TRUE
+                        LIMIT 1
+                    """),
+                    {"sid": str(existing_session_id).strip()[:120], "uid": clean_uid},
+                ).mappings().first()
+                if row:
+                    found_row = dict(row)
+
+            if not found_row and clean_browser:
+                row = conn.execute(
+                    text("""
+                        SELECT * FROM glennbot_excel_portal_sessions
+                        WHERE browser_id = :bid AND user_id = :uid AND active = TRUE
+                        ORDER BY last_activity_ts DESC
+                        LIMIT 1
+                    """),
+                    {"bid": clean_browser, "uid": clean_uid},
+                ).mappings().first()
+                if row:
+                    found_row = dict(row)
+
+            if found_row:
+                next_pc = norm_pc if norm_pc else str(found_row.get("pc_name") or "")
+                conn.execute(
+                    text("""
+                        UPDATE glennbot_excel_portal_sessions
+                        SET display_name = :dname,
+                            email = :email,
+                            role = :role,
+                            pc_name = :pc_name,
+                            file_id = :file_id,
+                            last_activity_ts = :last_ts,
+                            updated_at_str = :updated_str
+                        WHERE session_id = :sid
+                    """),
+                    {
+                        "dname": clean_name,
+                        "email": clean_email,
+                        "role": clean_role,
+                        "pc_name": next_pc,
+                        "file_id": target_fid,
+                        "last_ts": now_val,
+                        "updated_str": now_str,
+                        "sid": found_row["session_id"],
+                    },
+                )
+                found_row.update({
+                    "display_name": clean_name,
+                    "email": clean_email,
+                    "role": clean_role,
+                    "pc_name": next_pc,
+                    "file_id": target_fid,
+                    "last_activity_ts": now_val,
+                    "updated_at_str": now_str,
+                })
+                return _format_session_row(found_row, now_val, timeout_sec)
+
+            new_sid = f"xlp_{uuid.uuid4().hex[:16]}"
+            new_code = _generate_session_code()
+            conn.execute(
+                text("""
+                    INSERT INTO glennbot_excel_portal_sessions (
+                        session_id, session_code, user_id, display_name, email, role,
+                        pc_name, browser_id, file_id, active, logout_reason,
+                        created_at_ts, last_activity_ts, updated_at_str
+                    ) VALUES (
+                        :sid, :scode, :uid, :dname, :email, :role,
+                        :pc_name, :bid, :fid, TRUE, '',
+                        :created_ts, :last_ts, :updated_str
+                    )
+                """),
+                {
+                    "sid": new_sid,
+                    "scode": new_code,
+                    "uid": clean_uid,
+                    "dname": clean_name,
+                    "email": clean_email,
+                    "role": clean_role,
+                    "pc_name": norm_pc,
+                    "bid": clean_browser,
+                    "fid": target_fid,
+                    "created_ts": now_val,
+                    "last_ts": now_val,
+                    "updated_str": now_str,
+                },
+            )
+            return _format_session_row(
+                {
+                    "session_id": new_sid,
+                    "session_code": new_code,
+                    "user_id": clean_uid,
+                    "display_name": clean_name,
+                    "email": clean_email,
+                    "role": clean_role,
+                    "pc_name": norm_pc,
+                    "file_id": target_fid,
+                    "active": True,
+                    "logout_reason": "",
+                    "last_activity_ts": now_val,
+                    "updated_at_str": now_str,
+                },
+                now_val,
+                timeout_sec,
+            )
+
+
+def get_portal_session_by_id(
+    session_id: str,
+    *,
+    user_id: str = "",
+    touch: bool = False,
+    now_ts: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    ensure_excel_portal_tables()
+    clean_sid = str(session_id or "").strip()[:120]
+    if not clean_sid:
+        return None
+    now_val = float(now_ts if now_ts is not None else time.time())
+    expire_stale_portal_sessions(now_ts=now_val)
+    timeout_sec = int(get_excel_portal_config()["inactivity_timeout_seconds"])
+    with _EXCEL_PORTAL_DB_LOCK:
+        with db_engine.begin() as conn:
+            if user_id:
+                row = conn.execute(
+                    text("SELECT * FROM glennbot_excel_portal_sessions WHERE session_id = :sid AND user_id = :uid LIMIT 1"),
+                    {"sid": clean_sid, "uid": str(user_id).strip()[:160]},
+                ).mappings().first()
+            else:
+                row = conn.execute(
+                    text("SELECT * FROM glennbot_excel_portal_sessions WHERE session_id = :sid LIMIT 1"),
+                    {"sid": clean_sid},
+                ).mappings().first()
+            if not row:
+                return None
+            rec = dict(row)
+            if touch and bool(rec.get("active")):
+                now_str = _now_manila_str(now_val)
+                conn.execute(
+                    text("""
+                        UPDATE glennbot_excel_portal_sessions
+                        SET last_activity_ts = :last_ts, updated_at_str = :updated_str
+                        WHERE session_id = :sid AND active = TRUE
+                    """),
+                    {"last_ts": now_val, "updated_str": now_str, "sid": clean_sid},
+                )
+                rec["last_activity_ts"] = now_val
+                rec["updated_at_str"] = now_str
+            return _format_session_row(rec, now_val, timeout_sec)
+
+
+def bind_portal_session_pc(
+    session_id: str,
+    user_id: str,
+    pc_name: str,
+    now_ts: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    ensure_excel_portal_tables()
+    now_val = float(now_ts if now_ts is not None else time.time())
+    expire_stale_portal_sessions(now_ts=now_val)
+    clean_sid = str(session_id or "").strip()[:120]
+    clean_uid = str(user_id or "").strip()[:160]
+    norm_pc = _normalize_pc_name(pc_name)
+    timeout_sec = int(get_excel_portal_config()["inactivity_timeout_seconds"])
+    with _EXCEL_PORTAL_DB_LOCK:
+        with db_engine.begin() as conn:
+            row = conn.execute(
+                text("""
+                    SELECT * FROM glennbot_excel_portal_sessions
+                    WHERE session_id = :sid AND user_id = :uid AND active = TRUE
+                    LIMIT 1
+                """),
+                {"sid": clean_sid, "uid": clean_uid},
+            ).mappings().first()
+            if not row:
+                return None
+            now_str = _now_manila_str(now_val)
+            conn.execute(
+                text("""
+                    UPDATE glennbot_excel_portal_sessions
+                    SET pc_name = :pc_name, last_activity_ts = :last_ts, updated_at_str = :updated_str
+                    WHERE session_id = :sid
+                """),
+                {"pc_name": norm_pc, "last_ts": now_val, "updated_str": now_str, "sid": clean_sid},
+            )
+            rec = dict(row)
+            rec["pc_name"] = norm_pc
+            rec["last_activity_ts"] = now_val
+            rec["updated_at_str"] = now_str
+            return _format_session_row(rec, now_val, timeout_sec)
+
+
+def logout_portal_session(
+    *,
+    session_id: str = "",
+    session_code: str = "",
+    pc_name: str = "",
+    user_id: str = "",
+    reason: str = "manual_logout",
+    now_ts: Optional[float] = None,
+) -> int:
+    ensure_excel_portal_tables()
+    now_val = float(now_ts if now_ts is not None else time.time())
+    clean_reason = re.sub(r"[^a-zA-Z0-9_\-]+", "", str(reason or "manual_logout"))[:60] or "manual_logout"
+    now_str = _now_manila_str(now_val)
+    clean_sid = str(session_id or "").strip()[:120]
+    clean_code = _normalize_session_code(session_code)
+    norm_pc = _normalize_pc_name(pc_name)
+    clean_uid = str(user_id or "").strip()[:160]
+
+    with _EXCEL_PORTAL_DB_LOCK:
+        with db_engine.begin() as conn:
+            if clean_sid:
+                res = conn.execute(
+                    text("""
+                        UPDATE glennbot_excel_portal_sessions
+                        SET active = FALSE, logout_reason = :reason, updated_at_str = :updated_str
+                        WHERE session_id = :sid AND active = TRUE
+                    """),
+                    {"reason": clean_reason, "updated_str": now_str, "sid": clean_sid},
+                )
+                return int(res.rowcount or 0)
+            if clean_code:
+                res = conn.execute(
+                    text("""
+                        UPDATE glennbot_excel_portal_sessions
+                        SET active = FALSE, logout_reason = :reason, updated_at_str = :updated_str
+                        WHERE session_code = :scode AND active = TRUE
+                    """),
+                    {"reason": clean_reason, "updated_str": now_str, "scode": clean_code},
+                )
+                return int(res.rowcount or 0)
+            if norm_pc:
+                res = conn.execute(
+                    text("""
+                        UPDATE glennbot_excel_portal_sessions
+                        SET active = FALSE, logout_reason = :reason, updated_at_str = :updated_str
+                        WHERE UPPER(pc_name) = :pc_name AND active = TRUE
+                    """),
+                    {"reason": clean_reason, "updated_str": now_str, "pc_name": norm_pc},
+                )
+                return int(res.rowcount or 0)
+            if clean_uid:
+                res = conn.execute(
+                    text("""
+                        UPDATE glennbot_excel_portal_sessions
+                        SET active = FALSE, logout_reason = :reason, updated_at_str = :updated_str
+                        WHERE user_id = :uid AND active = TRUE
+                    """),
+                    {"reason": clean_reason, "updated_str": now_str, "uid": clean_uid},
+                )
+                return int(res.rowcount or 0)
+            return 0
+
+
+def check_desktop_excel_unlock(
+    *,
+    pc_name: str = "",
+    session_code: str = "",
+    touch_activity: bool = False,
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Called by Desktop Excel (.xlsm) VBA macro to verify whether this PC / Session Code
+    currently has an active, non-expired GlennBot Excel Portal login.
+    Returns `sheet_password` ONLY when unlocked is True.
+    """
+    ensure_excel_portal_tables()
+    now_val = float(now_ts if now_ts is not None else time.time())
+    expire_stale_portal_sessions(now_ts=now_val)
+    cfg = get_excel_portal_config()
+    timeout_sec = int(cfg["inactivity_timeout_seconds"])
+    clean_code = _normalize_session_code(session_code)
+    norm_pc = _normalize_pc_name(pc_name)
+
+    if not clean_code and not norm_pc:
+        return {
+            "status": "locked",
+            "unlocked": False,
+            "reason": "missing_pc_or_code",
+            "message": "Provide pc_name or session_code to check Excel unlock status.",
+            "sheet_password": "",
+        }
+
+    with _EXCEL_PORTAL_DB_LOCK:
+        with db_engine.begin() as conn:
+            matched = None
+            if clean_code:
+                row = conn.execute(
+                    text("""
+                        SELECT * FROM glennbot_excel_portal_sessions
+                        WHERE session_code = :scode AND active = TRUE
+                        ORDER BY last_activity_ts DESC
+                        LIMIT 1
+                    """),
+                    {"scode": clean_code},
+                ).mappings().first()
+                if row:
+                    matched = dict(row)
+                    # Auto-bind pc_name on first desktop handshake if user logged in with code
+                    if norm_pc and not str(matched.get("pc_name") or "").strip():
+                        conn.execute(
+                            text("UPDATE glennbot_excel_portal_sessions SET pc_name = :pc_name WHERE session_id = :sid"),
+                            {"pc_name": norm_pc, "sid": matched["session_id"]},
+                        )
+                        matched["pc_name"] = norm_pc
+
+            if not matched and norm_pc:
+                row = conn.execute(
+                    text("""
+                        SELECT * FROM glennbot_excel_portal_sessions
+                        WHERE UPPER(pc_name) = :pc_name AND active = TRUE
+                        ORDER BY last_activity_ts DESC
+                        LIMIT 1
+                    """),
+                    {"pc_name": norm_pc},
+                ).mappings().first()
+                if row:
+                    matched = dict(row)
+
+            if not matched:
+                return {
+                    "status": "locked",
+                    "unlocked": False,
+                    "reason": "not_logged_in",
+                    "message": "No active Excel Portal login found for this PC. Sign in via the shareable Excel Portal link to unlock.",
+                    "sheet_password": "",
+                }
+
+            if touch_activity:
+                now_str = _now_manila_str(now_val)
+                conn.execute(
+                    text("""
+                        UPDATE glennbot_excel_portal_sessions
+                        SET last_activity_ts = :last_ts, updated_at_str = :updated_str
+                        WHERE session_id = :sid
+                    """),
+                    {"last_ts": now_val, "updated_str": now_str, "sid": matched["session_id"]},
+                )
+                matched["last_activity_ts"] = now_val
+                matched["updated_at_str"] = now_str
+
+            sess_info = _format_session_row(matched, now_val, timeout_sec)
+            if not sess_info["active"]:
+                return {
+                    "status": "locked",
+                    "unlocked": False,
+                    "reason": "inactivity_timeout",
+                    "message": "Session expired due to 10 minutes of inactivity. Sign in again to unlock.",
+                    "sheet_password": "",
+                }
+
+            unlock_pwd = str(cfg.get("_effective_sheet_password") or "")
+            return {
+                "status": "unlocked",
+                "unlocked": True,
+                "session_id": sess_info["session_id"],
+                "session_code": sess_info["session_code"],
+                "user_id": sess_info["user_id"],
+                "display_name": sess_info["display_name"],
+                "email": sess_info["email"],
+                "role": sess_info["role"],
+                "pc_name": sess_info["pc_name"],
+                "file_id": sess_info["file_id"],
+                "remaining_seconds": sess_info["remaining_seconds"],
+                "sheet_password_configured": bool(unlock_pwd),
+                "sheet_password": unlock_pwd,
+            }
+
+
+def resolve_active_editor_for_sync(
+    *,
+    session_code: str = "",
+    pc_name: str = "",
+    explicit_user_id: str = "",
+    explicit_name: str = "",
+    explicit_email: str = "",
+    edit_source: str = "excel_desktop",
+) -> Dict[str, str]:
+    """Resolves the logged-in editor identity for cell revision logging (and refreshes activity on real edits)."""
+    if session_code or pc_name:
+        res = check_desktop_excel_unlock(
+            pc_name=pc_name,
+            session_code=session_code,
+            touch_activity=True,
+        )
+        if res.get("unlocked"):
+            return {
+                "user_id": str(res.get("user_id") or ""),
+                "display_name": str(res.get("display_name") or res.get("user_id") or ""),
+                "email": str(res.get("email") or ""),
+                "pc_name": str(res.get("pc_name") or _normalize_pc_name(pc_name)),
+                "edit_source": str(edit_source or "excel_desktop"),
+            }
+    uid = str(explicit_user_id or "").strip()
+    dname = str(explicit_name or uid or "GlennBot User").strip()
+    return {
+        "user_id": uid[:160],
+        "display_name": dname[:200],
+        "email": str(explicit_email or "").strip()[:200],
+        "pc_name": _normalize_pc_name(pc_name),
+        "edit_source": str(edit_source or "api")[:60],
+    }
+
+
+def list_active_portal_sessions(now_ts: Optional[float] = None) -> List[Dict[str, Any]]:
+    ensure_excel_portal_tables()
+    now_val = float(now_ts if now_ts is not None else time.time())
+    expire_stale_portal_sessions(now_ts=now_val)
+    timeout_sec = int(get_excel_portal_config()["inactivity_timeout_seconds"])
+    with _EXCEL_PORTAL_DB_LOCK:
+        with db_engine.connect() as conn:
+            rows = conn.execute(
+                text("""
+                    SELECT * FROM glennbot_excel_portal_sessions
+                    WHERE active = TRUE
+                    ORDER BY last_activity_ts DESC
+                    LIMIT 100
+                """)
+            ).mappings().all()
+            return [_format_session_row(dict(r), now_val, timeout_sec) for r in rows]
+
+
+def record_cell_revisions(
+    *,
+    file_id: str,
+    workbook_id: str,
+    workbook_title: str,
+    sheet_name: str,
+    changes: List[Tuple[str, str, str]],
+    editor: Dict[str, str],
+    now_ts: Optional[float] = None,
+) -> int:
+    """
+    Persists cell-level revision history rows for every (coord, old_val, new_val) where old_val != new_val.
+    """
+    if not changes:
+        return 0
+    ensure_excel_portal_tables()
+    now_val = float(now_ts if now_ts is not None else time.time())
+    now_str = _now_manila_str(now_val)
+    rows_to_insert = []
+    for coord, old_val, new_val in changes:
+        c_norm = str(coord or "").strip().upper()
+        old_s = str(old_val if old_val is not None else "")
+        new_s = str(new_val if new_val is not None else "")
+        if not c_norm or old_s == new_s:
+            continue
+        rows_to_insert.append({
+            "rev_id": f"rev_{int(now_val * 1000)}_{uuid.uuid4().hex[:8]}",
+            "file_id": str(file_id or "").strip()[:120],
+            "workbook_id": str(workbook_id or "").strip()[:120],
+            "workbook_title": str(workbook_title or "").strip()[:255],
+            "sheet_name": str(sheet_name or "Sheet1").strip()[:160],
+            "cell_coord": c_norm[:32],
+            "old_value": old_s,
+            "new_value": new_s,
+            "edited_by_user_id": str(editor.get("user_id") or "").strip()[:160],
+            "edited_by_name": str(editor.get("display_name") or editor.get("user_id") or "Unknown User").strip()[:200],
+            "edited_by_email": str(editor.get("email") or "").strip()[:200],
+            "pc_name": _normalize_pc_name(editor.get("pc_name") or ""),
+            "edit_source": str(editor.get("edit_source") or "excel_desktop").strip()[:60],
+            "created_at_ts": now_val,
+            "created_at_str": now_str,
+        })
+    if not rows_to_insert:
+        return 0
+    with _EXCEL_PORTAL_DB_LOCK:
+        with db_engine.begin() as conn:
+            conn.execute(
+                text("""
+                    INSERT INTO glennbot_spreadsheet_cell_revisions (
+                        revision_id, file_id, workbook_id, workbook_title, sheet_name, cell_coord,
+                        old_value, new_value, edited_by_user_id, edited_by_name, edited_by_email,
+                        pc_name, edit_source, created_at_ts, created_at_str
+                    ) VALUES (
+                        :rev_id, :file_id, :workbook_id, :workbook_title, :sheet_name, :cell_coord,
+                        :old_value, :new_value, :edited_by_user_id, :edited_by_name, :edited_by_email,
+                        :pc_name, :edit_source, :created_at_ts, :created_at_str
+                    )
+                """),
+                rows_to_insert,
+            )
+    return len(rows_to_insert)
+
+
+def get_cell_revisions(
+    *,
+    file_id: str = "",
+    workbook_id: str = "",
+    sheet_name: str = "",
+    cell_coord: str = "",
+    limit: int = 40,
+) -> List[Dict[str, Any]]:
+    ensure_excel_portal_tables()
+    clean_fid = str(file_id or "").strip()[:120]
+    clean_wid = str(workbook_id or "").strip()[:120]
+    clean_sheet = str(sheet_name or "").strip()[:160]
+    clean_coord = str(cell_coord or "").strip().upper()[:32]
+    safe_limit = max(1, min(int(limit or 40), 200))
+
+    where_clauses: List[str] = []
+    params: Dict[str, Any] = {"lim": safe_limit}
+    if clean_fid and clean_wid:
+        where_clauses.append("(file_id = :fid OR workbook_id = :wid)")
+        params["fid"] = clean_fid
+        params["wid"] = clean_wid
+    elif clean_fid:
+        where_clauses.append("(file_id = :fid OR workbook_id = :fid)")
+        params["fid"] = clean_fid
+    elif clean_wid:
+        where_clauses.append("(workbook_id = :wid OR file_id = :wid)")
+        params["wid"] = clean_wid
+    if clean_sheet:
+        where_clauses.append("LOWER(sheet_name) = LOWER(:sname)")
+        params["sname"] = clean_sheet
+    if clean_coord:
+        where_clauses.append("UPPER(cell_coord) = :coord")
+        params["coord"] = clean_coord
+
+    where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+    sql = f"""
+        SELECT revision_id, file_id, workbook_id, workbook_title, sheet_name, cell_coord,
+               old_value, new_value, edited_by_user_id, edited_by_name, edited_by_email,
+               pc_name, edit_source, created_at_ts, created_at_str
+        FROM glennbot_spreadsheet_cell_revisions
+        {where_sql}
+        ORDER BY created_at_ts DESC
+        LIMIT :lim
+    """
+    with _EXCEL_PORTAL_DB_LOCK:
+        with db_engine.connect() as conn:
+            rows = conn.execute(text(sql), params).mappings().all()
+            return [dict(r) for r in rows]
+
+
+def get_sheet_revision_counts(
+    *,
+    file_id: str = "",
+    workbook_id: str = "",
+    sheet_name: str = "",
+) -> Dict[str, int]:
+    ensure_excel_portal_tables()
+    clean_fid = str(file_id or "").strip()[:120]
+    clean_wid = str(workbook_id or "").strip()[:120]
+    clean_sheet = str(sheet_name or "").strip()[:160]
+
+    where_clauses: List[str] = []
+    params: Dict[str, Any] = {}
+    if clean_fid and clean_wid:
+        where_clauses.append("(file_id = :fid OR workbook_id = :wid)")
+        params["fid"] = clean_fid
+        params["wid"] = clean_wid
+    elif clean_fid:
+        where_clauses.append("(file_id = :fid OR workbook_id = :fid)")
+        params["fid"] = clean_fid
+    elif clean_wid:
+        where_clauses.append("(workbook_id = :wid OR file_id = :wid)")
+        params["wid"] = clean_wid
+    if clean_sheet:
+        where_clauses.append("LOWER(sheet_name) = LOWER(:sname)")
+        params["sname"] = clean_sheet
+
+    where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+    sql = f"""
+        SELECT UPPER(cell_coord) AS coord, COUNT(*) AS cnt
+        FROM glennbot_spreadsheet_cell_revisions
+        {where_sql}
+        GROUP BY UPPER(cell_coord)
+    """
+    with _EXCEL_PORTAL_DB_LOCK:
+        with db_engine.connect() as conn:
+            rows = conn.execute(text(sql), params).mappings().all()
+            return {str(r["coord"]): int(r["cnt"]) for r in rows if r.get("coord")}
+
+
+def build_excel_vba_macro_source(base_url: str, file_id: str = DEFAULT_EXCEL_PORTAL_FILE_ID) -> str:
+    clean_base = str(base_url or "https://app.glennardtasico.com").rstrip("/")
+    clean_fid = str(file_id or DEFAULT_EXCEL_PORTAL_FILE_ID).strip() or DEFAULT_EXCEL_PORTAL_FILE_ID
+    lines = [
+        "' ==============================================================================",
+        "' GlennBot Excel Access Control + 2-Way Sync VBA Module (Auto-Unlock & Auto-Lock)",
+        "' 1. Put the 3 event hooks at the bottom inside `ThisWorkbook`.",
+        "' 2. Put the rest in a Standard Module named `ModGlennBotExcelPortal`.",
+        "' 3. Paste your GlennBot Internal API Key in GLENNBOT_API_KEY (never hardcode your sheet password!).",
+        "' ==============================================================================",
+        "Option Explicit",
+        "",
+        f'Public Const GLENNBOT_BASE_URL As String = "{clean_base}"',
+        f'Public Const GLENNBOT_FILE_ID As String = "{clean_fid}"',
+        'Public Const GLENNBOT_API_KEY As String = "PASTE_YOUR_GLENNBOT_INTERNAL_API_KEY_HERE"',
+        "Public Const POLL_INTERVAL_SECONDS As Long = 10",
+        "",
+        "Public gIsUnlocked As Boolean",
+        "Public gCurrentSheetPassword As String",
+        "Public gActiveUserName As String",
+        "Public gActiveSessionCode As String",
+        "Public gNextPollTime As Date",
+        "Public gSuppressChangePush As Boolean",
+        "",
+        "Public Sub GlennBot_OnWorkbookOpen()",
+        "    gIsUnlocked = False",
+        '    gActiveUserName = ""',
+        '    gCurrentSheetPassword = ""',
+        '    Application.StatusBar = "GlennBot: Sheet Locked — Sign in at " & GLENNBOT_BASE_URL & "/excel-portal (PC: " & Environ("COMPUTERNAME") & ")"',
+        "    GlennBot_CheckUnlockStatus",
+        "    GlennBot_ScheduleNextPoll",
+        "End Sub",
+        "",
+        "Public Sub GlennBot_OnWorkbookBeforeClose()",
+        "    On Error Resume Next",
+        "    If gNextPollTime <> 0 Then",
+        '        Application.OnTime EarliestTime:=gNextPollTime, Procedure:="GlennBot_PollTick", Schedule:=False',
+        "        gNextPollTime = 0",
+        "    End If",
+        "    GlennBot_LockAllSheets",
+        "    GlennBot_SendDesktopLogout",
+        "    Application.StatusBar = False",
+        "End Sub",
+        "",
+        "Public Sub GlennBot_ScheduleNextPoll()",
+        "    On Error Resume Next",
+        "    gNextPollTime = Now + TimeSerial(0, 0, POLL_INTERVAL_SECONDS)",
+        '    Application.OnTime EarliestTime:=gNextPollTime, Procedure:="GlennBot_PollTick", Schedule:=True',
+        "End Sub",
+        "",
+        "Public Sub GlennBot_PollTick()",
+        "    On Error Resume Next",
+        "    GlennBot_CheckUnlockStatus",
+        "    GlennBot_ScheduleNextPoll",
+        "End Sub",
+        "",
+        "Public Sub GlennBot_EnterSessionCode()",
+        "    Dim codeIn As String",
+        '    codeIn = Trim(InputBox("Enter the Session Code shown on " & GLENNBOT_BASE_URL & "/excel-portal (or leave blank to auto-match Windows PC Name " & Environ("COMPUTERNAME") & "):", "GlennBot Excel Unlock", gActiveSessionCode))',
+        "    gActiveSessionCode = UCase(codeIn)",
+        "    GlennBot_CheckUnlockStatus",
+        "End Sub",
+        "",
+        "Public Sub GlennBot_CheckUnlockStatus()",
+        "    On Error GoTo ErrHandler",
+        "    Dim http As Object",
+        "    Dim url As String",
+        "    Dim payload As String",
+        "    Dim respText As String",
+        "    Dim pcName As String",
+        '    pcName = Environ("COMPUTERNAME")',
+        "",
+        '    url = GLENNBOT_BASE_URL & "/api/v1/excel-portal/session-check"',
+        '    payload = "{""pc_name"":""" & JsonEscape(pcName) & """,""session_code"":""" & JsonEscape(gActiveSessionCode) & """}"',
+        "",
+        '    Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")',
+        '    http.Open "POST", url, False',
+        '    http.setRequestHeader "Content-Type", "application/json"',
+        '    http.setRequestHeader "X-API-Key", GLENNBOT_API_KEY',
+        "    http.send payload",
+        "    respText = http.responseText",
+        "",
+        '    If InStr(1, respText, """unlocked"":true", vbTextCompare) > 0 Or InStr(1, respText, """unlocked"": true", vbTextCompare) > 0 Then',
+        "        Dim pwd As String",
+        "        Dim dispName As String",
+        '        pwd = ExtractJsonString(respText, "sheet_password")',
+        '        dispName = ExtractJsonString(respText, "display_name")',
+        "        If Len(pwd) > 0 Then",
+        "            gCurrentSheetPassword = pwd",
+        "            If Not gIsUnlocked Then",
+        "                GlennBot_UnlockAllSheets pwd",
+        "            End If",
+        "            gIsUnlocked = True",
+        "            gActiveUserName = dispName",
+        '            Application.StatusBar = "GlennBot Unlocked — Signed in as " & dispName & " (PC: " & pcName & ")"',
+        "        End If",
+        "    Else",
+        "        If gIsUnlocked Then",
+        "            GlennBot_LockAllSheets",
+        "        End If",
+        "        gIsUnlocked = False",
+        '        gActiveUserName = ""',
+        '        Application.StatusBar = "GlennBot Locked — Sign in at " & GLENNBOT_BASE_URL & "/excel-portal (PC: " & pcName & ")"',
+        "    End If",
+        "    Exit Sub",
+        "ErrHandler:",
+        '    Application.StatusBar = "GlennBot Sync Warning: Unable to reach portal server."',
+        "End Sub",
+        "",
+        "Public Sub GlennBot_UnlockAllSheets(ByVal sheetPwd As String)",
+        "    On Error Resume Next",
+        "    Dim ws As Worksheet",
+        "    For Each ws In ThisWorkbook.Worksheets",
+        "        ws.Unprotect Password:=sheetPwd",
+        "    Next ws",
+        "End Sub",
+        "",
+        "Public Sub GlennBot_LockAllSheets()",
+        "    On Error Resume Next",
+        "    Dim ws As Worksheet",
+        "    For Each ws In ThisWorkbook.Worksheets",
+        "        If Len(gCurrentSheetPassword) > 0 Then",
+        "            ws.Protect Password:=gCurrentSheetPassword, UserInterfaceOnly:=False",
+        "        Else",
+        "            ws.Protect UserInterfaceOnly:=False",
+        "        End If",
+        "    Next ws",
+        "End Sub",
+        "",
+        "Public Sub GlennBot_SendDesktopLogout()",
+        "    On Error Resume Next",
+        "    Dim http As Object",
+        "    Dim url As String",
+        "    Dim payload As String",
+        '    url = GLENNBOT_BASE_URL & "/api/v1/excel-portal/session-logout"',
+        '    payload = "{""pc_name"":""" & JsonEscape(Environ("COMPUTERNAME")) & """,""session_code"":""" & JsonEscape(gActiveSessionCode) & """,""reason"":""excel_closed""}"',
+        '    Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")',
+        '    http.Open "POST", url, False',
+        '    http.setRequestHeader "Content-Type", "application/json"',
+        '    http.setRequestHeader "X-API-Key", GLENNBOT_API_KEY',
+        "    http.send payload",
+        "End Sub",
+        "",
+        "Public Sub GlennBot_OnSheetChange(ByVal Sh As Object, ByVal Target As Range)",
+        "    On Error GoTo Done",
+        "    If gSuppressChangePush Then Exit Sub",
+        "    If Not gIsUnlocked Then Exit Sub",
+        "    Dim c As Range",
+        "    Dim cellsJson As String",
+        "    Dim firstItem As Boolean",
+        "    firstItem = True",
+        '    cellsJson = "{"',
+        "    For Each c In Target.Cells",
+        "        If c.Cells.Count = 1 Then",
+        '            If Not firstItem Then cellsJson = cellsJson & ","',
+        '            cellsJson = cellsJson & """" & Replace(c.Address(False, False), "$", "") & """:""" & JsonEscape(CStr(c.Formula)) & """"',
+        "            firstItem = False",
+        "        End If",
+        "    Next c",
+        '    cellsJson = cellsJson & "}"',
+        "    If firstItem Then Exit Sub",
+        "",
+        "    Dim http As Object",
+        "    Dim url As String",
+        "    Dim payload As String",
+        '    url = GLENNBOT_BASE_URL & "/api/automations/workflows/execute"',
+        '    payload = "{""event_type"":""spreadsheet.sync"",""live_execution"":true,""payload"":{""action"":""push_sheet"",""file_id"":""" & GLENNBOT_FILE_ID & """,""sheet_name"":""" & JsonEscape(Sh.Name) & """,""pc_name"":""" & JsonEscape(Environ("COMPUTERNAME")) & """,""session_code"":""" & JsonEscape(gActiveSessionCode) & """,""cells"":" & cellsJson & "}}"',
+        '    Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")',
+        '    http.Open "POST", url, False',
+        '    http.setRequestHeader "Content-Type", "application/json"',
+        '    http.setRequestHeader "X-API-Key", GLENNBOT_API_KEY',
+        "    http.send payload",
+        "Done:",
+        "End Sub",
+        "",
+        "Private Function JsonEscape(ByVal s As String) As String",
+        '    s = Replace(s, "\\", "\\\\")',
+        '    s = Replace(s, """", "\\""")',
+        '    s = Replace(s, vbCrLf, "\\n")',
+        '    s = Replace(s, vbCr, "\\n")',
+        '    s = Replace(s, vbLf, "\\n")',
+        "    JsonEscape = s",
+        "End Function",
+        "",
+        "Private Function ExtractJsonString(ByVal jsonText As String, ByVal keyName As String) As String",
+        "    Dim pattern As String",
+        "    Dim pos As Long, startQ As Long, endQ As Long",
+        '    pattern = """" & keyName & """"',
+        "    pos = InStr(1, jsonText, pattern, vbTextCompare)",
+        "    If pos = 0 Then Exit Function",
+        '    pos = InStr(pos + Len(pattern), jsonText, ":")',
+        "    If pos = 0 Then Exit Function",
+        '    startQ = InStr(pos, jsonText, """")',
+        "    If startQ = 0 Then Exit Function",
+        '    endQ = InStr(startQ + 1, jsonText, """")',
+        "    If endQ = 0 Then Exit Function",
+        "    ExtractJsonString = Mid(jsonText, startQ + 1, endQ - startQ - 1)",
+        "End Function",
+        "",
+        "' --- PASTE THESE 3 LINES INSIDE `ThisWorkbook` CODE WINDOW ---",
+        "' Private Sub Workbook_Open(): GlennBot_OnWorkbookOpen: End Sub",
+        "' Private Sub Workbook_BeforeClose(Cancel As Boolean): GlennBot_OnWorkbookBeforeClose: End Sub",
+        "' Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range): GlennBot_OnSheetChange Sh, Target: End Sub",
+    ]
+    return "\n".join(lines) + "\n"

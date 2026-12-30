@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+ <meta charset="UTF-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1.0">
+ <title>GlennBot Excel Access Portal</title>
+ <meta name="description" content="Sign in with your GlennBot account to unlock Desktop Excel (.xlsm), view live sheets, and inspect per-cell revision history.">
+ <link rel="preconnect" href="https://fonts.googleapis.com">
+ <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+ <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+ <script src="https://cdn.tailwindcss.com"></script>
+ <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+ <script>
+  tailwind.config = {
+   theme: {
+    extend: {
+     fontFamily: {
+      sans: ['Plus Jakarta Sans', 'system-ui', 'sans-serif'],
+      mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+     },
+     colors: {
+      'gb-cyan': '#06b6d4',
+     },
+    },
+   },
+  };
+ </script>
+ <style>
+  body {
+   font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+   background: #0b1120;
+   color: #e2e8f0;
+  }
+  .xl-grid-table {
+   border-collapse: separate;
+   border-spacing: 0;
+  }
+  .xl-grid-table th,
+  .xl-grid-table td {
+   border-right: 1px solid #1e293b;
+   border-bottom: 1px solid #1e293b;
+  }
+  .xl-cell {
+   position: relative;
+   min-width: 120px;
+   max-width: 240px;
+   height: 36px;
+   padding: 0 10px;
+   font-size: 13px;
+   cursor: pointer;
+   transition: background-color 120ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .xl-cell:hover {
+   background-color: rgba(6, 182, 212, 0.08);
+  }
+  .xl-cell.xl-cell-selected {
+   background-color: rgba(6, 182, 212, 0.14);
+   box-shadow: inset 0 0 0 2px #06b6d4;
+  }
+  .xl-cell.xl-has-rev::after {
+   content: '';
+   position: absolute;
+   top: 0;
+   right: 0;
+   width: 0;
+   height: 0;
+   border-style: solid;
+   border-width: 0 8px 8px 0;
+   border-color: transparent #06b6d4 transparent transparent;
+  }
+  .xl-bubble-popover {
+   transition: opacity 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @media (prefers-reduced-motion: reduce) {
+   .xl-cell,
+   .xl-bubble-popover {
+    transition: none;
+   }
+  }
+ </style>
+</head>
+<body class="min-h-screen bg-[#0b1120] text-slate-200 antialiased"
+ data-target-file-id="{{ target_file_id }}"
+ data-timeout-seconds="{{ inactivity_timeout_seconds }}"
+ data-shareable-url="{{ shareable_url }}"
+ data-initial-auth="{{ 'true' if initial_authenticated else 'false' }}">
+
+ <!-- AUTH GATE VIEW (UNIFIED GLENNBOT ACCOUNT SIGN IN & CREATE ACCOUNT) -->
+ <main id="xlp-auth-view" class="min-h-screen flex items-center justify-center p-4 sm:p-8">
+  <div class="w-full max-w-[980px] grid grid-cols-1 lg:grid-cols-12 border border-slate-800 rounded-xl bg-[#111827] overflow-hidden">
+   <!-- LEFT CONTEXT PANEL -->
+   <div class="lg:col-span-5 p-7 sm:p-9 bg-[#0f172a] border-b lg:border-b-0 lg:border-r border-slate-800 flex flex-col justify-between gap-8">
+    <div>
+     <div class="flex items-center gap-3">
+      <img src="/Profile Picture.jfif" alt="GlennBot Logo" class="w-9 h-9 rounded-lg object-cover border border-slate-700" onerror="this.style.display='none'">
+      <span class="text-base font-semibold tracking-tight text-white">GlennBot Excel Portal</span>
+     </div>
+     <h1 class="mt-7 text-2xl sm:text-[26px] font-semibold text-white leading-snug" style="text-wrap: balance;">
+      Unlock Desktop Excel &amp; Track Cell Revisions
+     </h1>
+     <p class="mt-3 text-sm text-slate-400 leading-relaxed">
+      Sign in with your GlennBot account to automatically unprotect your Desktop <span class="font-mono text-slate-200">.xlsm</span> workbook on this PC, view live sheets, and inspect per-cell edit history.
+     </p>
+     <dl class="mt-7 space-y-3.5 text-xs text-slate-300 border-t border-slate-800 pt-5">
+      <div class="flex items-start gap-2.5">
+       <i class="fas fa-lock-open text-gb-cyan mt-0.5 w-4 shrink-0"></i>
+       <div>
+        <dt class="font-medium text-white">Automatic Sheet Unprotect</dt>
+        <dd class="text-slate-400 mt-0.5">Protected sheets unlock only while your PC session is active.</dd>
+       </div>
+      </div>
+      <div class="flex items-start gap-2.5">
+       <i class="fas fa-clock text-gb-cyan mt-0.5 w-4 shrink-0"></i>
+       <div>
+        <dt class="font-medium text-white">10-Minute Inactivity &amp; Close Auto-Lock</dt>
+        <dd class="text-slate-400 mt-0.5">Closing Excel or staying idle for 10 minutes automatically signs out and re-locks all sheets.</dd>
+       </div>
+      </div>
+      <div class="flex items-start gap-2.5">
+       <i class="fas fa-history text-gb-cyan mt-0.5 w-4 shrink-0"></i>
+       <div>
+        <dt class="font-medium text-white">Cell-Level Revision Bubble</dt>
+        <dd class="text-slate-400 mt-0.5">Click any cell to see who edited it, when, and the previous value.</dd>
+       </div>
+      </div>
+     </dl>
+    </div>
+    <div class="text-xs text-slate-500 flex items-center gap-2 border-t border-slate-800/80 pt-4">
+     <span>Unified GlennBot Account</span>
+     <span aria-hidden="true">·</span>
+     <a href="/" class="text-slate-300 hover:text-gb-cyan transition-colors">Main Dashboard</a>
+    </div>
+   </div>
+
+   <!-- RIGHT LOGIN / REGISTER PANEL -->
+   <div class="lg:col-span-7 p-7 sm:p-9 flex flex-col justify-center">
+    <div id="xlp-auth-notice" role="alert" class="hidden mb-5 px-4 py-3 rounded-lg border text-xs leading-relaxed"></div>
+
+    <!-- MODE SWITCH (SIGN IN / CREATE ACCOUNT) -->
+    <div class="flex items-center justify-between gap-4 border-b border-slate-800 pb-4 mb-6">
+     <div>
+      <h2 id="xlp-auth-heading" class="text-lg font-semibold text-white">Sign in to GlennBot</h2>
+      <p id="xlp-auth-sub" class="text-xs text-slate-400 mt-0.5">Use your GlennBot username, email, or create a new account.</p>
+     </div>
+     <div class="inline-flex items-center p-1 bg-slate-900 border border-slate-800 rounded-lg shrink-0" role="tablist" aria-label="Account mode">
+      <button type="button" id="xlp-tab-login" role="tab" aria-selected="true" class="px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 text-white whitespace-nowrap shrink-0 cursor-pointer">
+       Sign In
+      </button>
+      <button type="button" id="xlp-tab-register" role="tab" aria-selected="false" class="px-3 py-1.5 rounded-md text-xs font-medium text-slate-400 hover:text-white whitespace-nowrap shrink-0 cursor-pointer">
+       Create Account
+      </button>
+     </div>
+    </div>
+
+    <!-- SIGN IN FORM -->
+    <form id="xlp-login-form" class="space-y-4">
+     <div>
+      <label for="xlp-login-uid" class="block text-xs font-medium text-slate-300 mb-1.5">Username / User ID or Email</label>
+      <input id="xlp-login-uid" name="user_id" type="text" autocomplete="username" required placeholder="Enter your GlennBot username or email" class="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+     </div>
+     <div>
+      <label for="xlp-login-pwd" class="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
+      <div class="relative">
+       <input id="xlp-login-pwd" name="password" type="password" autocomplete="current-password" required placeholder="Enter your password" class="w-full px-3.5 py-2.5 pr-10 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+       <button type="button" id="xlp-toggle-login-pwd" aria-label="Toggle password visibility" class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white cursor-pointer">
+        <i class="fas fa-eye text-xs"></i>
+       </button>
+      </div>
+     </div>
+     <div>
+      <label for="xlp-login-pc" class="block text-xs font-medium text-slate-300 mb-1.5">Windows PC Name (Optional — for instant auto-unlock)</label>
+      <input id="xlp-login-pc" name="pc_name" type="text" placeholder="e.g. DESKTOP-OFFICE01 (or leave blank to use Session Code)" class="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+     </div>
+     <button type="submit" id="xlp-login-submit" class="w-full py-2.5 px-4 rounded-lg bg-gb-cyan hover:bg-cyan-400 text-slate-950 font-semibold text-sm transition-colors cursor-pointer">
+      Sign In &amp; Unlock Excel
+     </button>
+
+     <div class="relative py-2 flex items-center gap-3">
+      <div class="flex-1 h-px bg-slate-800"></div>
+      <span class="text-xs text-slate-500">or</span>
+      <div class="flex-1 h-px bg-slate-800"></div>
+     </div>
+
+     <button type="button" id="xlp-google-signin-btn" class="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium text-sm transition-colors inline-flex items-center justify-center gap-2.5 cursor-pointer">
+      <i class="fab fa-google text-xs text-gb-cyan"></i>
+      <span>Sign in with Google (GlennBot)</span>
+     </button>
+    </form>
+
+    <!-- CREATE ACCOUNT FORM (UNIFIED GLENNBOT ACCOUNT) -->
+    <form id="xlp-register-form" class="hidden space-y-3.5">
+     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+      <div>
+       <label for="xlp-reg-first" class="block text-xs font-medium text-slate-300 mb-1.5">First Name</label>
+       <input id="xlp-reg-first" type="text" required placeholder="Juan" class="w-full px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+      </div>
+      <div>
+       <label for="xlp-reg-last" class="block text-xs font-medium text-slate-300 mb-1.5">Last Name</label>
+       <input id="xlp-reg-last" type="text" required placeholder="Dela Cruz" class="w-full px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+      </div>
+     </div>
+     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+      <div>
+       <label for="xlp-reg-user" class="block text-xs font-medium text-slate-300 mb-1.5">Username</label>
+       <input id="xlp-reg-user" type="text" required placeholder="juandelacruz" class="w-full px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+      </div>
+      <div>
+       <label for="xlp-reg-email" class="block text-xs font-medium text-slate-300 mb-1.5">Email Address</label>
+       <input id="xlp-reg-email" type="email" required placeholder="juan@company.com" class="w-full px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+      </div>
+     </div>
+     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+      <div>
+       <label for="xlp-reg-pwd" class="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
+       <input id="xlp-reg-pwd" type="password" required minlength="6" placeholder="Min. 6 characters" class="w-full px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+      </div>
+      <div>
+       <label for="xlp-reg-pwd2" class="block text-xs font-medium text-slate-300 mb-1.5">Confirm Password</label>
+       <input id="xlp-reg-pwd2" type="password" required minlength="6" placeholder="Repeat password" class="w-full px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+      </div>
+     </div>
+     <div>
+      <label for="xlp-reg-pc" class="block text-xs font-medium text-slate-300 mb-1.5">Windows PC Name (Optional)</label>
+      <input id="xlp-reg-pc" type="text" placeholder="e.g. DESKTOP-OFFICE01" class="w-full px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+     </div>
+     <button type="submit" id="xlp-register-submit" class="w-full py-2.5 px-4 rounded-lg bg-gb-cyan hover:bg-cyan-400 text-slate-950 font-semibold text-sm transition-colors cursor-pointer">
+      Create GlennBot Account &amp; Unlock Excel
+     </button>
+    </form>
+   </div>
+  </div>
+ </main>
+
+ <!-- AUTHENTICATED WORKSPACE VIEW (FULL DESKTOP 1440PX SPREADSHEET VIEWER + CELL REVISION BUBBLE) -->
+ <div id="xlp-workspace-view" class="hidden min-h-screen flex flex-col">
+  <!-- TOP BAR (STRICT 3-ZONE CONTRACT) -->
+  <header class="flex-none h-14 px-5 border-b border-slate-800 bg-[#0f172a] flex items-center justify-between gap-8">
+   <a href="/excel-portal" class="text-base font-semibold tracking-tight text-white whitespace-nowrap shrink-0">
+    GlennBot Excel Portal
+   </a>
+   <nav class="flex items-center gap-5 text-xs font-medium text-slate-300 min-w-0 overflow-x-auto" aria-label="Workbook navigation">
+    <label for="xlp-workbook-select" class="sr-only">Select Workbook</label>
+    <select id="xlp-workbook-select" class="bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-gb-cyan max-w-[260px] truncate"></select>
+    <div id="xlp-sheet-tabs" class="flex items-center gap-1" role="tablist" aria-label="Workbook Sheets"></div>
+   </nav>
+   <div class="flex items-center gap-3 shrink-0">
+    <button type="button" id="xlp-signout-btn" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-rose-600/90 border border-slate-700 hover:border-rose-500 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+     Sign Out &amp; Lock
+    </button>
+   </div>
+  </header>
+
+  <!-- UNBOXED OPERATIONAL METADATA & PC PAIRING STRIP -->
+  <section class="flex-none px-5 py-3 border-b border-slate-800 bg-[#111827] grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-4 items-center text-xs">
+   <div class="xl:col-span-3 min-w-0">
+    <div class="text-[11px] text-slate-400">Signed-In Editor</div>
+    <div id="xlp-user-summary" class="mt-0.5 font-medium text-white truncate">—</div>
+   </div>
+   <div class="xl:col-span-3 min-w-0 xl:border-l xl:border-slate-800 xl:pl-4">
+    <div class="text-[11px] text-slate-400">Desktop Excel Unlock · Session Code</div>
+    <div class="mt-0.5 flex items-center gap-2">
+     <span id="xlp-unlock-status" class="font-medium text-emerald-400 whitespace-nowrap">Unlocked</span>
+     <span aria-hidden="true" class="text-slate-600">·</span>
+     <code id="xlp-session-code" class="font-mono text-slate-100 tabular-nums">—</code>
+     <button type="button" id="xlp-copy-code-btn" class="text-gb-cyan hover:text-cyan-300 font-medium whitespace-nowrap cursor-pointer">Copy</button>
+    </div>
+   </div>
+   <div class="xl:col-span-3 min-w-0 xl:border-l xl:border-slate-800 xl:pl-4">
+    <label for="xlp-pc-bind-input" class="block text-[11px] text-slate-400">Linked Windows PC Name</label>
+    <div class="mt-0.5 flex items-center gap-1.5">
+     <input id="xlp-pc-bind-input" type="text" placeholder="e.g. DESKTOP-OFFICE01" class="min-w-0 flex-1 px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+     <button type="button" id="xlp-pc-bind-btn" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-white whitespace-nowrap shrink-0 cursor-pointer">Link PC</button>
+    </div>
+   </div>
+   <div class="xl:col-span-3 min-w-0 xl:border-l xl:border-slate-800 xl:pl-4 flex items-center justify-between gap-3">
+    <div class="min-w-0">
+     <div class="text-[11px] text-slate-400">Inactivity Auto-Logout · Active PCs</div>
+     <div class="mt-0.5 flex items-center gap-2 font-mono tabular-nums">
+      <span id="xlp-countdown" class="font-semibold text-amber-300">10:00</span>
+      <span aria-hidden="true" class="text-slate-600">·</span>
+      <span id="xlp-active-editors-count" class="font-sans text-slate-300 truncate">1 online</span>
+     </div>
+    </div>
+    <button type="button" id="xlp-refresh-sheet-btn" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0 cursor-pointer">
+     <i class="fas fa-sync-alt text-[11px] mr-1"></i>Refresh
+    </button>
+   </div>
+  </section>
+
+  <!-- FILTER / FORMULA BAR -->
+  <div class="flex-none px-5 py-2.5 border-b border-slate-800 bg-[#0b1120] flex flex-wrap items-center justify-between gap-3 text-xs">
+   <div class="flex items-center gap-3 min-w-0 flex-1">
+    <span id="xlp-selected-coord-label" class="font-mono font-semibold text-gb-cyan tabular-nums min-w-[44px]">A1</span>
+    <span aria-hidden="true" class="text-slate-700">|</span>
+    <span id="xlp-selected-formula-preview" class="font-mono text-slate-300 truncate">Click any cell to view revision history bubble and edit value</span>
+   </div>
+   <div class="flex items-center gap-3 shrink-0">
+    <div class="relative">
+     <label for="xlp-search-input" class="sr-only">Filter cells</label>
+     <input id="xlp-search-input" type="search" placeholder="Search cell value..." class="w-48 sm:w-56 px-3 py-1.5 rounded-md bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+    </div>
+    <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none whitespace-nowrap">
+     <input id="xlp-only-revised-toggle" type="checkbox" class="rounded border-slate-600 bg-slate-900 text-gb-cyan focus:ring-0">
+     <span>Revised cells only</span>
+    </label>
+   </div>
+  </div>
+
+  <!-- TOAST / FEEDBACK BANNER -->
+  <div id="xlp-workspace-feedback" class="hidden flex-none px-5 py-2 text-xs border-b border-slate-800"></div>
+
+  <!-- MAIN SPREADSHEET VIEWPORT -->
+  <main class="flex-1 min-h-0 overflow-auto relative bg-[#0b1120]">
+   <div id="xlp-grid-loading" class="p-8 text-sm text-slate-400">Loading workbook sheet...</div>
+   <div id="xlp-grid-empty" class="hidden p-10 text-center">
+    <p class="text-sm font-medium text-white">No spreadsheet data found yet.</p>
+    <p class="mt-1 text-xs text-slate-400">Make sure your target workbook is synced in GlennBot Spread Sheet, then click Refresh.</p>
+   </div>
+   <table id="xlp-grid-table" class="hidden xl-grid-table w-max min-w-full text-left font-mono tabular-nums">
+    <thead id="xlp-grid-thead" class="sticky top-0 z-20 bg-[#0f172a] text-slate-400 text-[11px] font-medium"></thead>
+    <tbody id="xlp-grid-tbody" class="bg-[#0b1120] text-slate-100"></tbody>
+   </table>
+  </main>
+
+  <!-- FLOATING CELL REVISION HISTORY BUBBLE MENU -->
+  <div id="xlp-cell-bubble" role="dialog" aria-label="Cell Revision History" class="hidden fixed z-50 w-[360px] max-w-[calc(100vw-24px)] rounded-xl border border-slate-700 bg-[#111827] shadow-2xl xl-bubble-popover">
+   <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+    <div class="min-w-0">
+     <div class="flex items-center gap-2">
+      <span id="xlp-bubble-coord" class="font-mono text-sm font-semibold text-gb-cyan tabular-nums">A1</span>
+      <span aria-hidden="true" class="text-slate-600">·</span>
+      <span id="xlp-bubble-sheet" class="text-xs text-slate-400 truncate">Sheet1</span>
+     </div>
+     <div id="xlp-bubble-count" class="text-[11px] text-slate-400 mt-0.5 tabular-nums">Checking revisions...</div>
+    </div>
+    <button type="button" id="xlp-bubble-close" aria-label="Close revision history bubble" class="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer">
+     <i class="fas fa-times text-xs"></i>
+    </button>
+   </div>
+
+   <!-- REVISION TIMELINE LIST -->
+   <div id="xlp-bubble-list" class="max-h-64 overflow-y-auto divide-y divide-slate-800/80 px-4 py-2 text-xs"></div>
+
+   <!-- QUICK EDIT CELL FOOTER -->
+   <form id="xlp-bubble-edit-form" class="px-4 py-3 border-t border-slate-800 bg-[#0f172a] rounded-b-xl flex items-center gap-2">
+    <label for="xlp-bubble-edit-input" class="sr-only">Edit cell value</label>
+    <input id="xlp-bubble-edit-input" type="text" placeholder="Edit cell value..." class="min-w-0 flex-1 px-2.5 py-1.5 rounded-md bg-slate-950 border border-slate-700 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-gb-cyan">
+    <button type="submit" id="xlp-bubble-save-btn" class="px-3 py-1.5 rounded-md bg-gb-cyan hover:bg-cyan-400 text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 cursor-pointer">
+     Save
+    </button>
+   </form>
+  </div>
+ </div>
+
+ <script src="/static/js/excel_portal_app.js?v=20261230_excel_portal_v1"></script>
+</body>
+</html>

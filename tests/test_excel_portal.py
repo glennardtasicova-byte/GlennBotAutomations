@@ -1,0 +1,187 @@
+import asyncio
+import json
+import os
+import time
+import unittest
+from unittest.mock import patch
+
+import main  # noqa: F401
+from routers import excel_portal_routes as epr
+from routers import settings_rbac_routes, spreadsheet_routes
+from services import excel_portal_service as eps
+
+
+class _DummyURL:
+    scheme = "https"
+    netloc = "app.glennardtasico.com"
+
+
+class _DummyRequest:
+    def __init__(self, body=None, headers=None, cookies=None):
+        self._body = body if body is not None else {}
+        self.headers = {"host": "app.glennardtasico.com", **(headers or {})}
+        self.cookies = cookies or {}
+        self.url = _DummyURL()
+        self.query_params = {}
+
+    async def json(self):
+        return self._body
+
+
+class ExcelPortalEndToEndTests(unittest.TestCase):
+    def setUp(self):
+        eps.ensure_excel_portal_tables()
+        self.orig_env_pwd = os.environ.get("EXCEL_PORTAL_SHEET_PASSWORD")
+        os.environ["EXCEL_PORTAL_SHEET_PASSWORD"] = "UnitTest_Unlock_Key_2026"
+
+    def tearDown(self):
+        if self.orig_env_pwd is None:
+            os.environ.pop("EXCEL_PORTAL_SHEET_PASSWORD", None)
+        else:
+            os.environ["EXCEL_PORTAL_SHEET_PASSWORD"] = self.orig_env_pwd
+        eps.logout_portal_session(pc_name="UNITTEST-PC-A", reason="test_cleanup")
+        eps.logout_portal_session(pc_name="UNITTEST-PC-B", reason="test_cleanup")
+
+    def test_01_concurrent_pcs_unlock_and_10_min_inactivity_expiry(self):
+        t0 = time.time()
+        s_a = eps.start_or_resume_portal_session(
+            {"user_id": "juan_ut", "display_name": "Juan Dela Cruz", "email": "juan@example.test", "role": "registered"},
+            pc_name="UNITTEST-PC-A",
+            browser_id="brw_ut_a",
+            file_id="file_9e592f16f450",
+            now_ts=t0,
+        )
+        s_b = eps.start_or_resume_portal_session(
+            {"user_id": "maria_ut", "display_name": "Maria Santos", "email": "maria@example.test", "role": "registered"},
+            pc_name="UNITTEST-PC-B",
+            browser_id="brw_ut_b",
+            file_id="file_9e592f16f450",
+            now_ts=t0,
+        )
+        self.assertTrue(s_a["active"])
+        self.assertTrue(s_b["active"])
+        self.assertNotEqual(s_a["session_code"], s_b["session_code"])
+
+        u_a = eps.check_desktop_excel_unlock(pc_name="UNITTEST-PC-A", now_ts=t0 + 30)
+        u_b = eps.check_desktop_excel_unlock(pc_name="UNITTEST-PC-B", now_ts=t0 + 30)
+        self.assertTrue(u_a["unlocked"])
+        self.assertEqual(u_a["display_name"], "Juan Dela Cruz")
+        self.assertEqual(u_a["sheet_password"], "UnitTest_Unlock_Key_2026")
+        self.assertTrue(u_b["unlocked"])
+        self.assertEqual(u_b["display_name"], "Maria Santos")
+
+        # After 10 minutes + 5 seconds of inactivity -> both auto-expire and lock!
+        u_a_exp = eps.check_desktop_excel_unlock(pc_name="UNITTEST-PC-A", now_ts=t0 + 605)
+        self.assertFalse(u_a_exp["unlocked"])
+        self.assertEqual(u_a_exp["sheet_password"], "")
+
+    def test_02_desktop_excel_close_triggers_immediate_web_logout(self):
+        tok = settings_rbac_routes._create_dashboard_session_token(
+            role="registered",
+            user_id="carlos_ut",
+            email="carlos@example.test",
+            display_name="Carlos Reyes",
+        )
+        req_start = _DummyRequest(
+            body={"pc_name": "UNITTEST-PC-A", "browser_id": "brw_ut_close"},
+            headers={"x-glennbot-session": tok},
+        )
+        start_data = asyncio.run(epr.api_excel_portal_start_session(req_start))
+        self.assertEqual(start_data["status"], "success")
+        sid = start_data["session"]["session_id"]
+        scode = start_data["session"]["session_code"]
+        # Browser response must NEVER leak sheet_password
+        self.assertNotIn("UnitTest_Unlock_Key_2026", json.dumps(start_data))
+
+        # Simulate Desktop Excel Workbook_BeforeClose sending session-logout with session_code
+        req_close = _DummyRequest(body={"session_code": scode, "reason": "excel_closed"})
+        close_data = asyncio.run(epr.api_v1_excel_portal_session_logout(req_close))
+        self.assertEqual(close_data["status"], "success")
+        self.assertGreaterEqual(close_data.get("closed_sessions", 0), 1)
+
+        # Next browser poll immediately sees authenticated=False and reason=excel_closed
+        req_stat = _DummyRequest(headers={"x-glennbot-session": tok})
+        stat_data = asyncio.run(epr.api_excel_portal_session_status(req_stat, session_id=sid))
+        self.assertFalse(stat_data["authenticated"])
+        self.assertEqual(stat_data["reason"], "excel_closed")
+
+    def test_03_cell_revision_history_records_per_user_changes(self):
+        t0 = time.time()
+        eps.start_or_resume_portal_session(
+            {"user_id": "juan_rev", "display_name": "Juan Editor", "email": "juan@example.test", "role": "registered"},
+            pc_name="UNITTEST-PC-A",
+            browser_id="brw_rev_a",
+            file_id="file_ut_rev_01",
+            now_ts=t0,
+        )
+        fake_wb = {
+            "workbook_id": "wb_ut_rev_01",
+            "file_id": "file_ut_rev_01",
+            "title": "Test Revision Sheet.xlsx",
+            "sheets": [{"id": "sheet_1", "name": "Sheet1", "row_count": 25, "col_count": 10, "cells": {"B2": "Initial"}}],
+        }
+        orig_wbs = list(spreadsheet_routes.SPREADSHEETS_STORE.get("workbooks") or [])
+        try:
+            spreadsheet_routes.SPREADSHEETS_STORE["workbooks"] = [fake_wb]
+            with patch.object(spreadsheet_routes, "_sync_spreadsheets_with_gdrive_and_vault", return_value=([fake_wb], False)), \
+                 patch.object(spreadsheet_routes, "_save_spreadsheets_store"), \
+                 patch.object(spreadsheet_routes, "_schedule_debounced_workbook_cloud_sync"):
+                r1 = spreadsheet_routes._update_spreadsheet_cells_sync({
+                    "file_id": "file_ut_rev_01",
+                    "sheet_name": "Sheet1",
+                    "cells": {"B2": "Updated By Juan"},
+                    "pc_name": "UNITTEST-PC-A",
+                })
+                self.assertEqual(r1["status"], "success")
+                self.assertEqual(r1["revisions_logged"], 1)
+
+                r2 = spreadsheet_routes._update_spreadsheet_cells_sync({
+                    "file_id": "file_ut_rev_01",
+                    "sheet_name": "Sheet1",
+                    "cells": {"B2": "Final By Maria"},
+                    "edited_by_user_id": "maria_rev",
+                    "edited_by_name": "Maria Reviewer",
+                    "edit_source": "excel_portal_web",
+                })
+                self.assertEqual(r2["status"], "success")
+                self.assertEqual(r2["revisions_logged"], 1)
+        finally:
+            spreadsheet_routes.SPREADSHEETS_STORE["workbooks"] = orig_wbs
+
+        revs = eps.get_cell_revisions(file_id="file_ut_rev_01", sheet_name="Sheet1", cell_coord="B2", limit=10)
+        self.assertGreaterEqual(len(revs), 2)
+        self.assertEqual(revs[0]["edited_by_name"], "Maria Reviewer")
+        self.assertEqual(revs[0]["old_value"], "Updated By Juan")
+        self.assertEqual(revs[0]["new_value"], "Final By Maria")
+        self.assertEqual(revs[1]["edited_by_name"], "Juan Editor")
+        self.assertEqual(revs[1]["old_value"], "Initial")
+        self.assertEqual(revs[1]["new_value"], "Updated By Juan")
+
+        counts = eps.get_sheet_revision_counts(file_id="file_ut_rev_01", sheet_name="Sheet1")
+        self.assertGreaterEqual(counts.get("B2", 0), 2)
+
+    def test_04_security_boundaries_and_vba_generator(self):
+        # Unauthenticated session-check without key or code is rejected (401)
+        res_unauth = asyncio.run(epr.api_v1_excel_portal_session_check(_DummyRequest(body={"pc_name": "UNITTEST-PC-A"})))
+        self.assertEqual(res_unauth.status_code, 401)
+
+        # Non-admin user cannot access admin config endpoint (403)
+        reg_tok = settings_rbac_routes._create_dashboard_session_token(
+            role="registered", user_id="regular_u", email="reg@example.test", display_name="Regular User"
+        )
+        res_forbid = asyncio.run(
+            epr.api_excel_portal_admin_save_config(
+                _DummyRequest(body={"sheet_password": "hack"}, headers={"x-glennbot-session": reg_tok})
+            )
+        )
+        self.assertEqual(res_forbid.status_code, 403)
+
+        # VBA macro never hardcodes the sheet password
+        vba = eps.build_excel_vba_macro_source("https://app.glennardtasico.com", "file_9e592f16f450")
+        self.assertIn("/api/v1/excel-portal/session-check", vba)
+        self.assertIn("/api/v1/excel-portal/session-logout", vba)
+        self.assertNotIn("UnitTest_Unlock_Key_2026", vba)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4911,17 +4911,21 @@ def _update_spreadsheet_cells_sync(body: Dict[str, Any]) -> Dict[str, Any]:
    return {"status": "error", "status_code": 400, "message": "Provide 'cells' dict with cell coordinates (e.g. {'A2': 'Value', 'B2': '100'})."}
   cells_map = target_sheet.setdefault("cells", {})
   updated_coords: Dict[str, str] = {}
+  cell_changes_for_history: List[Tuple[str, str, str]] = []
   for coord_k, val_v in raw_cells.items():
    parsed = _split_cell_coord(coord_k)
    if not parsed:
     continue
    c_let, c_idx, r_num = parsed
    norm_coord = f"{c_let}{r_num}"
+   old_str = str(cells_map.get(norm_coord) or "").strip()
    v_str = str(val_v if val_v is not None else "").strip()
    if v_str == "":
     cells_map.pop(norm_coord, None)
    else:
     cells_map[norm_coord] = v_str
+   if old_str != v_str:
+    cell_changes_for_history.append((norm_coord, old_str, v_str))
    updated_coords[norm_coord] = v_str
    target_sheet["row_count"] = max(int(target_sheet.get("row_count") or 25), r_num + 5)
    target_sheet["col_count"] = max(int(target_sheet.get("col_count") or 10), c_idx + 2)
@@ -4930,6 +4934,28 @@ def _update_spreadsheet_cells_sync(body: Dict[str, Any]) -> Dict[str, Any]:
   target_wb["last_edit_source"] = "glennbot"
  _save_spreadsheets_store()
  _schedule_debounced_workbook_cloud_sync(target_wb, delay_seconds=0.45)
+ revisions_logged = 0
+ if cell_changes_for_history:
+  try:
+   from services.excel_portal_service import record_cell_revisions, resolve_active_editor_for_sync
+   editor_info = resolve_active_editor_for_sync(
+    session_code=str(body.get("session_code") or ""),
+    pc_name=str(body.get("pc_name") or ""),
+    explicit_user_id=str(body.get("edited_by_user_id") or ""),
+    explicit_name=str(body.get("edited_by_name") or ""),
+    explicit_email=str(body.get("edited_by_email") or ""),
+    edit_source=str(body.get("edit_source") or ("excel_desktop" if (body.get("pc_name") or body.get("session_code")) else "api")),
+   )
+   revisions_logged = record_cell_revisions(
+    file_id=str(target_wb.get("file_id") or wb_query or ""),
+    workbook_id=str(target_wb.get("workbook_id") or ""),
+    workbook_title=str(target_wb.get("title") or ""),
+    sheet_name=str(target_sheet.get("name") or "Sheet1"),
+    changes=cell_changes_for_history,
+    editor=editor_info,
+   )
+  except Exception as _rev_exc:
+   print(f"[ExcelPortal] Revision log warning: {_rev_exc}")
  return {
  "status": "success",
  "workbook_id": target_wb.get("workbook_id"),
@@ -4938,6 +4964,7 @@ def _update_spreadsheet_cells_sync(body: Dict[str, Any]) -> Dict[str, Any]:
  "title": target_wb.get("title"),
  "sheet_name": target_sheet.get("name"),
  "updated_cells": updated_coords,
+ "revisions_logged": revisions_logged,
  "message": f"Updated {len(updated_coords)} cell(s) in '{target_wb.get('title')}' [{target_sheet.get('name')}] and synced to Google Drive!"
  }
 @router.post("/api/v1/spreadsheets/update-cells")

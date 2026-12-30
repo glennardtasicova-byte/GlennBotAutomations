@@ -302,6 +302,75 @@
      </div>
     </div>
 
+    <!-- APP #3 — EXCEL ACCESS PORTAL & PROTECTED SHEET UNLOCK -->
+    <div id="triggers-card-excel-portal" class="bg-slate-900/60 border border-slate-800 rounded-xl">
+     <div class="px-5 py-3.5 border-b border-slate-800 rounded-t-xl flex flex-wrap items-center justify-between gap-3">
+      <div class="min-w-0">
+       <div class="text-xs text-emerald-400">03. Shareable App · Unified GlennBot Account &amp; Revision Audit</div>
+       <h3 class="mt-0.5 text-base font-semibold text-white">Excel Access Portal (.xlsm Auto-Unlock &amp; Cell Revision Viewer)</h3>
+      </div>
+      <span id="triggers-xlp-status-summary" class="text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">Checking status...</span>
+     </div>
+
+     <div class="p-4 sm:p-5 space-y-4">
+      <div id="triggers-xlp-feedback" class="hidden px-4 py-2.5 rounded-lg border text-xs leading-relaxed"></div>
+
+      <!-- SHAREABLE URL ROW -->
+      <div>
+       <label for="triggers-xlp-share-url" class="block text-xs font-medium text-slate-300 mb-1.5">Shareable Login &amp; Excel Viewer URL (Anyone with a GlennBot account can sign in or register)</label>
+       <div class="flex flex-wrap items-center gap-2">
+        <input id="triggers-xlp-share-url" type="text" readonly value="/excel-portal" class="min-w-0 flex-1 px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-gb-cyan focus:outline-none">
+        <button type="button" id="triggers-xlp-copy-url-btn" onclick="copyExcelPortalShareUrl()" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-white whitespace-nowrap shrink-0 cursor-pointer">
+         <i class="fas fa-copy text-[11px] mr-1.5"></i>Copy Link
+        </button>
+        <a id="triggers-xlp-open-url-btn" href="/excel-portal" target="_blank" rel="noopener noreferrer" class="px-3.5 py-2 rounded-lg bg-gb-cyan hover:bg-cyan-300 text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 inline-flex items-center gap-1.5">
+         <i class="fas fa-external-link-alt text-[11px]"></i>Open Portal
+        </a>
+       </div>
+      </div>
+
+      <!-- CONFIG CONTROLS -->
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-3.5 pt-1">
+       <div class="sm:col-span-5">
+        <label for="triggers-xlp-sheet-pwd" class="block text-xs font-medium text-slate-300 mb-1.5">Protected Sheet Unlock Key (.xlsm Password)</label>
+        <input id="triggers-xlp-sheet-pwd" type="password" autocomplete="new-password" placeholder="Enter sheet password to save (stored on server)" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400">
+        <div id="triggers-xlp-key-hint" class="mt-1 text-[11px] text-slate-400">Delivered only to authenticated PC sessions; never embedded in browser HTML.</div>
+       </div>
+       <div class="sm:col-span-4">
+        <label for="triggers-xlp-file-id" class="block text-xs font-medium text-slate-300 mb-1.5">Default Target Workbook</label>
+        <input id="triggers-xlp-file-id" type="text" value="file_9e592f16f450" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-emerald-400">
+       </div>
+       <div class="sm:col-span-3">
+        <label for="triggers-xlp-timeout-min" class="block text-xs font-medium text-slate-300 mb-1.5">Inactivity Logout (min)</label>
+        <input id="triggers-xlp-timeout-min" type="number" min="1" max="120" step="1" value="10" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-emerald-400">
+       </div>
+      </div>
+
+      <!-- ACTION ROW -->
+      <div class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-4">
+       <button type="button" id="triggers-xlp-copy-vba-btn" onclick="copyExcelPortalVbaMacro()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-2">
+        <i class="fas fa-code text-[11px] text-emerald-400"></i>
+        <span>Copy Desktop .xlsm VBA Macro</span>
+       </button>
+       <button type="button" id="triggers-xlp-save-btn" onclick="saveExcelPortalAdminConfig()" class="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-2">
+        <i class="fas fa-save text-[11px]"></i>
+        <span>Save Excel Portal Settings</span>
+       </button>
+      </div>
+
+      <!-- ACTIVE CONNECTED PCs / SESSIONS -->
+      <div class="border-t border-slate-800/80 pt-4">
+       <div class="flex items-center justify-between gap-2 mb-2">
+        <div class="text-xs font-medium text-white">Active Logged-In PCs</div>
+        <button type="button" onclick="loadExcelPortalAdminOverview()" class="text-[11px] text-slate-400 hover:text-white cursor-pointer">Refresh Sessions</button>
+       </div>
+       <div id="triggers-xlp-sessions-list" class="divide-y divide-slate-800/80 border border-slate-800 rounded-lg bg-slate-950/60 text-xs">
+        <div class="px-3.5 py-3 text-slate-400">Loading active PC sessions...</div>
+       </div>
+      </div>
+     </div>
+    </div>
+
    </div>
 
    <!-- RIGHT COLUMN: RECENT TRIGGER EXECUTIONS -->
