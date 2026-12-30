@@ -2004,6 +2004,9 @@
       }
       const sigBefore = lastSyncedSpreadsheetSignature;
       applyLiveSyncedWorkbookUpdate(data.workbook, Boolean(data.changed) || manualNotify);
+      if (typeof window.onExcelPortalAfterSync === 'function') {
+       window.onExcelPortalAfterSync(currentSpreadsheetWorkbook);
+      }
       if (manualNotify && sigBefore === lastSyncedSpreadsheetSignature) {
        updateSpreadsheetBadgesAndSelector();
        showToast(`✅ "${currentSpreadsheetWorkbook.title}" is already up to date with Google Sheets!`);
@@ -2047,10 +2050,14 @@
    ssLocalEditVersion++;
    const sheet = ssGetActiveSheet();
    ssSaveSheetLayoutToLocalCache(sheet);
-   if (!currentSpreadsheetWorkbook || !currentSpreadsheetWorkbook.workbook_id || !currentSpreadsheetWorkbook.gdrive_file_id) {
+   const isPortalAutoSync = Boolean(window.__GB_EXCEL_PORTAL_MODE__);
+   if (!currentSpreadsheetWorkbook || (!currentSpreadsheetWorkbook.workbook_id && !currentSpreadsheetWorkbook.file_id)) {
     return;
    }
-   ssUpdateSyncBadgeStatus('Syncing changes to Google Sheets / Drive...', 'syncing');
+   if (!isPortalAutoSync && !currentSpreadsheetWorkbook.gdrive_file_id) {
+    return;
+   }
+   ssUpdateSyncBadgeStatus(isPortalAutoSync ? 'Syncing live changes...' : 'Syncing changes to Google Sheets / Drive...', 'syncing');
    if (ssAutoSyncPushTimer) clearTimeout(ssAutoSyncPushTimer);
    const delayMs = immediate ? 25 : 300;
    ssAutoSyncPushTimer = setTimeout(async () => {
@@ -2261,6 +2268,9 @@
    ssRefreshSelectionHighlights();
    ssRefreshAllRowsOverflow();
    updateSpreadsheetWrapTextButtonUI();
+   if (typeof window.onExcelPortalAfterGridRender === 'function') {
+    window.onExcelPortalAfterGridRender();
+   }
   }
   function ssGetSheetColWidthsPx(sheet) {
    const colCount = sheet?.col_count || 10;
@@ -3488,6 +3498,9 @@
       fetchVaultFiles(false);
      }
      updateSpreadsheetBadgesAndSelector();
+     if (typeof window.onExcelPortalAfterSync === 'function') {
+      window.onExcelPortalAfterSync(currentSpreadsheetWorkbook);
+     }
      if (!isBackgroundAutoSync) {
       showToast(`✅ ${data.message || 'Saved .xlsx to Google Drive & Files Modal!'}`);
      }

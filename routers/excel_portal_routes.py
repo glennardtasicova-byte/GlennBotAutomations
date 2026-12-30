@@ -69,6 +69,17 @@ async def render_excel_portal_page(request: Request, file_id: str = ""):
         "initial_authenticated": bool(sess),
         "initial_user_name": str((sess or {}).get("display_name") or (sess or {}).get("user_id") or ""),
         "initial_user_role": str((sess or {}).get("role") or ""),
+        "initial_user": {
+            "user_id": str((sess or {}).get("user_id") or ""),
+            "display_name": str((sess or {}).get("display_name") or (sess or {}).get("user_id") or ""),
+            "email": str((sess or {}).get("email") or ""),
+            "role": str((sess or {}).get("role") or "registered"),
+            "is_admin": bool((sess or {}).get("is_admin")),
+        } if sess else None,
+        "portal_config": {
+            **_public_config_payload(cfg),
+            "target_file_id": target_fid,
+        },
     }
     try:
         resp = _templates.TemplateResponse(request=request, name="excel_portal.html", context=ctx)
@@ -265,10 +276,12 @@ async def api_excel_portal_get_workbook(
         from routers.spreadsheet_routes import (
             SPREADSHEETS_STORE,
             _find_workbook_by_query,
+            _is_restricted_system_workbook,
             _load_spreadsheets_store,
             _record_owner_scope,
             _sync_spreadsheets_with_gdrive_and_vault,
         )
+        is_admin = _is_admin_session(sess)
         if session_id:
             ps = get_portal_session_by_id(session_id, user_id=uid, touch=False)
             if ps and not ps.get("active"):
@@ -287,10 +300,12 @@ async def api_excel_portal_get_workbook(
         else:
             workbooks = list(SPREADSHEETS_STORE.get("workbooks") or [])
 
-        # Only expose global/shared company workbooks (never another user's private Drive workbook)
+        # Only expose global/shared company workbooks (never Accounts.xlsx or another user's private Drive workbook)
         workbooks = [
             w for w in workbooks
-            if isinstance(w, dict) and (_record_owner_scope(w) == "" or str(w.get("file_id") or "") == target_q)
+            if isinstance(w, dict)
+            and (is_admin or not _is_restricted_system_workbook(w))
+            and (_record_owner_scope(w) == "" or str(w.get("file_id") or "") == target_q)
         ]
 
         target_wb = _find_workbook_by_query(workbooks, target_q) if workbooks else None
@@ -379,6 +394,27 @@ async def api_excel_portal_get_workbook(
     if result.get("_expired"):
         return JSONResponse(status_code=401, content={"status": "expired", "authenticated": False, "reason": result["reason"]})
     return result
+
+
+@router.get("/api/excel-portal/revision-counts")
+async def api_excel_portal_revision_counts(
+    request: Request,
+    file_id: str = "",
+    workbook_id: str = "",
+    sheet_name: str = "Sheet1",
+):
+    sess = _get_session_user(request)
+    if not sess:
+        return JSONResponse(status_code=401, content={"status": "error", "message": "Sign in required."})
+    counts = await run_in_threadpool(
+        lambda: get_sheet_revision_counts(file_id=file_id, workbook_id=workbook_id, sheet_name=sheet_name)
+    )
+    return {
+        "status": "success",
+        "file_id": file_id,
+        "sheet_name": sheet_name,
+        "revision_counts": counts,
+    }
 
 
 @router.get("/api/excel-portal/cell-history")
@@ -662,7 +698,9 @@ async def api_v1_excel_portal_pull_snapshot(request: Request, file_id: str = "")
     def _build_tsv() -> str:
         from routers.spreadsheet_routes import (
             SPREADSHEETS_STORE,
+            _compute_portal_workbook_hash,
             _find_workbook_by_query,
+            _is_restricted_system_workbook,
             _load_spreadsheets_store,
             _record_owner_scope,
             _sync_spreadsheets_with_gdrive_and_vault,
@@ -681,17 +719,20 @@ async def api_v1_excel_portal_pull_snapshot(request: Request, file_id: str = "")
             workbooks = list(SPREADSHEETS_STORE.get("workbooks") or [])
         workbooks = [
             w for w in workbooks
-            if isinstance(w, dict) and (_record_owner_scope(w) == "" or str(w.get("file_id") or "") == target_q)
+            if isinstance(w, dict)
+            and not _is_restricted_system_workbook(w)
+            and (_record_owner_scope(w) == "" or str(w.get("file_id") or "") == target_q)
         ]
         target_wb = _find_workbook_by_query(workbooks, target_q) if workbooks else None
         if not target_wb:
-            return f"EMPTY\t{target_q}\tNotFound\n"
+            return f"EMPTY\t{target_q}\tNotFound\t\n"
 
         def _esc(val: Any) -> str:
             s = "" if val is None else str(val)
             return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "").replace("\n", "\\n")
 
-        out_lines = [f"OK\t{_esc(target_wb.get('file_id') or target_q)}\t{_esc(target_wb.get('title') or '')}"]
+        wb_hash = _compute_portal_workbook_hash(target_wb)
+        out_lines = [f"OK\t{_esc(target_wb.get('file_id') or target_q)}\t{_esc(target_wb.get('title') or '')}\t{wb_hash}"]
         for sh in (target_wb.get("sheets") or []):
             sname = str(sh.get("name") or "").strip()
             if not sname or sname.lower() == "_gb_syncstate":

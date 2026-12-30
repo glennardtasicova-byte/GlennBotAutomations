@@ -191,18 +191,22 @@ class ExcelPortalEndToEndTests(unittest.TestCase):
         self.assertIn("Public Sub ScheduleDebouncedPush()", vba)
         self.assertIn("Public Sub SyncWorkbookWithGlennBot(", vba)
         self.assertIn("Public Sub CancelScheduledTimers()", vba)
+        self.assertIn('""replace_sheet"":true', vba)
+        self.assertIn("c.ClearContents", vba)
+        self.assertIn("gLastSyncedHash", vba)
 
         # pull-snapshot rejects unauthorized requests (401)
         res_pull_unauth = asyncio.run(epr.api_v1_excel_portal_pull_snapshot(_DummyRequest()))
         self.assertEqual(res_pull_unauth.status_code, 401)
 
-        # pull-snapshot returns clean TSV lines when authenticated
+        # pull-snapshot returns clean TSV lines with workbook_hash when authenticated
         fake_wb = {
             "workbook_id": "wb_ut_pull_01",
             "file_id": "file_ut_pull_01",
             "title": "Pull Test.xlsx",
             "sheets": [{"id": "s1", "name": "Sheet1", "cells": {"A1": "Header", "B2": "Line1\nLine2"}}],
         }
+        expected_hash = spreadsheet_routes._compute_portal_workbook_hash(fake_wb)
         with patch("routers.internal_api_routes._verify_internal_api_key", return_value={"id": "k1"}), \
              patch.object(spreadsheet_routes, "_sync_spreadsheets_with_gdrive_and_vault", return_value=([fake_wb], False)):
             res_pull_ok = asyncio.run(
@@ -210,9 +214,153 @@ class ExcelPortalEndToEndTests(unittest.TestCase):
             )
             self.assertEqual(res_pull_ok.status_code, 200)
             body_text = res_pull_ok.body.decode("utf-8")
-            self.assertIn("OK\tfile_ut_pull_01\tPull Test.xlsx", body_text)
+            self.assertIn(f"OK\tfile_ut_pull_01\tPull Test.xlsx\t{expected_hash}", body_text)
             self.assertIn("SHEET\tSheet1", body_text)
             self.assertIn("CELL\tSheet1\tB2\tLine1\\nLine2", body_text)
+
+    def test_05_two_way_cell_deletion_and_portal_save_sync(self):
+        t0 = time.time()
+        eps.start_or_resume_portal_session(
+            {"user_id": "rye_ut", "display_name": "Ninong Rye", "email": "rye@example.test", "role": "registered"},
+            pc_name="UNITTEST-PC-A",
+            browser_id="brw_del_a",
+            file_id="file_ut_del_01",
+            now_ts=t0,
+        )
+        shared_wb = {
+            "workbook_id": "wb_ut_del_01",
+            "file_id": "file_ut_del_01",
+            "owner_scope": "",
+            "title": "Excel Sync Test.xlsx",
+            "sheets": [{"id": "sheet_1", "name": "Sheet1", "row_count": 25, "col_count": 10, "cells": {"A1": "Header", "A5": "Tengene!!!"}}],
+        }
+        private_other_wb = {
+            "workbook_id": "wb_priv_other",
+            "file_id": "file_priv_other",
+            "owner_scope": "someone_else@example.test",
+            "title": "Private.xlsx",
+            "sheets": [{"id": "sheet_1", "name": "Sheet1", "row_count": 25, "col_count": 10, "cells": {"A1": "Secret"}}],
+        }
+        orig_wbs = list(spreadsheet_routes.SPREADSHEETS_STORE.get("workbooks") or [])
+        try:
+            spreadsheet_routes.SPREADSHEETS_STORE["workbooks"] = [shared_wb, private_other_wb]
+            with patch.object(spreadsheet_routes, "_sync_spreadsheets_with_gdrive_and_vault", return_value=([shared_wb, private_other_wb], False)), \
+                 patch.object(spreadsheet_routes, "_load_spreadsheets_store", return_value={"workbooks": [shared_wb, private_other_wb]}), \
+                 patch.object(spreadsheet_routes, "_load_files_vault_store", return_value={"files": []}), \
+                 patch.object(spreadsheet_routes, "_save_spreadsheets_store"), \
+                 patch.object(spreadsheet_routes, "_schedule_debounced_workbook_cloud_sync"), \
+                 patch.object(spreadsheet_routes, "is_gdrive_authorized", return_value=False):
+                # 1) Desktop Excel deletes A5 and pushes full sheet with replace_sheet=True
+                r_del = spreadsheet_routes._update_spreadsheet_cells_sync({
+                    "file_id": "file_ut_del_01",
+                    "sheet_name": "Sheet1",
+                    "replace_sheet": True,
+                    "cells": {"A1": "Header"},
+                    "pc_name": "UNITTEST-PC-A",
+                })
+                self.assertEqual(r_del["status"], "success")
+                self.assertIn("A5", r_del["deleted_cells"])
+                self.assertNotIn("A5", shared_wb["sheets"][0]["cells"])
+                self.assertTrue(len(r_del.get("workbook_hash") or "") >= 8)
+
+                revs_a5 = eps.get_cell_revisions(file_id="file_ut_del_01", sheet_name="Sheet1", cell_coord="A5", limit=5)
+                self.assertTrue(revs_a5)
+                self.assertEqual(revs_a5[0]["old_value"], "Tengene!!!")
+                self.assertEqual(revs_a5[0]["new_value"], "")
+                self.assertEqual(revs_a5[0]["edited_by_name"], "Ninong Rye")
+
+                # 2) Registered user edits shared workbook from /excel-portal via /api/spreadsheets/save
+                reg_tok = settings_rbac_routes._create_dashboard_session_token(
+                    role="registered", user_id="rye_ut", email="rye@example.test", display_name="Ninong Rye"
+                )
+                req_save = _DummyRequest(
+                    body={
+                        "workbook_id": "wb_ut_del_01",
+                        "file_id": "file_ut_del_01",
+                        "title": "Excel Sync Test.xlsx",
+                        "sheets": [{"id": "sheet_1", "name": "Sheet1", "row_count": 25, "col_count": 10, "cells": {"A1": "Header", "A4": "Portal Live Edit"}}],
+                    },
+                    headers={"x-glennbot-session": reg_tok, "x-excel-portal-mode": "1"},
+                )
+                save_res = asyncio.run(spreadsheet_routes.api_save_spreadsheet_to_gdrive(req_save))
+                self.assertEqual(save_res["status"], "success")
+                self.assertGreaterEqual(save_res["revisions_logged"], 1)
+
+                revs_a4 = eps.get_cell_revisions(file_id="file_ut_del_01", sheet_name="Sheet1", cell_coord="A4", limit=5)
+                self.assertTrue(revs_a4)
+                self.assertEqual(revs_a4[0]["new_value"], "Portal Live Edit")
+                self.assertEqual(revs_a4[0]["edit_source"], "excel_portal_web")
+
+                # 3) Registered user in portal mode STILL cannot overwrite another user's private workbook (403)
+                req_priv = _DummyRequest(
+                    body={
+                        "workbook_id": "wb_priv_other",
+                        "file_id": "file_priv_other",
+                        "title": "Private.xlsx",
+                        "sheets": [{"id": "sheet_1", "name": "Sheet1", "cells": {"A1": "Hacked"}}],
+                    },
+                    headers={"x-glennbot-session": reg_tok, "x-excel-portal-mode": "1"},
+                )
+                priv_res = asyncio.run(spreadsheet_routes.api_save_spreadsheet_to_gdrive(req_priv))
+                self.assertEqual(priv_res.status_code, 403)
+        finally:
+            spreadsheet_routes.SPREADSHEETS_STORE["workbooks"] = orig_wbs
+
+    def test_06_system_accounts_workbook_blocked_in_excel_portal(self):
+        accounts_wb = {
+            "workbook_id": "wb_accounts_sys",
+            "file_id": "file_accounts_sys",
+            "owner_scope": "",
+            "title": "Accounts.xlsx",
+            "sheets": [{"id": "sheet_1", "name": "Sheet1", "cells": {"A2": "Admin", "E2": "scrypt$secret"}}],
+        }
+        reg_tok = settings_rbac_routes._create_dashboard_session_token(
+            role="registered", user_id="rye_sec", email="rye@example.test", display_name="Ninong Rye"
+        )
+        orig_wbs = list(spreadsheet_routes.SPREADSHEETS_STORE.get("workbooks") or [])
+        try:
+            spreadsheet_routes.SPREADSHEETS_STORE["workbooks"] = [accounts_wb]
+            with patch.object(spreadsheet_routes, "_load_spreadsheets_store", return_value={"workbooks": [accounts_wb]}), \
+                 patch.object(spreadsheet_routes, "_sync_spreadsheets_with_gdrive_and_vault", return_value=([accounts_wb], False)), \
+                 patch.object(spreadsheet_routes, "_load_files_vault_store", return_value={"files": []}), \
+                 patch.object(spreadsheet_routes, "_trigger_background_spreadsheets_gdrive_sync", return_value=False), \
+                 patch.object(spreadsheet_routes, "is_gdrive_authorized", return_value=False):
+                # 1) GET /api/spreadsheets in portal mode MUST exclude Accounts.xlsx and provide Excel Sync Test.xlsx
+                req_list = _DummyRequest(headers={"x-glennbot-session": reg_tok, "x-excel-portal-mode": "1"})
+                list_res = asyncio.run(spreadsheet_routes.api_list_spreadsheets(req_list, force=False, sync_gdrive=False))
+                self.assertEqual(list_res["status"], "success")
+                titles = [str(w.get("title") or "").lower() for w in (list_res.get("workbooks") or [])]
+                self.assertNotIn("accounts.xlsx", titles)
+                self.assertTrue(any(str(w.get("file_id") or "") == "file_9e592f16f450" for w in list_res["workbooks"]))
+
+                # 2) Direct save attempt against Accounts.xlsx MUST return 403
+                req_save_acc = _DummyRequest(
+                    body={
+                        "workbook_id": "wb_accounts_sys",
+                        "file_id": "file_accounts_sys",
+                        "title": "Accounts.xlsx",
+                        "sheets": [{"id": "sheet_1", "name": "Sheet1", "cells": {"A1": "Pwned"}}],
+                    },
+                    headers={"x-glennbot-session": reg_tok, "x-excel-portal-mode": "1"},
+                )
+                save_acc_res = asyncio.run(spreadsheet_routes.api_save_spreadsheet_to_gdrive(req_save_acc))
+                self.assertEqual(save_acc_res.status_code, 403)
+
+                # 3) Direct sync attempt against Accounts.xlsx MUST return 404/403
+                req_sync_acc = _DummyRequest(headers={"x-glennbot-session": reg_tok, "x-excel-portal-mode": "1"})
+                sync_acc_res = asyncio.run(spreadsheet_routes.api_sync_single_spreadsheet("wb_accounts_sys", req_sync_acc, force=False))
+                self.assertIn(sync_acc_res.status_code, (403, 404))
+
+                # 4) pull-snapshot MUST never expose Accounts.xlsx even if requested by file_id
+                with patch("routers.internal_api_routes._verify_internal_api_key", return_value={"id": "k1"}):
+                    pull_res = asyncio.run(
+                        epr.api_v1_excel_portal_pull_snapshot(_DummyRequest(), file_id="file_accounts_sys")
+                    )
+                    pull_body = pull_res.body.decode("utf-8")
+                    self.assertNotIn("scrypt$secret", pull_body)
+                    self.assertTrue(pull_body.startswith("EMPTY\t"))
+        finally:
+            spreadsheet_routes.SPREADSHEETS_STORE["workbooks"] = orig_wbs
 
 
 if __name__ == "__main__":

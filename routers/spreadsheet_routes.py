@@ -3507,11 +3507,166 @@ def _trigger_background_spreadsheets_gdrive_sync(
  threading.Thread(target=_bg_worker, daemon=True).start()
  return True
 
+def _is_excel_portal_request(request: Optional[Request]) -> bool:
+ if not request:
+  return False
+ try:
+  hdr = str(request.headers.get("x-excel-portal-mode") or "").strip().lower()
+  if hdr in ("1", "true", "yes"):
+   return True
+  qp = str(request.query_params.get("portal") or "").strip().lower()
+  return qp in ("1", "true", "yes")
+ except Exception:
+  return False
+
+def _compute_portal_workbook_hash(wb: Optional[Dict[str, Any]]) -> str:
+ if not isinstance(wb, dict):
+  return ""
+ sheets_canon = []
+ for sh in (wb.get("sheets") or []):
+  if not isinstance(sh, dict):
+   continue
+  sname = str(sh.get("name") or "").strip()
+  if not sname or sname.lower() == "_gb_syncstate":
+   continue
+  cells_raw = sh.get("cells") or {}
+  clean_cells = {}
+  if isinstance(cells_raw, dict):
+   for k in sorted(cells_raw.keys()):
+    v = cells_raw[k]
+    if v is not None and str(v) != "":
+     clean_cells[str(k).upper()] = str(v)
+  sheets_canon.append({"name": sname, "cells": clean_cells})
+ payload_str = json.dumps(sheets_canon, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+ return hashlib.sha256(payload_str.encode("utf-8")).hexdigest()[:12]
+
+_RESTRICTED_SYSTEM_WORKBOOK_NAMES = {
+ "accounts.xlsx",
+ "accounts.xls",
+ "accounts",
+}
+
+def _is_restricted_system_workbook(wb: Optional[Dict[str, Any]]) -> bool:
+ if not isinstance(wb, dict):
+  return False
+ if wb.get("is_system_accounts"):
+  return True
+ for key in ("title", "name", "gdrive_file_name"):
+  val = str(wb.get(key) or "").strip().lower()
+  if val in _RESTRICTED_SYSTEM_WORKBOOK_NAMES:
+   return True
+ return False
+
+def _portal_can_access_workbook(wb: Optional[Dict[str, Any]], owner_scope: str, is_admin: bool, portal_mode: bool) -> bool:
+ if not isinstance(wb, dict):
+  return False
+ if is_admin:
+  return True
+ if _is_restricted_system_workbook(wb):
+  return False
+ wb_scope = _record_owner_scope(wb)
+ if wb_scope == owner_scope:
+  return True
+ if portal_mode and wb_scope == "":
+  return True
+ return False
+
+def _ensure_portal_target_workbook_in_list(filtered_wbs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+ from services.excel_portal_service import get_excel_portal_config
+ pcfg = get_excel_portal_config()
+ pfid = str(pcfg.get("target_file_id") or "file_9e592f16f450").strip()
+ if not pfid:
+  return filtered_wbs
+ has_target = any(
+  str(w.get("file_id") or "") == pfid or str(w.get("workbook_id") or "") in (pfid, f"wb_{pfid}")
+  for w in filtered_wbs
+  if isinstance(w, dict)
+ )
+ if not has_target:
+  starter_wb = {
+   "workbook_id": f"wb_{pfid}",
+   "file_id": pfid,
+   "owner_scope": "",
+   "title": "Excel Sync Test.xlsx",
+   "sheets": [{"id": "sheet_1", "name": "Sheet1", "row_count": 25, "col_count": 10, "cells": {}}],
+  }
+  filtered_wbs.insert(0, _with_workbook_folder_meta(starter_wb))
+ return filtered_wbs
+
+def _record_spreadsheet_save_revisions(
+ existing_wb: Optional[Dict[str, Any]],
+ new_wb: Dict[str, Any],
+ request: Optional[Request],
+ portal_mode: bool = False,
+) -> int:
+ try:
+  from routers.settings_rbac_routes import _get_authenticated_dashboard_session
+  from services.excel_portal_service import get_portal_session_by_id, record_cell_revisions
+  sess = _get_authenticated_dashboard_session(request) if request else None
+  user_id = str((sess or {}).get("user_id") or (sess or {}).get("email") or "admin").strip()
+  disp_name = str((sess or {}).get("display_name") or user_id or "GlennBot User").strip()
+  email_addr = str((sess or {}).get("email") or "").strip()
+  pc_name = ""
+  if request:
+   psid = str(request.headers.get("x-excel-portal-session-id") or "").strip()
+   if psid:
+    ps = get_portal_session_by_id(psid, user_id=user_id, touch=False)
+    if ps and ps.get("active"):
+     pc_name = str(ps.get("pc_name") or "")
+  editor_info = {
+   "user_id": user_id,
+   "display_name": disp_name,
+   "email": email_addr,
+   "pc_name": pc_name,
+   "edit_source": "excel_portal_web" if portal_mode else "spreadsheet_modal",
+  }
+  old_sheets_by_name: Dict[str, Dict[str, str]] = {}
+  if isinstance(existing_wb, dict):
+   for sh in (existing_wb.get("sheets") or []):
+    if isinstance(sh, dict):
+     sname = str(sh.get("name") or "").strip()
+     if sname:
+      old_sheets_by_name[sname.lower()] = {
+       str(k).upper(): str(v) for k, v in (sh.get("cells") or {}).items() if v is not None and str(v) != ""
+      }
+  total_logged = 0
+  for sh in (new_wb.get("sheets") or []):
+   if not isinstance(sh, dict):
+    continue
+   sname = str(sh.get("name") or "Sheet1").strip() or "Sheet1"
+   if sname.lower() == "_gb_syncstate":
+    continue
+   old_cells = old_sheets_by_name.get(sname.lower(), {})
+   new_cells = {
+    str(k).upper(): str(v) for k, v in (sh.get("cells") or {}).items() if v is not None and str(v) != ""
+   }
+   all_coords = sorted(set(old_cells.keys()) | set(new_cells.keys()))
+   diffs: List[Tuple[str, str, str]] = []
+   for coord in all_coords:
+    ov = str(old_cells.get(coord) or "").strip()
+    nv = str(new_cells.get(coord) or "").strip()
+    if ov != nv:
+     diffs.append((coord, ov, nv))
+   if diffs:
+    total_logged += record_cell_revisions(
+     file_id=str(new_wb.get("file_id") or ""),
+     workbook_id=str(new_wb.get("workbook_id") or ""),
+     workbook_title=str(new_wb.get("title") or ""),
+     sheet_name=sname,
+     changes=diffs,
+     editor=editor_info,
+    )
+  return total_logged
+ except Exception as _rev_exc:
+  print(f"[ExcelPortal] Save revision diff warning: {_rev_exc}")
+  return 0
+
 @router.get("/api/spreadsheets")
 async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdrive: bool = True):
  owner_scope, is_admin = _resolve_drive_owner_scope(request)
  if owner_scope == "__unauthenticated__":
   return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
+ portal_mode = _is_excel_portal_request(request)
  def _sync_list():
   sp_store = _load_spreadsheets_store(force_cloud=False)
   # FAST PATH (<5ms): return workbooks immediately from RAM/PostgreSQL without blocking on Google Drive HTTP calls
@@ -3523,7 +3678,7 @@ async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdri
    filtered_wbs: List[Dict[str, Any]] = []
    seen_wids: Set[str] = set()
    for w in raw_all:
-    if not is_admin and _record_owner_scope(w) != owner_scope:
+    if not _portal_can_access_workbook(w, owner_scope, is_admin, portal_mode):
      continue
     wid = str(w.get("workbook_id") or w.get("file_id") or "")
     if wid and wid in seen_wids:
@@ -3531,8 +3686,10 @@ async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdri
     if wid:
      seen_wids.add(wid)
     filtered_wbs.append(_with_workbook_folder_meta(w))
+   if portal_mode:
+    filtered_wbs = _ensure_portal_target_workbook_in_list(filtered_wbs)
    bg_started = _trigger_background_spreadsheets_gdrive_sync(
-    owner_scope=owner_scope,
+    owner_scope="" if portal_mode else owner_scope,
     is_admin=is_admin,
     min_interval_sec=45.0,
    )
@@ -3542,8 +3699,8 @@ async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdri
     "cached_fast": True,
     "bg_sync_started": bg_started,
     "synced_with_gdrive": is_gdrive_authorized(),
-    "gdrive_folder_name": GOOGLE_DRIVE_FOLDER_NAME if is_admin else _get_folder_label_for_scope(owner_scope),
-    "drive_subfolder": "" if is_admin else owner_scope,
+    "gdrive_folder_name": GOOGLE_DRIVE_FOLDER_NAME if (is_admin or portal_mode) else _get_folder_label_for_scope(owner_scope),
+    "drive_subfolder": "" if (is_admin or portal_mode) else owner_scope,
     "is_admin": is_admin,
     "changed": False,
     "workbooks": filtered_wbs,
@@ -3578,48 +3735,55 @@ async def api_list_spreadsheets(request: Request, force: bool = False, sync_gdri
    "changed": any_changed,
    "workbooks": combined_wbs
    }
+  effective_list_scope = "" if portal_mode else owner_scope
   workbooks, changed = _sync_spreadsheets_with_gdrive_and_vault(
    force_gdrive_check=bool(force or sync_gdrive),
-   owner_scope=owner_scope
+   owner_scope=effective_list_scope
   )
+  filtered_list = [_with_workbook_folder_meta(w) for w in workbooks if _portal_can_access_workbook(w, owner_scope, is_admin, portal_mode)]
+  if portal_mode:
+   filtered_list = _ensure_portal_target_workbook_in_list(filtered_list)
   return {
   "status": "success",
-  "count": len(workbooks),
+  "count": len(filtered_list),
   "synced_with_gdrive": is_gdrive_authorized(),
-  "gdrive_folder_name": _get_folder_label_for_scope(owner_scope),
-  "drive_subfolder": owner_scope,
+  "gdrive_folder_name": GOOGLE_DRIVE_FOLDER_NAME if portal_mode else _get_folder_label_for_scope(owner_scope),
+  "drive_subfolder": "" if portal_mode else owner_scope,
   "is_admin": False,
   "changed": changed,
-  "workbooks": [_with_workbook_folder_meta(w) for w in workbooks]
+  "workbooks": filtered_list
   }
  return await run_in_threadpool(_sync_list)
 @router.get("/api/spreadsheets/{workbook_id}/sync")
 async def api_sync_single_spreadsheet(workbook_id: str, request: Request, force: bool = True):
  """
-    Live Two-Way Auto-Sync endpoint polled by the Spread Sheet modal when a spreadsheet is selected.
-    Master Admin can sync spreadsheets in Root or any user subfolder; non-admins are strictly scoped to their own folder.
+    Live Two-Way Auto-Sync endpoint polled by the Spread Sheet modal (and /excel-portal) when a spreadsheet is selected.
+    Master Admin can sync spreadsheets in Root or any user subfolder; Excel Portal users can sync shared Root spreadsheets (`owner_scope == ""`);
+    regular non-admin dashboard requests remain strictly scoped to their own folder.
     """
  owner_scope, is_admin = _resolve_drive_owner_scope(request)
  if owner_scope == "__unauthenticated__":
   return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
+ portal_mode = _is_excel_portal_request(request)
  clean_id = (workbook_id or "").strip()
  if not clean_id:
   return JSONResponse({"status": "error", "message": "Missing workbook_id."}, status_code=400)
  def _do_single_sync():
-  if is_admin:
+  if is_admin or portal_mode:
    sp_store = _load_spreadsheets_store(force_cloud=False)
    existing_all = list(sp_store.get("workbooks") or [])
    pre_match = next(
    (
    w for w in existing_all
-   if str(w.get("workbook_id") or "") == clean_id
+   if (str(w.get("workbook_id") or "") == clean_id
    or str(w.get("file_id") or "") == clean_id
-   or str(w.get("gdrive_file_id") or "") == clean_id
+   or str(w.get("gdrive_file_id") or "") == clean_id)
+   and _portal_can_access_workbook(w, owner_scope, is_admin, portal_mode)
    ),
    None
    )
    target_scope = _record_owner_scope(pre_match) if pre_match else ""
-   if not pre_match:
+   if not pre_match and is_admin:
     v_store = _load_files_vault_store(force_cloud=False)
     v_match = next(
     (
@@ -3639,13 +3803,31 @@ async def api_sync_single_spreadsheet(workbook_id: str, request: Request, force:
    target = next(
    (
    w for w in synced_scope_wbs
-   if str(w.get("workbook_id") or "") == clean_id
+   if (str(w.get("workbook_id") or "") == clean_id
    or str(w.get("file_id") or "") == clean_id
-   or str(w.get("gdrive_file_id") or "") == clean_id
+   or str(w.get("gdrive_file_id") or "") == clean_id)
+   and _portal_can_access_workbook(w, owner_scope, is_admin, portal_mode)
    ),
    None
    )
-   all_wbs = [_with_workbook_folder_meta(w) for w in (SPREADSHEETS_STORE.get("workbooks") or []) if isinstance(w, dict)]
+   all_wbs = [
+    _with_workbook_folder_meta(w)
+    for w in (SPREADSHEETS_STORE.get("workbooks") or [])
+    if isinstance(w, dict) and _portal_can_access_workbook(w, owner_scope, is_admin, portal_mode)
+   ]
+   if not target and portal_mode:
+    from services.excel_portal_service import get_excel_portal_config
+    pcfg = get_excel_portal_config()
+    pfid = str(pcfg.get("target_file_id") or "file_9e592f16f450")
+    if clean_id in (pfid, f"wb_{pfid}"):
+     target = {
+      "workbook_id": f"wb_{pfid}",
+      "file_id": pfid,
+      "owner_scope": "",
+      "title": "Excel Sync Test.xlsx",
+      "sheets": [{"id": "sheet_1", "name": "Sheet1", "row_count": 25, "col_count": 10, "cells": {}}],
+     }
+     return _with_workbook_folder_meta(target), all_wbs or [_with_workbook_folder_meta(target)], False
    if not target:
     return None, all_wbs, changed
    return _with_workbook_folder_meta(target), all_wbs, changed
@@ -3676,6 +3858,7 @@ async def api_sync_single_spreadsheet(workbook_id: str, request: Request, force:
  "changed": was_changed,
  "synced_with_gdrive": is_gdrive_authorized(),
  "is_admin": is_admin,
+ "workbook_hash": _compute_portal_workbook_hash(target_wb),
  "workbook": target_wb,
  "workbooks": all_wbs
  },
@@ -3685,16 +3868,19 @@ async def api_sync_single_spreadsheet(workbook_id: str, request: Request, force:
 async def api_save_spreadsheet_to_gdrive(request: Request):
  """
     Saves the custom spreadsheet (.xlsx) directly to Google Drive (Admin root OR user's private subfolder),
-    registers/updates it in the 'Files' modal with its owner_scope, and updates SPREADSHEETS_STORE.
+    registers/updates it in the 'Files' modal with its owner_scope, updates SPREADSHEETS_STORE,
+    and records per-cell revision history diffs (including deletions).
     """
  owner_scope, is_admin = _resolve_drive_owner_scope(request)
  if owner_scope == "__unauthenticated__":
   return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
+ portal_mode = _is_excel_portal_request(request)
  try:
   body = await request.json()
  except Exception:
   return JSONResponse({"status": "error", "message": "Invalid JSON body."}, status_code=400)
- if not is_gdrive_authorized():
+ gdrive_ready = is_gdrive_authorized()
+ if not gdrive_ready and not portal_mode:
   return JSONResponse(
   {
   "status": "error",
@@ -3745,9 +3931,14 @@ async def api_save_spreadsheet_to_gdrive(request: Request):
     existing_idx = i
     existing_wb = w
     break
-  if existing_wb and not is_admin and _record_owner_scope(existing_wb) != owner_scope:
+  if not is_admin and str(raw_title or "").strip().lower() in _RESTRICTED_SYSTEM_WORKBOOK_NAMES:
+   raise PermissionError("Access denied: System authentication workbooks cannot be modified from this portal.")
+  if existing_wb and not _portal_can_access_workbook(existing_wb, owner_scope, is_admin, portal_mode):
    raise PermissionError("Access denied: You cannot overwrite another user's spreadsheet.")
-  effective_scope = _record_owner_scope(existing_wb) if (is_admin and existing_wb is not None) else owner_scope
+  if portal_mode and (existing_wb is None or _record_owner_scope(existing_wb) == ""):
+   effective_scope = ""
+  else:
+   effective_scope = _record_owner_scope(existing_wb) if (is_admin and existing_wb is not None) else owner_scope
   py_file_id = req_file_id or (str(existing_wb.get("file_id") or "") if existing_wb else "")
   if not py_file_id:
    py_file_id = _generate_python_automation_file_id(existing_fids)
@@ -3775,47 +3966,68 @@ async def api_save_spreadsheet_to_gdrive(request: Request):
   "last_edit_source": "glennbot",
   "obsolete_replaced_sigs": obsolete_sigs
   }
-  parent_folder_id = _ensure_drive_folder_for_scope(effective_scope) if effective_scope else ""
-  gd_info = _upload_or_update_spreadsheet_on_gdrive(
-  xlsx_bytes=xlsx_bytes,
-  filename=save_filename,
-  existing_gdrive_file_id=existing_gd_id,
-  py_file_id=py_file_id,
-  sheets=normalized_sheets,
-  wb_ref=wb_record,
-  parent_folder_id=parent_folder_id
-  )
-  vault_rec = _register_or_update_spreadsheet_in_files_vault(
-  py_file_id=py_file_id,
-  filename=save_filename,
-  size_bytes=len(xlsx_bytes),
-  gdrive_info=gd_info,
-  workbook_id=final_wb_id,
-  owner_scope=effective_scope
-  )
   now_str = datetime.now(manila_tz).strftime("%b %d, %Y %I:%M %p")
-  wb_record.update({
-  "workbook_id": final_wb_id,
-  "owner_scope": effective_scope,
-  "folder_name": effective_scope if effective_scope else "Root",
-  "file_id": vault_rec["file_id"],
-  "gdrive_file_id": gd_info["gdrive_file_id"],
-  "gdrive_file_name": gd_info["gdrive_file_name"],
-  "gdrive_modified_time": gd_info.get("gdrive_modified_time") or "",
-  "gdrive_md5": gd_info.get("gdrive_md5") or "",
-  "last_local_save_ts": time.time(),
-  "last_edit_source": "glennbot",
-  "obsolete_replaced_sigs": obsolete_sigs,
-  "web_view_link": gd_info.get("web_view_link") or "",
-  "title": save_filename,
-  "storage_provider": "google_drive",
-  "cloudinary_xlsx_url": f"/api/files/{vault_rec['file_id']}/stream",
-  "size_bytes": len(xlsx_bytes),
-  "size_formatted": _format_file_size_human(len(xlsx_bytes)),
-  "sheet_count": len(normalized_sheets),
-  "updated_at": now_str,
-  "sheets": normalized_sheets
-  })
+  vault_rec: Dict[str, Any] = {"file_id": py_file_id}
+  if gdrive_ready:
+   parent_folder_id = _ensure_drive_folder_for_scope(effective_scope) if effective_scope else ""
+   gd_info = _upload_or_update_spreadsheet_on_gdrive(
+   xlsx_bytes=xlsx_bytes,
+   filename=save_filename,
+   existing_gdrive_file_id=existing_gd_id,
+   py_file_id=py_file_id,
+   sheets=normalized_sheets,
+   wb_ref=wb_record,
+   parent_folder_id=parent_folder_id
+   )
+   vault_rec = _register_or_update_spreadsheet_in_files_vault(
+   py_file_id=py_file_id,
+   filename=save_filename,
+   size_bytes=len(xlsx_bytes),
+   gdrive_info=gd_info,
+   workbook_id=final_wb_id,
+   owner_scope=effective_scope
+   )
+   wb_record.update({
+   "workbook_id": final_wb_id,
+   "owner_scope": effective_scope,
+   "folder_name": effective_scope if effective_scope else "Root",
+   "file_id": vault_rec["file_id"],
+   "gdrive_file_id": gd_info["gdrive_file_id"],
+   "gdrive_file_name": gd_info["gdrive_file_name"],
+   "gdrive_modified_time": gd_info.get("gdrive_modified_time") or "",
+   "gdrive_md5": gd_info.get("gdrive_md5") or "",
+   "last_local_save_ts": time.time(),
+   "last_edit_source": "glennbot",
+   "obsolete_replaced_sigs": obsolete_sigs,
+   "web_view_link": gd_info.get("web_view_link") or "",
+   "title": save_filename,
+   "storage_provider": "google_drive",
+   "cloudinary_xlsx_url": f"/api/files/{vault_rec['file_id']}/stream",
+   "size_bytes": len(xlsx_bytes),
+   "size_formatted": _format_file_size_human(len(xlsx_bytes)),
+   "sheet_count": len(normalized_sheets),
+   "updated_at": now_str,
+   "sheets": normalized_sheets
+   })
+  else:
+   wb_record.update({
+   "workbook_id": final_wb_id,
+   "owner_scope": effective_scope,
+   "folder_name": effective_scope if effective_scope else "Root",
+   "file_id": py_file_id,
+   "gdrive_file_id": existing_gd_id,
+   "gdrive_file_name": save_filename,
+   "last_local_save_ts": time.time(),
+   "last_edit_source": "glennbot",
+   "obsolete_replaced_sigs": obsolete_sigs,
+   "title": save_filename,
+   "storage_provider": "postgresql",
+   "size_bytes": len(xlsx_bytes),
+   "size_formatted": _format_file_size_human(len(xlsx_bytes)),
+   "sheet_count": len(normalized_sheets),
+   "updated_at": now_str,
+   "sheets": normalized_sheets
+   })
   if existing_idx >= 0:
    workbooks[existing_idx] = wb_record
   else:
@@ -3823,23 +4035,26 @@ async def api_save_spreadsheet_to_gdrive(request: Request):
   with SPREADSHEETS_LOCK:
    SPREADSHEETS_STORE["workbooks"] = workbooks
   _save_spreadsheets_store()
+  revisions_logged = _record_spreadsheet_save_revisions(existing_wb, wb_record, request, portal_mode=portal_mode)
   if is_admin:
    scoped_wbs = [_with_workbook_folder_meta(w) for w in workbooks]
    refreshed_vault = [_refresh_vault_file_entry_urls(f) for f in (FILES_VAULT_STORE.get("files") or [])]
   else:
-   scoped_wbs = [_with_workbook_folder_meta(w) for w in workbooks if _record_owner_scope(w) == owner_scope]
+   scoped_wbs = [_with_workbook_folder_meta(w) for w in workbooks if _portal_can_access_workbook(w, owner_scope, is_admin, portal_mode)]
    refreshed_vault = [
     _refresh_vault_file_entry_urls(f)
     for f in (FILES_VAULT_STORE.get("files") or [])
     if _record_owner_scope(f) == owner_scope
    ]
-  return _with_workbook_folder_meta(wb_record), scoped_wbs, _refresh_vault_file_entry_urls(vault_rec), refreshed_vault, effective_scope
+  return _with_workbook_folder_meta(wb_record), scoped_wbs, _refresh_vault_file_entry_urls(vault_rec), refreshed_vault, effective_scope, revisions_logged
  try:
-  wb_record, workbooks, vault_rec, refreshed_vault, saved_scope = await run_in_threadpool(_sync_save_to_gdrive)
+  wb_record, workbooks, vault_rec, refreshed_vault, saved_scope, revisions_logged = await run_in_threadpool(_sync_save_to_gdrive)
   return {
   "status": "success",
-  "message": f"Saved '{wb_record['title']}' to Google Drive ({_get_folder_label_for_scope(saved_scope)}) with File ID {wb_record['file_id']}!",
+  "message": f"Saved '{wb_record['title']}' ({_get_folder_label_for_scope(saved_scope)}) with File ID {wb_record['file_id']}!",
   "is_admin": is_admin,
+  "revisions_logged": revisions_logged,
+  "workbook_hash": _compute_portal_workbook_hash(wb_record),
   "workbook": wb_record,
   "workbooks": workbooks,
   "vault_file": vault_rec,
@@ -3867,8 +4082,9 @@ async def api_download_spreadsheet_xlsx(workbook_id: str, request: Request):
  owner_scope, is_admin = _resolve_drive_owner_scope(request)
  if owner_scope == "__unauthenticated__":
   return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
- return await run_in_threadpool(lambda: _download_spreadsheet_xlsx_sync(workbook_id, owner_scope=owner_scope, is_admin=is_admin))
-def _download_spreadsheet_xlsx_sync(workbook_id: str, owner_scope: str = "", is_admin: bool = True):
+ portal_mode = _is_excel_portal_request(request)
+ return await run_in_threadpool(lambda: _download_spreadsheet_xlsx_sync(workbook_id, owner_scope=owner_scope, is_admin=is_admin, portal_mode=portal_mode))
+def _download_spreadsheet_xlsx_sync(workbook_id: str, owner_scope: str = "", is_admin: bool = True, portal_mode: bool = False):
  clean_id = (workbook_id or "").strip()
  store = _load_spreadsheets_store(force_cloud=False)
  target = next(
@@ -3881,7 +4097,7 @@ def _download_spreadsheet_xlsx_sync(workbook_id: str, owner_scope: str = "", is_
  )
  if not target:
   return JSONResponse({"status": "error", "message": f"Workbook '{clean_id}' not found."}, status_code=404)
- if not is_admin and _record_owner_scope(target) != owner_scope:
+ if not _portal_can_access_workbook(target, owner_scope, is_admin, portal_mode):
   return JSONResponse({"status": "error", "message": "Access denied: This spreadsheet belongs to another user folder."}, status_code=403)
  xlsx_bytes = build_xlsx_bytes_from_sheets(target.get("sheets") or [])
  dl_name = str(target.get("title") or f"{clean_id}.xlsx")
@@ -3923,6 +4139,7 @@ async def api_save_spreadsheet_layout_state(request: Request):
  owner_scope, is_admin = _resolve_drive_owner_scope(request)
  if owner_scope == "__unauthenticated__":
   return JSONResponse({"status": "error", "message": "Authentication required."}, status_code=401)
+ portal_mode = _is_excel_portal_request(request)
  try:
   body = await request.json()
  except Exception:
@@ -3938,7 +4155,7 @@ async def api_save_spreadsheet_layout_state(request: Request):
   workbooks: List[Dict[str, Any]] = list(store.get("workbooks") or [])
   target_wb = None
   for w in workbooks:
-   if not is_admin and _record_owner_scope(w) != owner_scope:
+   if not _portal_can_access_workbook(w, owner_scope, is_admin, portal_mode):
     continue
    if (wb_id and str(w.get("workbook_id") or "") == wb_id) or (file_id and str(w.get("file_id") or "") == file_id):
     target_wb = w
@@ -4907,12 +5124,15 @@ def _update_spreadsheet_cells_sync(body: Dict[str, Any]) -> Dict[str, Any]:
   raw_cells = body.get("cells") if isinstance(body.get("cells"), dict) else {
   k: v for k, v in body.items() if _split_cell_coord(k) is not None
   }
-  if not raw_cells:
+  replace_sheet = bool(body.get("replace_sheet") in (True, "true", "True", 1, "1"))
+  if not raw_cells and not replace_sheet:
    return {"status": "error", "status_code": 400, "message": "Provide 'cells' dict with cell coordinates (e.g. {'A2': 'Value', 'B2': '100'})."}
   cells_map = target_sheet.setdefault("cells", {})
   updated_coords: Dict[str, str] = {}
+  deleted_coords: List[str] = []
   cell_changes_for_history: List[Tuple[str, str, str]] = []
-  for coord_k, val_v in raw_cells.items():
+  incoming_norm_coords: Set[str] = set()
+  for coord_k, val_v in (raw_cells or {}).items():
    parsed = _split_cell_coord(coord_k)
    if not parsed:
     continue
@@ -4921,17 +5141,30 @@ def _update_spreadsheet_cells_sync(body: Dict[str, Any]) -> Dict[str, Any]:
    old_str = str(cells_map.get(norm_coord) or "").strip()
    v_str = str(val_v if val_v is not None else "").strip()
    if v_str == "":
-    cells_map.pop(norm_coord, None)
+    if norm_coord in cells_map:
+     cells_map.pop(norm_coord, None)
+     deleted_coords.append(norm_coord)
    else:
     cells_map[norm_coord] = v_str
+    incoming_norm_coords.add(norm_coord)
    if old_str != v_str:
     cell_changes_for_history.append((norm_coord, old_str, v_str))
    updated_coords[norm_coord] = v_str
    target_sheet["row_count"] = max(int(target_sheet.get("row_count") or 25), r_num + 5)
    target_sheet["col_count"] = max(int(target_sheet.get("col_count") or 10), c_idx + 2)
+  if replace_sheet:
+   for existing_k in list(cells_map.keys()):
+    norm_ex = str(existing_k).upper()
+    if norm_ex not in incoming_norm_coords:
+     old_ex_val = str(cells_map.pop(existing_k, "") or "").strip()
+     if old_ex_val != "":
+      deleted_coords.append(norm_ex)
+      cell_changes_for_history.append((norm_ex, old_ex_val, ""))
+      updated_coords[norm_ex] = ""
   target_wb["last_local_save_ts"] = time.time()
   target_wb["last_gdrive_check_ts"] = time.time()
   target_wb["last_edit_source"] = "glennbot"
+  wb_hash = _compute_portal_workbook_hash(target_wb)
  _save_spreadsheets_store()
  _schedule_debounced_workbook_cloud_sync(target_wb, delay_seconds=0.45)
  revisions_logged = 0
@@ -4963,9 +5196,11 @@ def _update_spreadsheet_cells_sync(body: Dict[str, Any]) -> Dict[str, Any]:
  "gdrive_file_id": target_wb.get("gdrive_file_id") or "",
  "title": target_wb.get("title"),
  "sheet_name": target_sheet.get("name"),
+ "workbook_hash": wb_hash,
  "updated_cells": updated_coords,
+ "deleted_cells": deleted_coords,
  "revisions_logged": revisions_logged,
- "message": f"Updated {len(updated_coords)} cell(s) in '{target_wb.get('title')}' [{target_sheet.get('name')}] and synced to Google Drive!"
+ "message": f"Updated {len(updated_coords)} cell(s) ({len(deleted_coords)} deleted) in '{target_wb.get('title')}' [{target_sheet.get('name')}] and synced!"
  }
 @router.post("/api/v1/spreadsheets/update-cells")
 async def api_v1_update_spreadsheet_cells(request: Request):
