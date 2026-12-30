@@ -226,7 +226,7 @@ class ExcelPortalEndToEndTests(unittest.TestCase):
         res_pull_unauth = asyncio.run(epr.api_v1_excel_portal_pull_snapshot(_DummyRequest()))
         self.assertEqual(res_pull_unauth.status_code, 401)
 
-        # pull-snapshot returns clean TSV lines with workbook_hash when authenticated
+        # pull-snapshot returns clean TSV lines with workbook_hash when authenticated AND Excel Sync JSON workflow is active
         fake_wb = {
             "workbook_id": "wb_ut_pull_01",
             "file_id": "file_ut_pull_01",
@@ -234,16 +234,38 @@ class ExcelPortalEndToEndTests(unittest.TestCase):
             "sheets": [{"id": "s1", "name": "Sheet1", "cells": {"A1": "Header", "B2": "Line1\nLine2"}}],
         }
         expected_hash = spreadsheet_routes._compute_portal_workbook_hash(fake_wb)
-        with patch("routers.internal_api_routes._verify_internal_api_key", return_value={"id": "k1"}), \
-             patch.object(spreadsheet_routes, "_sync_spreadsheets_with_gdrive_and_vault", return_value=([fake_wb], False)):
-            res_pull_ok = asyncio.run(
-                epr.api_v1_excel_portal_pull_snapshot(_DummyRequest(), file_id="file_ut_pull_01")
-            )
-            self.assertEqual(res_pull_ok.status_code, 200)
-            body_text = res_pull_ok.body.decode("utf-8")
-            self.assertIn(f"OK\tfile_ut_pull_01\tPull Test.xlsx\t{expected_hash}", body_text)
-            self.assertIn("SHEET\tSheet1", body_text)
-            self.assertIn("CELL\tSheet1\tB2\tLine1\\nLine2", body_text)
+        from routers import automations_routes as ar
+        import copy as _copy, json as _json, os as _os
+        wf_path = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "Excel_XLSM_TwoWay_Workbook_Sync_Workflow.json")
+        with open(wf_path, "r", encoding="utf-8") as _fh:
+            _xl_wf = _json.load(_fh)
+        orig_auto_wfs = list(ar.AUTOMATIONS_CANVAS_STATE.get("workflows") or [])
+        orig_auto_hist = list(ar.AUTOMATIONS_CANVAS_STATE.get("execution_history") or [])
+        try:
+            with ar.AUTOMATIONS_CANVAS_LOCK:
+                ar.AUTOMATIONS_CANVAS_STATE["workflows"] = [{
+                    "id": "auto_wf_excel_xlsm_sync",
+                    "name": "Excel XLSM 2-Way Workbook Sync",
+                    "active": True,
+                    "events": {"spreadsheet.sync": True},
+                    "workflow_json": _copy.deepcopy(_xl_wf),
+                }]
+            with patch("routers.internal_api_routes._verify_internal_api_key", return_value={"id": "k1"}), \
+                 patch.object(ar, "_load_automations_canvas_state", return_value=ar.AUTOMATIONS_CANVAS_STATE), \
+                 patch.object(ar, "_schedule_debounced_automations_canvas_save", return_value=None), \
+                 patch.object(spreadsheet_routes, "_sync_spreadsheets_with_gdrive_and_vault", return_value=([fake_wb], False)):
+                res_pull_ok = asyncio.run(
+                    epr.api_v1_excel_portal_pull_snapshot(_DummyRequest(), file_id="file_ut_pull_01")
+                )
+                self.assertEqual(res_pull_ok.status_code, 200)
+                body_text = res_pull_ok.body.decode("utf-8")
+                self.assertIn(f"OK\tfile_ut_pull_01\tPull Test.xlsx\t{expected_hash}", body_text)
+                self.assertIn("SHEET\tSheet1", body_text)
+                self.assertIn("CELL\tSheet1\tB2\tLine1\\nLine2", body_text)
+        finally:
+            with ar.AUTOMATIONS_CANVAS_LOCK:
+                ar.AUTOMATIONS_CANVAS_STATE["workflows"] = orig_auto_wfs
+                ar.AUTOMATIONS_CANVAS_STATE["execution_history"] = orig_auto_hist
 
     def test_05_two_way_cell_deletion_and_portal_save_sync(self):
         t0 = time.time()
@@ -380,13 +402,35 @@ class ExcelPortalEndToEndTests(unittest.TestCase):
                 self.assertIn(sync_acc_res.status_code, (403, 404))
 
                 # 4) pull-snapshot MUST never expose Accounts.xlsx even if requested by file_id
-                with patch("routers.internal_api_routes._verify_internal_api_key", return_value={"id": "k1"}):
-                    pull_res = asyncio.run(
-                        epr.api_v1_excel_portal_pull_snapshot(_DummyRequest(), file_id="file_accounts_sys")
-                    )
-                    pull_body = pull_res.body.decode("utf-8")
-                    self.assertNotIn("scrypt$secret", pull_body)
-                    self.assertTrue(pull_body.startswith("EMPTY\t"))
+                from routers import automations_routes as ar
+                import copy as _copy, json as _json, os as _os
+                wf_path = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "Excel_XLSM_TwoWay_Workbook_Sync_Workflow.json")
+                with open(wf_path, "r", encoding="utf-8") as _fh:
+                    _xl_wf = _json.load(_fh)
+                orig_auto_wfs = list(ar.AUTOMATIONS_CANVAS_STATE.get("workflows") or [])
+                orig_auto_hist = list(ar.AUTOMATIONS_CANVAS_STATE.get("execution_history") or [])
+                try:
+                    with ar.AUTOMATIONS_CANVAS_LOCK:
+                        ar.AUTOMATIONS_CANVAS_STATE["workflows"] = [{
+                            "id": "auto_wf_excel_xlsm_sync",
+                            "name": "Excel XLSM 2-Way Workbook Sync",
+                            "active": True,
+                            "events": {"spreadsheet.sync": True},
+                            "workflow_json": _copy.deepcopy(_xl_wf),
+                        }]
+                    with patch("routers.internal_api_routes._verify_internal_api_key", return_value={"id": "k1"}), \
+                         patch.object(ar, "_load_automations_canvas_state", return_value=ar.AUTOMATIONS_CANVAS_STATE), \
+                         patch.object(ar, "_schedule_debounced_automations_canvas_save", return_value=None):
+                        pull_res = asyncio.run(
+                            epr.api_v1_excel_portal_pull_snapshot(_DummyRequest(), file_id="file_accounts_sys")
+                        )
+                        pull_body = pull_res.body.decode("utf-8")
+                        self.assertNotIn("scrypt$secret", pull_body)
+                        self.assertTrue(pull_body.startswith("EMPTY\t"))
+                finally:
+                    with ar.AUTOMATIONS_CANVAS_LOCK:
+                        ar.AUTOMATIONS_CANVAS_STATE["workflows"] = orig_auto_wfs
+                        ar.AUTOMATIONS_CANVAS_STATE["execution_history"] = orig_auto_hist
         finally:
             spreadsheet_routes.SPREADSHEETS_STORE["workbooks"] = orig_wbs
 

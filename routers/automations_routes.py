@@ -185,6 +185,8 @@ def _infer_execution_canonical_slot(exec_rec: Dict[str, Any]) -> str:
   return "glennbot_email_auto_reply"
  if "comment" in evt:
   return "glennbot_post_auto_reply"
+ if "spreadsheet.sync" in evt or "excel" in evt:
+  return "glennbot_excel_xlsm_sync"
  if "message" in evt or "dm" in evt:
   return "glennbot_dm_auto_reply"
  return ""
@@ -402,6 +404,14 @@ def _canonical_automation_slot(wf_obj_or_name: Any) -> str:
  or "portfolio_sys02_auto_reply_voice" in wf_json_str
  ):
   return "glennbot_voice_auto_reply"
+ if (
+ raw_id == "auto_wf_excel_xlsm_sync"
+ or bool(wf_ev_map.get("spreadsheet.sync", False))
+ or "excel-xlsm-twoway-sync" in wf_json_str
+ or "spreadsheet.sync" in wf_json_str
+ or ("excel" in norm and "xlsm" in norm and "sync" in norm)
+ ):
+  return "glennbot_excel_xlsm_sync"
  return ""
 def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
  with AUTOMATIONS_CANVAS_LOCK:
@@ -1030,12 +1040,17 @@ def _eval_n8n_js_expression(expr: str, current_json: Dict[str, Any], node_output
    s = s[1:-1].strip()
   else:
    break
- # Handle JSON.stringify({ ... })
+ # Handle JSON.stringify({ ... }) and general JSON.stringify(<expr>)
  m_strf = re.match(r"^JSON\.stringify\(\s*(\{.*\})\s*\)$", s, re.DOTALL)
  if m_strf:
   obj_literal = m_strf.group(1).strip()
   evaluated_dict = _eval_n8n_object_literal(obj_literal, current_json, node_outputs)
   return json.dumps(evaluated_dict, ensure_ascii=False)
+ m_strf_any = re.match(r"^JSON\.stringify\(\s*(.+)\s*\)$", s, re.DOTALL)
+ if m_strf_any:
+  inner_expr = m_strf_any.group(1).strip()
+  inner_val = _eval_n8n_js_expression(inner_expr, current_json, node_outputs)
+  return json.dumps(inner_val, ensure_ascii=False)
  # Handle fallback chains with || or ?? at top level (ignoring inside quotes/parens)
  parts: List[str] = []
  ops: List[str] = []
@@ -2991,6 +3006,35 @@ is_test_run: bool = False
       step_status = "success"
       step_detail = f"POST {api_route_clean} -> HTTP 200 (In-Process Queue Complete)"
       node_outputs[curr_name] = out_json
+     elif method_str == "GET" and api_route_clean == "/api/v1/spreadsheets":
+      from routers.spreadsheet_routes import (
+       SPREADSHEETS_STORE,
+       _find_workbook_by_query,
+       _is_restricted_system_workbook,
+       _load_spreadsheets_store,
+       _sync_spreadsheets_with_gdrive_and_vault,
+      )
+      q_fid = str(api_query_params.get("workbook_id") or api_query_params.get("file_id") or "").strip()
+      sync_flag_str = str(api_query_params.get("sync_gdrive", "false")).strip().lower()
+      force_flag_str = str(api_query_params.get("force", "false")).strip().lower()
+      do_sync_fast = (sync_flag_str not in ("false", "0", "no", "")) or (force_flag_str in ("true", "1", "yes"))
+      try:
+       wbs_list, _ = _sync_spreadsheets_with_gdrive_and_vault(
+       force_gdrive_check=do_sync_fast,
+       target_id=q_fid,
+       )
+      except Exception:
+       wbs_list = list((_load_spreadsheets_store(force_cloud=False) or {}).get("workbooks") or [])
+      if not wbs_list:
+       wbs_list = list(SPREADSHEETS_STORE.get("workbooks") or [])
+      wbs_list = [w for w in wbs_list if isinstance(w, dict) and not _is_restricted_system_workbook(w)]
+      if q_fid:
+       matched_wb = _find_workbook_by_query(wbs_list, q_fid)
+       wbs_list = [matched_wb] if matched_wb else []
+      out_json = {"status": "success", "count": len(wbs_list), "workbooks": [copy.deepcopy(w) for w in wbs_list]}
+      step_status = "success"
+      step_detail = f"GET {api_path_matched} ({len(wbs_list)} workbook(s)) -> HTTP 200 (In-Process FastPath)"
+      node_outputs[curr_name] = out_json
      elif api_route_clean == "/api/v1/spreadsheets/read":
       sync_flag_str = str(api_query_params.get("sync_gdrive", body_dict.get("sync_gdrive", "true"))).strip().lower()
       do_sync_fast = sync_flag_str not in ("false", "0", "no")
@@ -3070,7 +3114,16 @@ is_test_run: bool = False
       step_detail = f"POST {api_route_clean} (Row #{app_res.get('appended_row_number')}) -> HTTP {200 if step_status == 'success' else 400} (In-Process Atomic FastPath)"
       node_outputs[curr_name] = out_json
      elif method_str == "POST" and api_route_clean == "/api/v1/spreadsheets/update-cells":
-      upd_res = _update_spreadsheet_cells_sync(body_dict)
+      eff_upd_body = dict(body_dict) if isinstance(body_dict, dict) else {}
+      wh_trig_node = node_outputs.get("Webhook Trigger")
+      if isinstance(wh_trig_node, dict):
+       wh_raw_b = wh_trig_node.get("body") if isinstance(wh_trig_node.get("body"), dict) else wh_trig_node
+       wh_src_data = wh_raw_b.get("data") if (isinstance(wh_raw_b.get("data"), dict) and not wh_raw_b.get("action")) else wh_raw_b
+       if isinstance(wh_src_data, dict):
+        for _rich_k in ("cell_styles", "wrap_cells", "auto_filter", "tables", "data_validations", "col_widths", "row_heights"):
+         if _rich_k not in eff_upd_body and _rich_k in wh_src_data:
+          eff_upd_body[_rich_k] = wh_src_data[_rich_k]
+      upd_res = _update_spreadsheet_cells_sync(eff_upd_body)
       out_json = upd_res
       step_status = "success" if upd_res.get("status") == "success" else "error"
       step_detail = f"POST {api_route_clean} -> HTTP {200 if step_status == 'success' else 400} (In-Process FastPath)"
@@ -3955,7 +4008,7 @@ async def api_execute_automations_canvas_workflow(request: Request):
    if not matched_wf and probe_name:
     name_candidates = [w for w in canvas_wfs if isinstance(w, dict) and str(w.get("name") or "").strip().lower() == probe_name]
     matched_wf = next((w for w in name_candidates if w.get("active", False)), name_candidates[0] if name_candidates else None)
-  raw_evt_in = "email.batch" if (not is_privileged_caller) else str(body.get("event_type") or "").strip()
+  raw_evt_in = "email.batch" if (not is_privileged_caller) else str(body.get("event_type") or body.get("event") or "").strip()
   if raw_evt_in == "portfolio.batch_email":
    raw_evt_in = "email.batch"
   batch_payloads = body.get("batch_payloads") if isinstance(body.get("batch_payloads"), list) else None
@@ -4219,6 +4272,116 @@ async def api_execute_automations_canvas_workflow(request: Request):
  "execution": res_obj,
  "batch_results": res_obj.get("batch_results"),
  "execution_history": (AUTOMATIONS_CANVAS_STATE.get("execution_history") or []) if is_privileged_caller else []
+ }
+
+def dispatch_spreadsheet_sync_via_automations(
+ payload: Dict[str, Any],
+ base_origin: str = "",
+) -> Dict[str, Any]:
+ """
+ Pure-JSON dispatcher for Desktop Excel (.xlsm) 2-way sync (`spreadsheet.sync`).
+ Routes both `pull` and `push_sheet` strictly through the Automations Modal JSON workflow
+ (recording full step-by-step Execution History logs when ACTIVE), or transparently relays
+ to an enabled Internal API (n8n) `spreadsheet.sync` webhook when PAUSED/DELETED.
+ Never silently bypasses into direct backend logic when paused or uninstalled.
+ """
+ from routers.internal_api_routes import _dispatch_outbound_n8n_webhook_sync
+ _load_automations_canvas_state(force_cloud=False)
+ _load_internal_api_state(force_cloud=False)
+ clean_origin = str(base_origin or "").strip().rstrip("/")
+ if not clean_origin:
+  try:
+   clean_origin = get_dynamic_base_url(prefer_public=True).rstrip("/")
+  except Exception:
+   clean_origin = "http://127.0.0.1:3000"
+ live_base_api = f"{clean_origin}/api/v1"
+ canvas_wfs = list(AUTOMATIONS_CANVAS_STATE.get("workflows") or [])
+ sheet_candidates = [
+  w for w in canvas_wfs
+  if isinstance(w, dict) and (
+   bool((w.get("events") if isinstance(w.get("events"), dict) else {}).get("spreadsheet.sync"))
+   or _canonical_automation_slot(w) == "glennbot_excel_xlsm_sync"
+   or "excel-xlsm-twoway-sync" in json.dumps(w.get("workflow_json") or {}, ensure_ascii=False).lower()
+   or "spreadsheet.sync" in json.dumps(w.get("workflow_json") or {}, ensure_ascii=False).lower()
+  )
+ ]
+ matched_wf = next((w for w in sheet_candidates if w.get("active", False)), sheet_candidates[0] if sheet_candidates else None)
+ is_deleted_or_missing = matched_wf is None
+ is_canvas_active = bool(matched_wf is not None and matched_wf.get("active", False))
+ wf_label = str((matched_wf or {}).get("name") or "Excel XLSM 2-Way Workbook Sync")
+ payload_copy = copy.deepcopy(payload) if isinstance(payload, dict) else {}
+
+ if is_canvas_active:
+  wf_json = matched_wf.get("workflow_json")
+  patched_json = (
+   _auto_inject_credentials_into_workflow_json(wf_json, live_base_api)
+   if (isinstance(wf_json, dict) and isinstance(wf_json.get("nodes"), list))
+   else None
+  )
+  if not patched_json:
+   return {
+    "status": "error",
+    "executed_via": "automations_canvas",
+    "workflow_name": wf_label,
+    "message": f"Workflow '{wf_label}' has invalid JSON nodes in Automations Modal.",
+   }
+  exec_result = _execute_n8n_workflow_json_natively(
+   patched_json,
+   "spreadsheet.sync",
+   payload_copy,
+   is_test_run=False,
+  )
+  _schedule_debounced_automations_canvas_save()
+  wh_resp = exec_result.get("webhook_response")
+  return {
+   "status": str(exec_result.get("status") or "success").lower(),
+   "executed_via": "automations_canvas",
+   "execution_id": str(exec_result.get("execution_id") or ""),
+   "workflow_name": str(exec_result.get("workflow_name") or wf_label),
+   "steps_count": int(exec_result.get("steps_count") or 0),
+   "duration_ms": int(exec_result.get("duration_ms") or 0),
+   "dispatched_to_n8n": False,
+   "execution": exec_result,
+   "webhook_response": wh_resp if isinstance(wh_resp, dict) else None,
+  }
+
+ # Workflow is PAUSED or DELETED in Automations Modal -> try enabled Internal API (n8n) relay
+ n8n_res = {}
+ try:
+  n8n_res = _dispatch_outbound_n8n_webhook_sync("spreadsheet.sync", payload_copy) or {}
+ except Exception as n8n_exc:
+  n8n_res = {"dispatched": False, "error": str(n8n_exc)}
+ if n8n_res.get("dispatched"):
+  n8n_wh_resp = n8n_res.get("response_json") if isinstance(n8n_res.get("response_json"), dict) else None
+  if n8n_wh_resp is None and isinstance(n8n_res.get("results"), list):
+   for sr in n8n_res.get("results"):
+    if isinstance(sr, dict) and sr.get("dispatched") and isinstance(sr.get("response_json"), dict):
+     n8n_wh_resp = sr["response_json"]
+     break
+  return {
+   "status": "success",
+   "executed_via": "n8n_webhook",
+   "workflow_name": wf_label,
+   "dispatched_to_n8n": True,
+   "skipped_canvas_paused": True,
+   "deleted_or_missing": is_deleted_or_missing,
+   "webhook_response": n8n_wh_resp,
+   "n8n_results": [n8n_res],
+  }
+
+ return {
+  "status": "inactive" if is_deleted_or_missing else "paused",
+  "executed_via": "none",
+  "paused": not is_deleted_or_missing,
+  "deleted_or_missing": is_deleted_or_missing,
+  "skipped_canvas_paused": True,
+  "dispatched_to_n8n": False,
+  "workflow_name": wf_label,
+  "message": (
+   "No active Excel Sync JSON workflow installed in Automations Modal or Internal API (n8n). Upload and activate Excel_XLSM_TwoWay_Workbook_Sync_Workflow.json in Automations Modal."
+   if is_deleted_or_missing
+   else f"Workflow '{wf_label}' is PAUSED in Automations Modal. Resume it to sync Excel."
+  ),
  }
 @router.delete("/api/automations/workflows/{workflow_id}")
 async def api_delete_automations_canvas_workflow(workflow_id: str, request: Request):

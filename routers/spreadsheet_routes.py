@@ -5307,6 +5307,8 @@ async def api_v1_update_spreadsheet_cells(request: Request):
  """
     Updates specific cell coordinates (e.g. {"A2": "Juan Dela Cruz", "E2": "Replied"}) in a GlennBot .xlsx spreadsheet from n8n
     and syncs the updated .xlsx file directly to Google Drive!
+    Direct Desktop Excel (.xlsm) pushes (`edit_source == "excel_desktop"` without `via_workflow`) are automatically routed
+    through the Automations Modal JSON workflow (`spreadsheet.sync`) so every sync records an Execution Log and respects Pause/Delete.
     """
  key_obj = _verify_internal_api_key(request)
  if not key_obj:
@@ -5315,7 +5317,53 @@ async def api_v1_update_spreadsheet_cells(request: Request):
   body = await request.json()
  except Exception:
   return JSONResponse({"status": "error", "message": "Invalid JSON body."}, status_code=400)
- res = await run_in_threadpool(lambda: _update_spreadsheet_cells_sync(body if isinstance(body, dict) else {}))
+ body_dict = body if isinstance(body, dict) else {}
+ edit_src = str(body_dict.get("edit_source") or "").strip().lower()
+ is_from_workflow_node = (
+  bool(body_dict.get("via_workflow"))
+  or str(request.headers.get("x-glennbot-workflow-node") or "").strip() == "1"
+ )
+ ua_low = str(request.headers.get("user-agent") or "").lower()
+ is_external_n8n_node = any(tok in ua_low for tok in ("n8n", "axios", "got/", "undici", "node-fetch"))
+ if edit_src == "excel_desktop" and not is_from_workflow_node and not is_external_n8n_node:
+  from routers.automations_routes import dispatch_spreadsheet_sync_via_automations
+  req_origin = get_dynamic_base_url(request=request, prefer_public=True)
+  dispatch_payload = dict(body_dict)
+  dispatch_payload["action"] = "push_sheet"
+  disp_res = await run_in_threadpool(
+   lambda: dispatch_spreadsheet_sync_via_automations(dispatch_payload, base_origin=req_origin)
+  )
+  disp_status = str(disp_res.get("status") or "").strip().lower()
+  if disp_status in ("paused", "inactive"):
+   return JSONResponse(
+    {
+     "status": disp_status,
+     "paused": bool(disp_res.get("paused", False)),
+     "deleted_or_missing": bool(disp_res.get("deleted_or_missing", False)),
+     "workflow_name": disp_res.get("workflow_name") or "",
+     "message": disp_res.get("message") or "Excel Sync workflow is paused or not installed in Automations Modal.",
+    },
+    status_code=409,
+   )
+  wh_resp = disp_res.get("webhook_response")
+  if disp_status != "success" or not isinstance(wh_resp, dict):
+   return JSONResponse(
+    {
+     "status": "error",
+     "message": disp_res.get("message") or "Excel Sync JSON workflow execution failed.",
+     "executed_via": disp_res.get("executed_via") or "automations_canvas",
+     "execution_id": disp_res.get("execution_id") or "",
+    },
+    status_code=502,
+   )
+  out_payload = dict(wh_resp)
+  out_payload.setdefault("executed_via", disp_res.get("executed_via") or "automations_canvas")
+  if disp_res.get("execution_id"):
+   out_payload["execution_id"] = disp_res["execution_id"]
+  if str(out_payload.get("status") or "").lower() == "error":
+   return JSONResponse(out_payload, status_code=400)
+  return out_payload
+ res = await run_in_threadpool(lambda: _update_spreadsheet_cells_sync(body_dict))
  if res.get("status") == "error":
   return JSONResponse(res, status_code=int(res.get("status_code") or 400))
  return res

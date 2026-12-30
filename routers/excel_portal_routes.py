@@ -676,6 +676,46 @@ async def api_excel_portal_admin_vba_macro(request: Request, file_id: str = ""):
     }
 
 
+@router.get("/api/excel-portal/admin/sync-workflow-json")
+async def api_excel_portal_admin_sync_workflow_json(request: Request, file_id: str = ""):
+    """
+    Returns the ready-to-upload Automations Modal / n8n `Excel_XLSM_TwoWay_Workbook_Sync_Workflow.json`
+    pre-configured with the active Excel Portal `file_id` and server base URL.
+    """
+    import copy as _copy
+    import json as _json
+    import os as _os
+    sess = _get_session_user(request)
+    if not _is_admin_session(sess):
+        return JSONResponse(status_code=403, content={"status": "error", "message": "Admin access required."})
+    base_url = _resolve_public_origin(request).rstrip("/")
+    cfg = await run_in_threadpool(get_excel_portal_config)
+    chosen_fid = str(file_id or cfg["target_file_id"] or DEFAULT_EXCEL_PORTAL_FILE_ID).strip()
+    wf_path = _os.path.join(
+        _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
+        "Excel_XLSM_TwoWay_Workbook_Sync_Workflow.json",
+    )
+    try:
+        with open(wf_path, "r", encoding="utf-8") as fh:
+            wf_data = _json.load(fh)
+    except Exception as exc:
+        return JSONResponse(status_code=500, content={"status": "error", "message": f"Workflow template missing: {exc}"})
+
+    wf_out = _copy.deepcopy(wf_data)
+    wf_str = _json.dumps(wf_out, ensure_ascii=False)
+    wf_str = wf_str.replace("file_9e592f16f450", chosen_fid)
+    wf_str = wf_str.replace("file-9e592f16f450", chosen_fid.replace("_", "-"))
+    if base_url and base_url.startswith("http"):
+        wf_str = wf_str.replace("https://app.glennardtasico.com", base_url)
+    wf_final = _json.loads(wf_str)
+    filename = f"Excel_XLSM_TwoWay_Workbook_Sync_{chosen_fid}.json"
+    return PlainTextResponse(
+        _json.dumps(wf_final, indent=2, ensure_ascii=False),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.post("/api/v1/excel-portal/session-check")
 async def api_v1_excel_portal_session_check(request: Request):
     """
@@ -754,9 +794,10 @@ async def api_v1_excel_portal_session_logout(request: Request):
 async def api_v1_excel_portal_pull_snapshot(request: Request, file_id: str = ""):
     """
     Lightweight TSV workbook snapshot for Desktop Excel (.xlsm) VBA `SyncNow` pull.
-    Requires a valid Internal API Key (`X-API-Key`).
+    Strictly routes through the Automations Modal JSON workflow (`spreadsheet.sync`)
+    so every Desktop Excel pull records a real Execution Log and respects Pause/Delete!
     Format:
-      OK\\t<file_id>\\t<title>
+      OK\\t<file_id>\\t<title>\\t<workbook_hash>
       SHEET\\t<sheet_name>
       CELL\\t<sheet_name>\\t<coord>\\t<escaped_value>
     """
@@ -765,45 +806,48 @@ async def api_v1_excel_portal_pull_snapshot(request: Request, file_id: str = "")
     if not key_obj:
         return PlainTextResponse("ERROR\tUnauthorized", status_code=401)
 
-    def _build_tsv() -> str:
-        from routers.spreadsheet_routes import (
-            SPREADSHEETS_STORE,
-            _compute_portal_workbook_hash,
-            _find_workbook_by_query,
-            _is_restricted_system_workbook,
-            _load_spreadsheets_store,
-            _record_owner_scope,
-            _sync_spreadsheets_with_gdrive_and_vault,
-        )
+    base_url = _resolve_public_origin(request)
+
+    def _build_tsv() -> tuple[int, str]:
+        from routers.automations_routes import dispatch_spreadsheet_sync_via_automations
+        from routers.spreadsheet_routes import _compute_portal_workbook_hash
+
         cfg = get_excel_portal_config()
         target_q = str(file_id or cfg["target_file_id"] or DEFAULT_EXCEL_PORTAL_FILE_ID).strip()
-        try:
-            workbooks, _ = _sync_spreadsheets_with_gdrive_and_vault(
-                force_gdrive_check=False,
-                target_id=target_q,
-                owner_scope="",
-            )
-        except Exception:
-            workbooks = list((_load_spreadsheets_store(force_cloud=False) or {}).get("workbooks") or [])
-        if not workbooks:
-            workbooks = list(SPREADSHEETS_STORE.get("workbooks") or [])
-        workbooks = [
-            w for w in workbooks
-            if isinstance(w, dict)
-            and not _is_restricted_system_workbook(w)
-            and (_record_owner_scope(w) == "" or str(w.get("file_id") or "") == target_q)
-        ]
-        target_wb = _find_workbook_by_query(workbooks, target_q) if workbooks else None
-        if not target_wb:
-            return f"EMPTY\t{target_q}\tNotFound\t\n"
 
         def _esc(val: Any) -> str:
             s = "" if val is None else str(val)
             return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "").replace("\n", "\\n")
 
-        wb_hash = _compute_portal_workbook_hash(target_wb)
-        out_lines = [f"OK\t{_esc(target_wb.get('file_id') or target_q)}\t{_esc(target_wb.get('title') or '')}\t{wb_hash}"]
-        for sh in (target_wb.get("sheets") or []):
+        dispatch_res = dispatch_spreadsheet_sync_via_automations(
+            {
+                "action": "pull",
+                "file_id": target_q,
+                "sync_gdrive": False,
+                "edit_source": "excel_desktop",
+            },
+            base_origin=base_url,
+        )
+        disp_status = str(dispatch_res.get("status") or "").strip().lower()
+        if disp_status in ("paused", "inactive"):
+            msg = str(dispatch_res.get("message") or "Excel Sync workflow is paused or not installed in Automations Modal.")
+            return 409, f"PAUSED\t{_esc(target_q)}\t{_esc(msg)}\n"
+        wh_resp = dispatch_res.get("webhook_response")
+        if disp_status != "success" or not isinstance(wh_resp, dict):
+            msg = str(dispatch_res.get("message") or "Excel Sync JSON workflow did not return a workbook snapshot.")
+            return 502, f"ERROR\t{_esc(target_q)}\t{_esc(msg)}\n"
+        if str(wh_resp.get("status") or "").strip().lower() != "success":
+            return 200, f"EMPTY\t{_esc(target_q)}\tNotFound\t\n"
+
+        out_fid = str(wh_resp.get("file_id") or target_q)
+        out_title = str(wh_resp.get("title") or "")
+        sheets_list = wh_resp.get("sheets") if isinstance(wh_resp.get("sheets"), list) else []
+        wb_hash = _compute_portal_workbook_hash({"sheets": sheets_list}) or str(wh_resp.get("workbook_hash") or "").strip()
+
+        out_lines = [f"OK\t{_esc(out_fid)}\t{_esc(out_title)}\t{_esc(wb_hash)}"]
+        for sh in sheets_list:
+            if not isinstance(sh, dict):
+                continue
             sname = str(sh.get("name") or "").strip()
             if not sname or sname.lower() == "_gb_syncstate":
                 continue
@@ -818,7 +862,7 @@ async def api_v1_excel_portal_pull_snapshot(request: Request, file_id: str = "")
                     if v_str == "":
                         continue
                     out_lines.append(f"CELL\t{_esc(sname)}\t{c_str}\t{_esc(v_str)}")
-        return "\n".join(out_lines) + "\n"
+        return 200, "\n".join(out_lines) + "\n"
 
-    tsv_body = await run_in_threadpool(_build_tsv)
-    return PlainTextResponse(tsv_body, media_type="text/plain; charset=utf-8")
+    status_code, tsv_body = await run_in_threadpool(_build_tsv)
+    return PlainTextResponse(tsv_body, status_code=status_code, media_type="text/plain; charset=utf-8")

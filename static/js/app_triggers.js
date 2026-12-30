@@ -1087,6 +1087,34 @@
   }
  }
 
+ async function downloadExcelPortalSyncWorkflowJson(specificFileId) {
+  try {
+   const q = specificFileId ? `?file_id=${encodeURIComponent(specificFileId)}` : '';
+   const res = await fetch(`/api/excel-portal/admin/sync-workflow-json${q}`, { credentials: 'include', cache: 'no-store' });
+   if (!res.ok) {
+    let msg = 'Could not download Excel Sync workflow JSON.';
+    try { const j = await res.json(); if (j && j.message) msg = j.message; } catch (_) {}
+    showBoxFeedback('triggers-xlp-feedback', 'error', msg);
+    return;
+   }
+   const blob = await res.blob();
+   const disp = res.headers.get('Content-Disposition') || '';
+   const m = disp.match(/filename="([^"]+)"/i);
+   const filename = (m && m[1]) ? m[1] : 'Excel_XLSM_TwoWay_Workbook_Sync_Workflow.json';
+   const url = URL.createObjectURL(blob);
+   const a = document.createElement('a');
+   a.href = url;
+   a.download = filename;
+   document.body.appendChild(a);
+   a.click();
+   document.body.removeChild(a);
+   setTimeout(() => URL.revokeObjectURL(url), 1000);
+   showBoxFeedback('triggers-xlp-feedback', 'success', `Downloaded ${filename}! Upload and Activate it in Automations Modal so all Excel Push/Pull sync runs appear in Execution Logs.`);
+  } catch (err) {
+   showBoxFeedback('triggers-xlp-feedback', 'error', 'Download Sync .JSON failed: ' + (err.message || err));
+  }
+ }
+
  async function forceLogoutExcelPortalSession(sessionId) {
   if (!sessionId) return;
   try {
@@ -1166,6 +1194,7 @@
  window.copyExcelPortalShareUrl = copyExcelPortalShareUrl;
  window.copyExcelPortalVbaMacro = copyExcelPortalVbaMacro;
  window.copyExcelPortalThisWorkbookCode = copyExcelPortalThisWorkbookCode;
+ window.downloadExcelPortalSyncWorkflowJson = downloadExcelPortalSyncWorkflowJson;
  window.clearExcelPortalRevisionHistory = clearExcelPortalRevisionHistory;
  window.forceLogoutExcelPortalSession = forceLogoutExcelPortalSession;
  window.resetAsmrDefaultPrompt = resetAsmrDefaultPrompt;
