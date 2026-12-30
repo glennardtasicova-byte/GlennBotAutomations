@@ -176,11 +176,15 @@ class ExcelPortalEndToEndTests(unittest.TestCase):
         )
         self.assertEqual(res_forbid.status_code, 403)
 
-        # VBA macro never hardcodes the sheet password
+        # VBA macro never hardcodes the sheet password and never collides with existing GLENNBOT_* sync constants
         vba = eps.build_excel_vba_macro_source("https://app.glennardtasico.com", "file_9e592f16f450")
         self.assertIn("/api/v1/excel-portal/session-check", vba)
         self.assertIn("/api/v1/excel-portal/session-logout", vba)
         self.assertNotIn("UnitTest_Unlock_Key_2026", vba)
+        self.assertNotIn("Public Const GLENNBOT_FILE_ID", vba)
+        self.assertNotIn("Public Const GLENNBOT_API_KEY", vba)
+        self.assertIn("Private Const GBP_FILE_ID", vba)
+        self.assertIn("_GB_SyncState", vba)
 
 
 if __name__ == "__main__":
