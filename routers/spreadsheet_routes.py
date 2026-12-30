@@ -11,6 +11,15 @@ from email import encoders
 from email.utils import parsedate_to_datetime as py_parsedate_to_datetime
 from xml.sax.saxutils import escape as xml_escape
 from fastapi.responses import Response as FastAPIResponse
+from services.spreadsheet_formatting import (
+ build_styles_xml_and_cell_xf_lookup,
+ build_worksheet_extras_xml,
+ normalize_auto_filter,
+ normalize_cell_styles_map,
+ normalize_data_validations,
+ normalize_tables,
+ parse_xlsx_formatting_from_zip,
+)
 import os
 import sys
 import re
@@ -1587,7 +1596,11 @@ def _compute_sheets_signature(sheets: Any) -> str:
   "cells": clean_cells,
   "wrap_cells": clean_wrap,
   "col_widths": clean_cw,
-  "row_heights": clean_rh
+  "row_heights": clean_rh,
+  "cell_styles": normalize_cell_styles_map(sh.get("cell_styles") or {}),
+  "auto_filter": normalize_auto_filter(sh.get("auto_filter")),
+  "data_validations": normalize_data_validations(sh.get("data_validations") or []),
+  "tables": normalize_tables(sh.get("tables") or []),
   })
  try:
   return json.dumps(norm, sort_keys=True, ensure_ascii=False)
@@ -1855,9 +1868,15 @@ def validate_and_parse_xlsx_bytes(file_bytes: bytes, filename: str = "uploaded.x
     "wrap_cells": wrap_cells_map,
     "col_widths": col_widths_map,
     "row_heights": row_heights_map,
+    "cell_styles": {},
+    "auto_filter": None,
+    "data_validations": [],
+    "tables": [],
     "row_count": max(25, min(max_row + 5, 500)),
     "col_count": max(10, min(max_col + 2, 52))
     })
+   if parsed_sheets:
+    parse_xlsx_formatting_from_zip(zf, names, sheet_entries, parsed_sheets)
    if not parsed_sheets:
     parsed_sheets.append({
     "id": f"sheet_1_{uuid.uuid4().hex[:6]}",
@@ -1866,6 +1885,10 @@ def validate_and_parse_xlsx_bytes(file_bytes: bytes, filename: str = "uploaded.x
     "wrap_cells": {},
     "col_widths": {},
     "row_heights": {},
+    "cell_styles": {},
+    "auto_filter": None,
+    "data_validations": [],
+    "tables": [],
     "row_count": 25,
     "col_count": 10
     })
@@ -1908,7 +1931,11 @@ def build_xlsx_bytes_from_sheets(sheets: List[Dict[str, Any]]) -> bytes:
   "cells": dict(sh.get("cells") or {}),
   "wrap_cells": dict(sh.get("wrap_cells") or {}) if isinstance(sh.get("wrap_cells"), dict) else {},
   "col_widths": dict(sh.get("col_widths") or {}) if isinstance(sh.get("col_widths"), dict) else {},
-  "row_heights": dict(sh.get("row_heights") or {}) if isinstance(sh.get("row_heights"), dict) else {}
+  "row_heights": dict(sh.get("row_heights") or {}) if isinstance(sh.get("row_heights"), dict) else {},
+  "cell_styles": normalize_cell_styles_map(sh.get("cell_styles") or {}),
+  "auto_filter": normalize_auto_filter(sh.get("auto_filter")),
+  "data_validations": normalize_data_validations(sh.get("data_validations") or []),
+  "tables": normalize_tables(sh.get("tables") or []),
   })
  out_bio = io.BytesIO()
  with zipfile.ZipFile(out_bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -1964,20 +1991,8 @@ def build_xlsx_bytes_from_sheets(sheets: List[Dict[str, Any]]) -> bytes:
   '</Relationships>'
   )
   zf.writestr("xl/_rels/workbook.xml.rels", wb_rels_xml)
-  # 5. xl/styles.xml (s="0" default, s="1" Wrap Text enabled)
-  styles_xml = (
-  '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-  '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-  '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
-  '<fills count="1"><fill><patternFill patternType="none"/></fill></fills>'
-  '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
-  '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-  '<cellXfs count="2">'
-  '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
-  '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf>'
-  '</cellXfs>'
-  '</styleSheet>'
-  )
+  # 5. xl/styles.xml (full fonts, fills, borders, wrapText & alignment)
+  styles_xml, cell_xf_lookup = build_styles_xml_and_cell_xf_lookup(normalized_sheets)
   zf.writestr("xl/styles.xml", styles_xml)
   # 6. xl/worksheets/sheet{i}.xml
   for i, sh in enumerate(normalized_sheets, start=1):
@@ -2007,8 +2022,9 @@ def build_xlsx_bytes_from_sheets(sheets: List[Dict[str, Any]]) -> bytes:
      continue
     col_l, col_idx, row_n = parsed
     rows_bucket.setdefault(row_n, {})[col_idx] = (f"{col_l}{row_n}", val_str)
-   # Also include wrapped cells even if currently empty so their wrap formatting persists
-   for coord_key in wrap_dict.keys():
+   # Also include wrapped or styled cells even if currently empty so their formatting persists
+   styled_coords = set(wrap_dict.keys()) | set((sh.get("cell_styles") or {}).keys())
+   for coord_key in styled_coords:
     parsed = _split_cell_coord(coord_key)
     if not parsed:
      continue
@@ -2030,7 +2046,8 @@ def build_xlsx_bytes_from_sheets(sheets: List[Dict[str, Any]]) -> bytes:
     cell_xml_chunks: List[str] = []
     for col_idx in sorted(row_map.keys()):
      ref_str, v_str = row_map[col_idx]
-     style_attr = ' s="1"' if wrap_dict.get(ref_str.upper()) else ''
+     xf_num = cell_xf_lookup.get((i, ref_str.upper()), 1 if wrap_dict.get(ref_str.upper()) else 0)
+     style_attr = f' s="{xf_num}"' if xf_num > 0 else ''
      clean_v = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", v_str)
      stripped_v = clean_v.strip()
      if stripped_v == "":
@@ -2064,11 +2081,13 @@ def build_xlsx_bytes_from_sheets(sheets: List[Dict[str, Any]]) -> bytes:
      except Exception:
       pass
     row_xml_chunks.append(f'<row r="{r_num}"{row_ht_attr}>{"".join(cell_xml_chunks)}</row>')
+   extras_xml = build_worksheet_extras_xml(sh)
    ws_xml = (
    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
    f'{cols_xml_block}'
    f'<sheetData>{"".join(row_xml_chunks)}</sheetData>'
+   f'{extras_xml}'
    '</worksheet>'
    )
    zf.writestr(f"xl/worksheets/sheet{i}.xml", ws_xml)
@@ -3936,6 +3955,10 @@ async def api_save_spreadsheet_to_gdrive(request: Request):
   "wrap_cells": dict(sh.get("wrap_cells") or {}) if isinstance(sh.get("wrap_cells"), dict) else {},
   "col_widths": dict(sh.get("col_widths") or {}) if isinstance(sh.get("col_widths"), dict) else {},
   "row_heights": dict(sh.get("row_heights") or {}) if isinstance(sh.get("row_heights"), dict) else {},
+  "cell_styles": normalize_cell_styles_map(sh.get("cell_styles") or {}),
+  "auto_filter": normalize_auto_filter(sh.get("auto_filter")),
+  "data_validations": normalize_data_validations(sh.get("data_validations") or []),
+  "tables": normalize_tables(sh.get("tables") or []),
   })
  def _sync_save_to_gdrive():
   store = _load_spreadsheets_store(force_cloud=False)
@@ -4194,6 +4217,14 @@ async def api_save_spreadsheet_layout_state(request: Request):
      sh["col_widths"] = dict(inc.get("col_widths") or {})
     if isinstance(inc.get("row_heights"), dict):
      sh["row_heights"] = dict(inc.get("row_heights") or {})
+    if isinstance(inc.get("cell_styles"), dict):
+     sh["cell_styles"] = normalize_cell_styles_map(inc.get("cell_styles") or {})
+    if "auto_filter" in inc:
+     sh["auto_filter"] = normalize_auto_filter(inc.get("auto_filter"))
+    if isinstance(inc.get("data_validations"), list):
+     sh["data_validations"] = normalize_data_validations(inc.get("data_validations") or [])
+    if isinstance(inc.get("tables"), list):
+     sh["tables"] = normalize_tables(inc.get("tables") or [])
     if isinstance(inc.get("row_count"), int):
      sh["row_count"] = max(10, min(int(inc["row_count"]), 500))
     if isinstance(inc.get("col_count"), int):
@@ -5180,6 +5211,56 @@ def _update_spreadsheet_cells_sync(body: Dict[str, Any]) -> Dict[str, Any]:
       deleted_coords.append(norm_ex)
       cell_changes_for_history.append((norm_ex, old_ex_val, ""))
       updated_coords[norm_ex] = ""
+  # Optional rich formatting, wrap text, AutoFilter, Data Validations (dropdowns), and Excel Tables from Desktop .xlsm VBA
+  if isinstance(body.get("cell_styles"), dict):
+   inc_styles = normalize_cell_styles_map(body.get("cell_styles"))
+   if replace_sheet:
+    target_sheet["cell_styles"] = inc_styles
+   else:
+    ex_styles = normalize_cell_styles_map(target_sheet.get("cell_styles") or {})
+    ex_styles.update(inc_styles)
+    target_sheet["cell_styles"] = ex_styles
+   # Sync wrap_cells from cell_styles
+   w_map = dict(target_sheet.get("wrap_cells") or {}) if not replace_sheet else {}
+   for s_coord, s_obj in target_sheet["cell_styles"].items():
+    if s_obj.get("wrap"):
+     w_map[s_coord] = True
+   target_sheet["wrap_cells"] = w_map
+  if isinstance(body.get("wrap_cells"), dict):
+   inc_wrap = {str(k).upper(): True for k, v in body.get("wrap_cells").items() if v}
+   if replace_sheet:
+    target_sheet["wrap_cells"] = inc_wrap
+   else:
+    target_sheet.setdefault("wrap_cells", {}).update(inc_wrap)
+  if "auto_filter" in body:
+   target_sheet["auto_filter"] = normalize_auto_filter(body.get("auto_filter"))
+  if isinstance(body.get("data_validations"), list):
+   sheets_lookup = {str(s.get("name") or "").strip().lower(): s for s in sheets_list if isinstance(s, dict)}
+   target_sheet["data_validations"] = normalize_data_validations(
+    body.get("data_validations"),
+    current_sheet_name=str(target_sheet.get("name") or "Sheet1"),
+    sheets_by_name=sheets_lookup,
+   )
+  if isinstance(body.get("tables"), list):
+   target_sheet["tables"] = normalize_tables(body.get("tables"))
+  if isinstance(body.get("col_widths"), dict) and body.get("col_widths"):
+   cw_map = target_sheet.setdefault("col_widths", {})
+   for ck, cv in body.get("col_widths").items():
+    try:
+     px_v = int(float(cv))
+     if 45 <= px_v <= 1400:
+      cw_map[str(ck).upper()] = px_v
+    except Exception:
+     pass
+  if isinstance(body.get("row_heights"), dict) and body.get("row_heights"):
+   rh_map = target_sheet.setdefault("row_heights", {})
+   for rk, rv in body.get("row_heights").items():
+    try:
+     px_h = int(float(rv))
+     if 20 <= px_h <= 900:
+      rh_map[str(rk)] = px_h
+    except Exception:
+     pass
   target_wb["last_local_save_ts"] = time.time()
   target_wb["last_gdrive_check_ts"] = time.time()
   target_wb["last_edit_source"] = "glennbot"

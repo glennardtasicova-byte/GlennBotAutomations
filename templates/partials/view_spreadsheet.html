@@ -102,24 +102,61 @@
      <i class="fas fa-eraser mr-1"></i>Clear Sheet
     </button>
    </div>
-   <!-- Excel Controls Quick Guide Bar -->
-   <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5 px-2.5 py-1 rounded-lg bg-slate-900/60 border border-slate-800/80 text-[10px] text-slate-400 shrink-0">
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-     <span><i class="fas fa-crosshairs text-purple-400 mr-1"></i><strong class="text-slate-200">In Formula (=):</strong> Click / Drag / Ctrl+Click Cells</span>
-     <span><i class="fas fa-dollar-sign text-purple-400 mr-1"></i><strong class="text-slate-200">F4 Key:</strong> Toggle <code class="text-purple-300">$A$1</code></span>
-     <span><i class="fas fa-mouse-pointer text-gb-cyan mr-1"></i><strong class="text-slate-200">Drag / Ctrl+Click:</strong> Select Range / Multi</span>
-     <span><i class="fas fa-i-cursor text-emerald-400 mr-1"></i><strong class="text-slate-200">Double-Click:</strong> Edit Cell</span>
-     <span><i class="fas fa-columns text-gb-cyan mr-1"></i><strong class="text-slate-200">Click A,B,C / 1,2,3:</strong> Select Col / Row</span>
-     <span><i class="fas fa-arrows-alt-h text-amber-400 mr-1"></i><strong class="text-slate-200">Drag Borders:</strong> Resize &amp; Save Size</span>
+   <!-- Excel Formatting, Table, AutoFilter & Dropdown Controls Toolbar -->
+   <div id="ss-formatting-toolbar" class="flex flex-wrap items-center justify-between gap-2 mb-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/85 border border-slate-800 shrink-0">
+    <div class="flex flex-wrap items-center gap-1">
+     <!-- Font Styles: Bold, Italic, Underline -->
+     <button type="button" id="btn-ss-fmt-bold" onmousedown="event.preventDefault()" onclick="window.GlennBotSpreadsheetRich?.toggleStyleFlag('b')" class="ss-fmt-btn font-extrabold" title="Bold (Ctrl+B)">B</button>
+     <button type="button" id="btn-ss-fmt-italic" onmousedown="event.preventDefault()" onclick="window.GlennBotSpreadsheetRich?.toggleStyleFlag('i')" class="ss-fmt-btn italic font-serif" title="Italic (Ctrl+I)">I</button>
+     <button type="button" id="btn-ss-fmt-underline" onmousedown="event.preventDefault()" onclick="window.GlennBotSpreadsheetRich?.toggleStyleFlag('u')" class="ss-fmt-btn underline" title="Underline (Ctrl+U)">U</button>
+     <span class="w-px h-4 bg-slate-700 mx-1"></span>
+     <!-- Alignment -->
+     <button type="button" id="btn-ss-fmt-align-left" onmousedown="event.preventDefault()" onclick="window.GlennBotSpreadsheetRich?.setStyleAlign('left')" class="ss-fmt-btn" title="Align Left"><i class="fas fa-align-left text-[10px]"></i></button>
+     <button type="button" id="btn-ss-fmt-align-center" onmousedown="event.preventDefault()" onclick="window.GlennBotSpreadsheetRich?.setStyleAlign('center')" class="ss-fmt-btn" title="Align Center"><i class="fas fa-align-center text-[10px]"></i></button>
+     <button type="button" id="btn-ss-fmt-align-right" onmousedown="event.preventDefault()" onclick="window.GlennBotSpreadsheetRich?.setStyleAlign('right')" class="ss-fmt-btn" title="Align Right"><i class="fas fa-align-right text-[10px]"></i></button>
+     <span class="w-px h-4 bg-slate-700 mx-1"></span>
+     <!-- Font Color & Cell Fill Color -->
+     <label class="ss-fmt-btn relative cursor-pointer" title="Font Color">
+      <span class="font-extrabold leading-none">A</span>
+      <span id="ss-fmt-fg-swatch" class="w-3 h-1 rounded-sm bg-slate-900 border border-slate-400"></span>
+      <input type="color" id="ss-fmt-fg-input" value="#0f172a" onchange="window.GlennBotSpreadsheetRich?.setStyleColor('fg', this.value)" class="sr-only">
+     </label>
+     <label class="ss-fmt-btn relative cursor-pointer" title="Cell Fill Color">
+      <i class="fas fa-fill-drip text-[10px]"></i>
+      <span id="ss-fmt-bg-swatch" class="w-3 h-2.5 rounded-sm bg-amber-200 border border-slate-400"></span>
+      <input type="color" id="ss-fmt-bg-input" value="#fef08a" onchange="window.GlennBotSpreadsheetRich?.setStyleColor('bg', this.value)" class="sr-only">
+     </label>
+     <button type="button" id="btn-ss-fmt-border" onmousedown="event.preventDefault()" onclick="window.GlennBotSpreadsheetRich?.toggleStyleFlag('border')" class="ss-fmt-btn" title="Toggle Cell Borders"><i class="fas fa-border-all text-[10px]"></i></button>
+     <button type="button" id="btn-ss-fmt-clear" onmousedown="event.preventDefault()" onclick="window.GlennBotSpreadsheetRich?.clearSelectedFormatting()" class="ss-fmt-btn" title="Clear Formatting on Selected Cells"><i class="fas fa-remove-format text-[10px]"></i></button>
+     <span class="w-px h-4 bg-slate-700 mx-1"></span>
+     <!-- Table Layout, Filter & Dropdown Controls -->
+     <button type="button" id="btn-ss-fmt-table" onmousedown="event.preventDefault()" onclick="window.GlennBotSpreadsheetRich?.toggleTableOnSelection()" class="ss-fmt-btn" title="Format Selected Range as Excel Table (Header, Banded Rows, Borders &amp; Filter)">
+      <i class="fas fa-table text-[10px] text-sky-400"></i>
+      <span>Table</span>
+     </button>
+     <button type="button" id="btn-ss-fmt-filter" onmousedown="event.preventDefault()" onclick="window.GlennBotSpreadsheetRich?.toggleAutoFilterOnSelection()" class="ss-fmt-btn" title="Toggle Excel AutoFilter Arrows on Selected Range / Header Row">
+      <i class="fas fa-filter text-[10px] text-emerald-400"></i>
+      <span>Filter</span>
+     </button>
+     <button type="button" id="btn-ss-clear-filters" onmousedown="event.preventDefault()" onclick="window.GlennBotSpreadsheetRich?.clearAllActiveColumnFilters()" class="hidden ss-fmt-btn !border-amber-400/70 !text-amber-300 !bg-amber-500/15" title="Clear active column filters and show all rows">
+      <i class="fas fa-filter-circle-xmark text-[10px]"></i>
+      <span id="ss-clear-filters-label">Clear Filters</span>
+     </button>
+     <button type="button" id="btn-ss-fmt-dropdown" onmousedown="event.preventDefault()" onclick="window.GlennBotSpreadsheetRich?.openDropdownEditorPopover(this)" class="ss-fmt-btn" title="Add or Edit Excel Dropdown List (Data Validation) on Selected Cell(s)">
+      <i class="fas fa-caret-square-down text-[10px] text-purple-400"></i>
+      <span>Dropdown</span>
+     </button>
     </div>
-    <span id="ss-selection-status-pill" class="font-mono text-[10px] text-gb-cyan font-semibold">1 cell selected (A1)</span>
+    <span id="ss-selection-status-pill" class="font-mono text-[10px] text-gb-cyan font-semibold shrink-0">1 cell selected (A1)</span>
    </div>
-   <!-- Main Spreadsheet Grid (Columns A, B, C, D... x Rows 1, 2, 3, 4...) -->
-   <div id="ss-grid-scroll-wrapper" tabindex="0" onkeydown="onSpreadsheetGridKeyDown(event)" class="flex-1 min-h-0 overflow-auto rounded-xl border border-slate-700/90 bg-slate-950/90 relative focus:outline-none">
+   <!-- Main Spreadsheet Grid (Always Light Mode for crisp Excel readability) -->
+   <div id="ss-grid-scroll-wrapper" tabindex="0" onkeydown="onSpreadsheetGridKeyDown(event)" class="ss-light-grid-canvas flex-1 min-h-0 overflow-auto rounded-xl border border-slate-300 relative focus:outline-none">
     <table id="ss-grid-table" class="border-collapse select-none text-xs" style="table-layout: fixed;">
      <!-- Rendered dynamically by renderSpreadsheetGrid() -->
     </table>
    </div>
+   <!-- Floating Popover for Excel AutoFilter, In-Cell Dropdown Picker & Dropdown Editor -->
+   <div id="ss-rich-popover" class="hidden fixed z-[9995] ss-rich-popover"></div>
    <!-- Bottom Sheet Tabs Bar (With Rename Sheet Name + Add Sheet + Switch Sheets) -->
    <div class="mt-2 pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
     <div class="flex items-center gap-1.5 flex-wrap overflow-x-auto max-w-full py-0.5">

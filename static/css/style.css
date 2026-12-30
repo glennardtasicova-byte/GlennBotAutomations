@@ -380,54 +380,102 @@ body.gb-theme-light #gb-toast {
     border-color: #0284c7 !important;
     box-shadow: 0 10px 25px rgba(15, 23, 42, 0.15) !important;
 }
-body.gb-theme-light #ss-grid-table th,
-body.gb-theme-light #ss-grid-table td {
+/* Spreadsheet Grid: ALWAYS Light Mode for crisp Excel readability & authentic colors across all 3 global themes */
+#ss-grid-scroll-wrapper.ss-light-grid-canvas,
+body.gb-theme-dark #ss-grid-scroll-wrapper.ss-light-grid-canvas,
+body.gb-theme-light #ss-grid-scroll-wrapper.ss-light-grid-canvas {
+    background-color: #ffffff !important;
     border-color: #cbd5e1 !important;
+    color: #0f172a;
+    color-scheme: light;
 }
-body.gb-theme-light #ss-grid-table input,
-body.gb-theme-light #ss-grid-table textarea {
-    background-color: transparent !important;
-    color: #0f172a !important;
-}
-
-/* Spreadsheet Per-Cell Wrap Text, Drag Resizers, Multi-Select & Double-Click Edit */
 #ss-grid-table {
     table-layout: fixed;
+    background-color: #ffffff;
+    color: #0f172a;
+}
+#ss-grid-table th.ss-corner-hdr-cell,
+#ss-grid-table th.ss-col-hdr-cell,
+#ss-grid-table td.ss-row-hdr-cell,
+body.gb-theme-dark #ss-grid-table th.ss-corner-hdr-cell,
+body.gb-theme-dark #ss-grid-table th.ss-col-hdr-cell,
+body.gb-theme-dark #ss-grid-table td.ss-row-hdr-cell,
+body.gb-theme-light #ss-grid-table th.ss-corner-hdr-cell,
+body.gb-theme-light #ss-grid-table th.ss-col-hdr-cell,
+body.gb-theme-light #ss-grid-table td.ss-row-hdr-cell {
+    background-color: #f1f5f9 !important;
+    color: #334155 !important;
+    border: 1px solid #cbd5e1 !important;
+}
+#ss-grid-table th.ss-corner-hdr-cell:hover,
+#ss-grid-table th.ss-col-hdr-cell:hover,
+#ss-grid-table td.ss-row-hdr-cell:hover {
+    background-color: #e2e8f0 !important;
+    color: #0f172a !important;
+}
+#ss-grid-table th.ss-col-hdr-cell.ss-hdr-active,
+#ss-grid-table td.ss-row-hdr-cell.ss-hdr-active,
+body.gb-theme-dark #ss-grid-table th.ss-col-hdr-cell.ss-hdr-active,
+body.gb-theme-dark #ss-grid-table td.ss-row-hdr-cell.ss-hdr-active,
+body.gb-theme-light #ss-grid-table th.ss-col-hdr-cell.ss-hdr-active,
+body.gb-theme-light #ss-grid-table td.ss-row-hdr-cell.ss-hdr-active {
+    background-color: #dbeafe !important;
+    color: #0369a1 !important;
+    border-color: #7dd3fc !important;
+}
+#ss-grid-table th.ss-col-hdr-cell.ss-hdr-full-selected,
+#ss-grid-table td.ss-row-hdr-cell.ss-hdr-full-selected,
+body.gb-theme-dark #ss-grid-table th.ss-col-hdr-cell.ss-hdr-full-selected,
+body.gb-theme-dark #ss-grid-table td.ss-row-hdr-cell.ss-hdr-full-selected,
+body.gb-theme-light #ss-grid-table th.ss-col-hdr-cell.ss-hdr-full-selected,
+body.gb-theme-light #ss-grid-table td.ss-row-hdr-cell.ss-hdr-full-selected {
+    background-color: #0284c7 !important;
+    color: #ffffff !important;
+    border-color: #0369a1 !important;
+}
+#ss-grid-table tr.ss-row-filtered-out {
+    display: none !important;
 }
 #ss-grid-table td.ss-data-cell {
     cursor: cell;
     position: relative;
-    transition: background-color 0.1s ease;
+    background-color: #ffffff;
+    color: #0f172a;
+    border: 1px solid #e2e8f0;
+    transition: box-shadow 0.08s ease;
+}
+#ss-grid-table td.ss-data-cell:not([data-has-bg="1"]):hover {
+    background-color: #f8fafc;
 }
 #ss-grid-table td.ss-data-cell.ss-unwrap-td {
     overflow: visible;
 }
 #ss-grid-table td.ss-data-cell.ss-overflow-cross-right,
+body.gb-theme-dark #ss-grid-table td.ss-data-cell.ss-overflow-cross-right,
 body.gb-theme-light #ss-grid-table td.ss-data-cell.ss-overflow-cross-right {
     border-right-color: transparent !important;
 }
 #ss-grid-table td.ss-data-cell.ss-overflow-cross-left,
+body.gb-theme-dark #ss-grid-table td.ss-data-cell.ss-overflow-cross-left,
 body.gb-theme-light #ss-grid-table td.ss-data-cell.ss-overflow-cross-left {
     border-left-color: transparent !important;
 }
+/* Selection & active rings use inset overlays so custom Excel cell fill colors stay visible */
 #ss-grid-table td.ss-cell-selected {
-    background-color: rgba(0, 240, 255, 0.12) !important;
-    box-shadow: inset 0 0 0 1px rgba(0, 240, 255, 0.55);
+    box-shadow: inset 0 0 0 1px rgba(2, 132, 199, 0.55), inset 0 0 0 9999px rgba(14, 165, 233, 0.13);
 }
 #ss-grid-table td.ss-cell-active {
-    background-color: rgba(0, 240, 255, 0.16) !important;
-    box-shadow: inset 0 0 0 2px #00f0ff !important;
+    box-shadow: inset 0 0 0 2px #0284c7 !important;
     z-index: 8;
 }
 #ss-grid-table td.ss-cell-editing-td {
-    background-color: rgba(16, 185, 129, 0.14) !important;
-    box-shadow: inset 0 0 0 2px #10b981, 0 0 12px rgba(16, 185, 129, 0.25) !important;
+    box-shadow: inset 0 0 0 2px #059669, 0 0 10px rgba(5, 150, 105, 0.22) !important;
     z-index: 14;
     cursor: text;
 }
 #ss-grid-table td.ss-formula-ref-highlight {
-    background-color: rgba(168, 85, 247, 0.18) !important;
-    outline: 2px dashed #c084fc !important;
+    box-shadow: inset 0 0 0 9999px rgba(147, 51, 234, 0.14);
+    outline: 2px dashed #9333ea !important;
     outline-offset: -2px;
     z-index: 11;
 }
@@ -447,6 +495,7 @@ body.gb-theme-light #ss-grid-table td.ss-data-cell.ss-overflow-cross-left {
     min-height: 28px;
     padding: 4px 8px;
     background: transparent;
+    color: #0f172a;
     font-size: 12px;
     line-height: 1.4;
     white-space: nowrap;
@@ -458,20 +507,18 @@ body.gb-theme-light #ss-grid-table td.ss-data-cell.ss-overflow-cross-left {
 }
 /* Hide locked unwrapped input text so the Excel-style overflow layer paints cleanly without double text */
 #ss-grid-table .ss-unwrap-cell-input.ss-cell-input-locked,
+body.gb-theme-dark #ss-grid-table .ss-unwrap-cell-input.ss-cell-input-locked,
 body.gb-theme-light #ss-grid-table .ss-unwrap-cell-input.ss-cell-input-locked {
     color: transparent !important;
     caret-color: transparent !important;
 }
-/* Inline editing expands cleanly over empty right-hand cells like MS Excel */
-#ss-grid-table .ss-unwrap-cell-input.ss-cell-input-editing {
+/* Inline editing expands cleanly over empty right-hand cells like MS Excel (Always Light) */
+#ss-grid-table .ss-unwrap-cell-input.ss-cell-input-editing,
+body.gb-theme-dark #ss-grid-table .ss-unwrap-cell-input.ss-cell-input-editing,
+body.gb-theme-light #ss-grid-table .ss-unwrap-cell-input.ss-cell-input-editing {
     position: relative;
     z-index: 16;
     min-width: 100%;
-    background-color: #0b1220 !important;
-    color: #ffffff !important;
-    box-shadow: inset 0 0 0 2px #10b981, 0 4px 14px rgba(16, 185, 129, 0.28);
-}
-body.gb-theme-light #ss-grid-table .ss-unwrap-cell-input.ss-cell-input-editing {
     background-color: #ffffff !important;
     color: #0f172a !important;
     box-shadow: inset 0 0 0 2px #059669, 0 4px 12px rgba(15, 23, 42, 0.14);
@@ -495,10 +542,16 @@ body.gb-theme-light #ss-grid-table .ss-unwrap-cell-input.ss-cell-input-editing {
     font-size: 12px;
     line-height: 1.4;
     font-family: 'Inter', sans-serif;
-    color: #ffffff;
-}
-body.gb-theme-light #ss-grid-table .ss-cell-overflow-display {
     color: #0f172a;
+}
+#ss-grid-table td.ss-has-ctrl-btn .ss-cell-overflow-display {
+    max-width: calc(100% - 24px) !important;
+    padding-right: 4px;
+    text-overflow: ellipsis;
+}
+#ss-grid-table td.ss-has-ctrl-btn .ss-wrap-cell-textarea,
+#ss-grid-table td.ss-has-ctrl-btn .ss-wrap-cell-mirror {
+    padding-right: 24px;
 }
 #ss-grid-table td.ss-cell-editing-td .ss-cell-overflow-display {
     display: none !important;
@@ -537,9 +590,112 @@ body.gb-theme-light #ss-grid-table .ss-cell-overflow-display {
     font-size: 12px;
     line-height: 1.45;
     background: transparent;
+    color: #0f172a;
     border: none;
     outline: none;
     font-family: 'Inter', sans-serif;
+}
+/* In-Cell Excel AutoFilter & Data Validation Dropdown Trigger Buttons */
+.ss-filter-btn,
+.ss-dv-btn {
+    position: absolute;
+    right: 3px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 18px;
+    height: 18px;
+    border-radius: 3px;
+    border: 1px solid #cbd5e1;
+    background-color: rgba(255, 255, 255, 0.92);
+    color: #334155;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9px;
+    cursor: pointer;
+    z-index: 12;
+    transition: all 0.12s ease;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.ss-filter-btn:hover,
+.ss-dv-btn:hover {
+    background-color: #e0f2fe;
+    border-color: #0284c7;
+    color: #0369a1;
+}
+.ss-filter-btn.ss-filter-btn-active {
+    background-color: #0284c7;
+    border-color: #0369a1;
+    color: #ffffff;
+}
+/* Compact Formatting Toolbar Buttons */
+.ss-fmt-btn {
+    height: 26px;
+    min-width: 26px;
+    padding: 0 7px;
+    border-radius: 6px;
+    border: 1px solid rgba(71, 85, 105, 0.7);
+    background-color: rgba(30, 41, 59, 0.85);
+    color: #cbd5e1;
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    cursor: pointer;
+    transition: all 0.12s ease;
+}
+.ss-fmt-btn:hover {
+    background-color: rgba(51, 65, 85, 0.95);
+    border-color: #64748b;
+    color: #ffffff;
+}
+.ss-fmt-btn.ss-fmt-btn-active {
+    background-color: rgba(14, 165, 233, 0.22);
+    border-color: #38bdf8;
+    color: #38bdf8;
+}
+body.gb-theme-light .ss-fmt-btn {
+    background-color: #f8fafc !important;
+    border-color: #cbd5e1 !important;
+    color: #334155 !important;
+}
+body.gb-theme-light .ss-fmt-btn:hover {
+    background-color: #e2e8f0 !important;
+    color: #0f172a !important;
+}
+body.gb-theme-light .ss-fmt-btn.ss-fmt-btn-active {
+    background-color: #e0f2fe !important;
+    border-color: #0284c7 !important;
+    color: #0369a1 !important;
+}
+/* Floating Light-Surface Popover for AutoFilter, Dropdown Picker & Dropdown Editor */
+.ss-rich-popover,
+body.gb-theme-dark .ss-rich-popover,
+body.gb-theme-light .ss-rich-popover {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 10px;
+    box-shadow: 0 18px 40px rgba(15, 23, 42, 0.28), 0 4px 12px rgba(15, 23, 42, 0.12);
+    min-width: 220px;
+    max-width: 310px;
+    font-size: 12px;
+    overflow: hidden;
+    color-scheme: light;
+}
+.ss-rich-popover input[type="text"],
+.ss-rich-popover textarea {
+    background-color: #f8fafc !important;
+    color: #0f172a !important;
+    border: 1px solid #cbd5e1 !important;
+}
+.ss-rich-popover input[type="text"]:focus,
+.ss-rich-popover textarea:focus {
+    outline: none;
+    border-color: #0284c7 !important;
+    background-color: #ffffff !important;
 }
 /* Column & Row Manual Drag Resizer Handles */
 .ss-col-resizer {
@@ -554,8 +710,8 @@ body.gb-theme-light #ss-grid-table .ss-cell-overflow-display {
 }
 .ss-col-resizer:hover,
 .ss-col-resizer.ss-resizing-active {
-    background-color: rgba(0, 240, 255, 0.65);
-    box-shadow: 0 0 8px rgba(0, 240, 255, 0.6);
+    background-color: rgba(2, 132, 199, 0.7);
+    box-shadow: 0 0 8px rgba(2, 132, 199, 0.45);
 }
 .ss-row-resizer {
     position: absolute;
@@ -569,8 +725,8 @@ body.gb-theme-light #ss-grid-table .ss-cell-overflow-display {
 }
 .ss-row-resizer:hover,
 .ss-row-resizer.ss-resizing-active {
-    background-color: rgba(0, 240, 255, 0.65);
-    box-shadow: 0 0 8px rgba(0, 240, 255, 0.6);
+    background-color: rgba(2, 132, 199, 0.7);
+    box-shadow: 0 0 8px rgba(2, 132, 199, 0.45);
 }
 body.ss-is-resizing-col,
 body.ss-is-resizing-col * {

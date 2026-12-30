@@ -588,7 +588,11 @@
       cells: {},
       wrap_cells: {},
       col_widths: {},
-      row_heights: {}
+      row_heights: {},
+      cell_styles: {},
+      auto_filter: null,
+      data_validations: [],
+      tables: []
      }
     ]
    };
@@ -627,11 +631,11 @@
    const keys = [];
    const wbId = String(currentSpreadsheetWorkbook?.workbook_id || '').trim();
    const fId = String(currentSpreadsheetWorkbook?.file_id || '').trim();
-   const title = String(currentSpreadsheetWorkbook?.title || 'Untitled_Spreadsheet.xlsx').trim();
-   if (wbId) keys.push(`gb_ss_layout_v2::${wbId}::${shKey}`);
-   if (fId) keys.push(`gb_ss_layout_v2::${fId}::${shKey}`);
-   if (title) keys.push(`gb_ss_layout_v2::${title}::${shKey}`);
-   keys.push(`gb_ss_layout_v2::blank_wb::${shKey}`);
+   if (wbId) keys.push(`gb_ss_layout_v3::wb::${wbId}::${shKey}`);
+   if (fId) keys.push(`gb_ss_layout_v3::file::${fId}::${shKey}`);
+   if (!wbId && !fId) {
+    keys.push(`gb_ss_layout_v3::blank_wb::${shKey}`);
+   }
    return Array.from(new Set(keys));
   }
   function ssSaveSheetLayoutToLocalCache(sheet) {
@@ -640,7 +644,11 @@
     const payload = JSON.stringify({
      wrap_cells: sheet.wrap_cells || {},
      col_widths: sheet.col_widths || {},
-     row_heights: sheet.row_heights || {}
+     row_heights: sheet.row_heights || {},
+     cell_styles: sheet.cell_styles || {},
+     auto_filter: sheet.auto_filter || null,
+     data_validations: Array.isArray(sheet.data_validations) ? sheet.data_validations : [],
+     tables: Array.isArray(sheet.tables) ? sheet.tables : []
     });
     ssGetWorkbookLayoutStorageKeys(sheet.name).forEach(k => {
      localStorage.setItem(k, payload);
@@ -669,6 +677,14 @@
    sheet.wrap_cells = (sheet.wrap_cells && typeof sheet.wrap_cells === 'object') ? sheet.wrap_cells : {};
    sheet.col_widths = (sheet.col_widths && typeof sheet.col_widths === 'object') ? sheet.col_widths : {};
    sheet.row_heights = (sheet.row_heights && typeof sheet.row_heights === 'object') ? sheet.row_heights : {};
+   sheet.cell_styles = (sheet.cell_styles && typeof sheet.cell_styles === 'object') ? sheet.cell_styles : {};
+   sheet.auto_filter = (sheet.auto_filter && typeof sheet.auto_filter === 'object') ? sheet.auto_filter : null;
+   sheet.data_validations = Array.isArray(sheet.data_validations) ? sheet.data_validations : [];
+   sheet.tables = Array.isArray(sheet.tables) ? sheet.tables : [];
+   const isServerBacked = Boolean(
+    String(currentSpreadsheetWorkbook?.workbook_id || '').trim() ||
+    String(currentSpreadsheetWorkbook?.file_id || '').trim()
+   );
    try {
     const keys = ssGetWorkbookLayoutStorageKeys(sheet.name);
     for (let i = 0; i < keys.length; i++) {
@@ -676,14 +692,30 @@
      if (!raw) continue;
      const parsed = JSON.parse(raw);
      if (parsed && typeof parsed === 'object') {
-      if (Object.keys(sheet.wrap_cells).length === 0 && parsed.wrap_cells && typeof parsed.wrap_cells === 'object') {
-       sheet.wrap_cells = { ...parsed.wrap_cells };
-      }
       if (Object.keys(sheet.col_widths).length === 0 && parsed.col_widths && typeof parsed.col_widths === 'object') {
        sheet.col_widths = { ...parsed.col_widths };
       }
       if (Object.keys(sheet.row_heights).length === 0 && parsed.row_heights && typeof parsed.row_heights === 'object') {
        sheet.row_heights = { ...parsed.row_heights };
+      }
+      // Only restore rich formatting from localStorage for unsaved blank workbooks;
+      // server-backed workbooks treat the synced backend payload as the single source of truth.
+      if (!isServerBacked) {
+       if (Object.keys(sheet.wrap_cells).length === 0 && parsed.wrap_cells && typeof parsed.wrap_cells === 'object') {
+        sheet.wrap_cells = { ...parsed.wrap_cells };
+       }
+       if (Object.keys(sheet.cell_styles).length === 0 && parsed.cell_styles && typeof parsed.cell_styles === 'object') {
+        sheet.cell_styles = { ...parsed.cell_styles };
+       }
+       if (!sheet.auto_filter && parsed.auto_filter && typeof parsed.auto_filter === 'object') {
+        sheet.auto_filter = { ...parsed.auto_filter };
+       }
+       if (sheet.data_validations.length === 0 && Array.isArray(parsed.data_validations) && parsed.data_validations.length > 0) {
+        sheet.data_validations = JSON.parse(JSON.stringify(parsed.data_validations));
+       }
+       if (sheet.tables.length === 0 && Array.isArray(parsed.tables) && parsed.tables.length > 0) {
+        sheet.tables = JSON.parse(JSON.stringify(parsed.tables));
+       }
       }
       break;
      }
@@ -799,6 +831,10 @@
     sh.wrap_cells = (sh.wrap_cells && typeof sh.wrap_cells === 'object') ? sh.wrap_cells : {};
     sh.col_widths = (sh.col_widths && typeof sh.col_widths === 'object') ? sh.col_widths : {};
     sh.row_heights = (sh.row_heights && typeof sh.row_heights === 'object') ? sh.row_heights : {};
+    sh.cell_styles = (sh.cell_styles && typeof sh.cell_styles === 'object') ? sh.cell_styles : {};
+    sh.auto_filter = (sh.auto_filter && typeof sh.auto_filter === 'object') ? sh.auto_filter : null;
+    sh.data_validations = Array.isArray(sh.data_validations) ? sh.data_validations : [];
+    sh.tables = Array.isArray(sh.tables) ? sh.tables : [];
     Object.keys(sh.cells).forEach(k => {
      sh.cells[k] = ssNormalizeCellValue(sh.cells[k]);
     });
@@ -821,7 +857,11 @@
       cells: normCells,
       wrap_cells: s.wrap_cells || {},
       col_widths: s.col_widths || {},
-      row_heights: s.row_heights || {}
+      row_heights: s.row_heights || {},
+      cell_styles: s.cell_styles || {},
+      auto_filter: s.auto_filter || null,
+      data_validations: Array.isArray(s.data_validations) ? s.data_validations : [],
+      tables: Array.isArray(s.tables) ? s.tables : []
      };
     }));
    } catch (_) {
@@ -1911,6 +1951,13 @@
    const prevSheet = ssGetActiveSheet();
    const prevRowCount = prevSheet.row_count || 25;
    const prevColCount = prevSheet.col_count || 10;
+   const prevRichSig = JSON.stringify({
+    cell_styles: prevSheet.cell_styles || {},
+    auto_filter: prevSheet.auto_filter || null,
+    data_validations: prevSheet.data_validations || [],
+    tables: prevSheet.tables || [],
+    wrap_cells: prevSheet.wrap_cells || {}
+   });
    const oldSheetsByName = {};
    (currentSpreadsheetWorkbook.sheets || []).forEach(sh => {
     if (sh && sh.name) oldSheetsByName[sh.name] = sh;
@@ -1924,9 +1971,9 @@
    (currentSpreadsheetWorkbook.sheets || []).forEach(sh => {
     const prevSh = oldSheetsByName[sh.name];
     if (prevSh) {
-     sh.wrap_cells = { ...(prevSh.wrap_cells || {}), ...(sh.wrap_cells || {}) };
-     sh.col_widths = { ...(prevSh.col_widths || {}), ...(sh.col_widths || {}) };
-     sh.row_heights = { ...(prevSh.row_heights || {}), ...(sh.row_heights || {}) };
+     if (!sh.wrap_cells || Object.keys(sh.wrap_cells).length === 0) sh.wrap_cells = { ...(prevSh.wrap_cells || {}) };
+     if (!sh.col_widths || Object.keys(sh.col_widths).length === 0) sh.col_widths = { ...(prevSh.col_widths || {}) };
+     if (!sh.row_heights || Object.keys(sh.row_heights).length === 0) sh.row_heights = { ...(prevSh.row_heights || {}) };
     }
     ssRestoreSheetLayoutFromLocalCache(sh);
    });
@@ -1935,12 +1982,19 @@
    }
    const activeEditingCoord = ssEditingCellCoord;
    const sheet = ssGetActiveSheet();
+   const newRichSig = JSON.stringify({
+    cell_styles: sheet.cell_styles || {},
+    auto_filter: sheet.auto_filter || null,
+    data_validations: sheet.data_validations || [],
+    tables: sheet.tables || [],
+    wrap_cells: sheet.wrap_cells || {}
+   });
    const cells = sheet.cells || {};
    const colCount = sheet.col_count || 10;
    const rowCount = sheet.row_count || 25;
    const table = document.getElementById('ss-grid-table');
    const domRowsCount = table ? table.querySelectorAll('tbody tr').length : 0;
-   if (table && table.querySelector('tbody') && domRowsCount === rowCount && colCount === prevColCount) {
+   if (table && table.querySelector('tbody') && domRowsCount === rowCount && colCount === prevColCount && prevRichSig === newRichSig) {
     const dirtyRows = new Set();
     for (let r = 1; r <= rowCount; r++) {
      for (let c = 0; c < colCount; c++) {
@@ -2095,15 +2149,52 @@
    if (customH >= 22) return Math.round(customH);
    return 0; // 0 means automatic standard row height (28px min, or auto-expanding if a cell in the row has wrap_cells enabled)
   }
+  let ssRichHostBound = false;
+  function ssEnsureRichHostBound() {
+   if (ssRichHostBound || !window.GlennBotSpreadsheetRich) return;
+   ssRichHostBound = true;
+   window.GlennBotSpreadsheetRich.bindHost({
+    getWorkbook: () => currentSpreadsheetWorkbook,
+    getActiveSheet: () => ssGetActiveSheet(),
+    getSelectedCoords: () => ssGetEffectiveSelectedCoords(),
+    getActiveCoord: () => activeCellCoord || 'A1',
+    evaluateCellDisplay: (rawVal, cells) => ssEvaluateCellDisplay(rawVal, cells),
+    setCellValue: (coord, val) => {
+     ssExitCellEditMode();
+     activeCellCoord = coord;
+     ssSelectedCells = new Set([coord]);
+     onSpreadsheetCellInput(coord, val);
+     const el = document.getElementById(`ss-cell-${coord}`);
+     if (el) {
+      el.value = ssEvaluateCellDisplay(val, ssGetActiveSheet().cells || {});
+      ssSyncWrapMirror(el);
+     }
+     const p = ssParseCoord(coord);
+     if (p) ssRefreshRowOverflow(p.rowNum);
+     syncFormulaBarWithActiveCell();
+     scheduleSpreadsheetAutoSyncToGoogleDrive(true);
+    },
+    exitEditMode: () => ssExitCellEditMode(),
+    renderGrid: () => renderSpreadsheetGrid(),
+    saveLayout: (sh) => ssSaveSheetLayoutToLocalCache(sh),
+    scheduleSync: (immediate) => scheduleSpreadsheetAutoSyncToGoogleDrive(immediate),
+    showToast: (msg) => showToast(msg),
+    escapeHTML: (s) => escapeHTML(s)
+   });
+  }
   function renderSpreadsheetGrid() {
    const table = document.getElementById('ss-grid-table');
    if (!table) return;
+   ssEnsureRichHostBound();
+   const richApi = window.GlennBotSpreadsheetRich || null;
    const sheet = ssGetActiveSheet();
    ssRestoreSheetLayoutFromLocalCache(sheet);
    const colCount = sheet.col_count || 10;
    const rowCount = sheet.row_count || 25;
    const cells = sheet.cells || {};
    const wrapMap = sheet.wrap_cells || {};
+   const allSheets = currentSpreadsheetWorkbook?.sheets || [sheet];
+   const hiddenRows = richApi ? richApi.getHiddenRowsForSheet(sheet) : new Set();
    if (!ssSelectedCells || ssSelectedCells.size === 0) {
     ssSelectedCells = new Set([activeCellCoord || 'A1']);
    }
@@ -2116,12 +2207,12 @@
     colWidthsPx.push(wPx);
     colGroupHTML += `<col id="ss-col-def-${colLetter}" style="width:${wPx}px; min-width:${wPx}px;">`;
    }
-   // Header Row: Top-left Select-All (#) + Column Letters (A, B, C, D...) with Drag Resizers
+   // Header Row: Top-left Select-All (#) + Column Letters (A, B, C, D...) with Drag Resizers (Always Light Mode)
    let theadCols = `
  <th
                     onclick="onSpreadsheetSelectAllClick(event)"
                     title="Click to select all cells in this sheet"
-                    class="sticky top-0 left-0 z-30 bg-slate-900 hover:bg-slate-800 border border-slate-700 w-[46px] min-w-[46px] max-w-[46px] py-1.5 text-center text-[11px] font-extrabold text-slate-400 hover:text-gb-cyan cursor-pointer select-none"
+                    class="ss-corner-hdr-cell sticky top-0 left-0 z-30 w-[46px] min-w-[46px] max-w-[46px] py-1.5 text-center text-[11px] font-extrabold cursor-pointer select-none"
                 >#</th>
             `;
    for (let c = 0; c < colCount; c++) {
@@ -2135,7 +2226,7 @@
                         onmouseenter="onSpreadsheetColHeaderMouseEnter(event, '${colLetter}')"
                         style="width:${wPx}px; min-width:${wPx}px; max-width:${wPx}px;"
                         title="Click or Drag to select Column ${colLetter} (Ctrl+Click for multiple columns) • Drag right border to resize column width"
-                        class="sticky top-0 z-20 bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 px-2 py-1.5 text-center font-mono font-extrabold text-xs cursor-pointer select-none relative"
+                        class="ss-col-hdr-cell sticky top-0 z-20 px-2 py-1.5 text-center font-mono font-extrabold text-xs cursor-pointer select-none relative"
                     >
  <span>${colLetter}</span>
  <div
@@ -2155,6 +2246,7 @@
     const customRowH = ssGetRowHeightPx(sheet, r);
     const trStyle = customRowH > 0 ? `height:${customRowH}px;` : '';
     const rowHdrStyle = customRowH > 0 ? `height:${customRowH}px;` : 'height:28px;';
+    const isRowHidden = hiddenRows.has(r);
     const rowDisplayVals = new Array(colCount);
     const rowWrapFlags = new Array(colCount);
     for (let c = 0; c < colCount; c++) {
@@ -2177,7 +2269,7 @@
                         onmouseenter="onSpreadsheetRowHeaderMouseEnter(event, ${r})"
                         style="${rowHdrStyle}"
                         title="Click or Drag to select Row ${r} (Ctrl+Click for multiple rows) • Drag bottom border to resize row height"
-                        class="sticky left-0 z-[15] bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-700 px-1.5 py-1 text-center font-mono font-bold text-[11px] cursor-pointer select-none align-middle relative"
+                        class="ss-row-hdr-cell sticky left-0 z-[15] px-1.5 py-1 text-center font-mono font-bold text-[11px] cursor-pointer select-none align-middle relative"
                     >
  <span>${r}</span>
  <div
@@ -2198,21 +2290,34 @@
      const tdHeightStyle = customRowH > 0 ? `height:${customRowH}px;` : '';
      const inputStateCls = isEditingThis ? 'ss-cell-input-editing' : 'ss-cell-input-locked';
      const readOnlyAttr = isEditingThis ? '' : 'readonly';
+     const effStyle = richApi ? richApi.getCellEffectiveStyle(sheet, coord, r, c) : null;
+     const styleStrings = richApi ? richApi.buildCellInlineStyleStrings(effStyle) : { tdStyle: '', textStyle: '', hasBg: false };
+     const isFilterHdr = richApi ? richApi.isAutoFilterHeaderCell(sheet, c, r) : false;
+     const isColFiltered = isFilterHdr && richApi ? richApi.isColumnFilterActive(sheet, c) : false;
+     const dvMatch = (!isFilterHdr && richApi) ? richApi.resolveDataValidationForCell(sheet, coord, allSheets) : null;
+     let ctrlBtnHtml = '';
+     if (isFilterHdr) {
+      ctrlBtnHtml = `<button type="button" class="ss-filter-btn ${isColFiltered ? 'ss-filter-btn-active' : ''}" data-filter-col="${c}" onmousedown="event.stopPropagation()" onclick="window.GlennBotSpreadsheetRich?.openFilterPopover(${c}, this, event)" title="Filter &amp; Sort Column ${colLetter}"><i class="fas ${isColFiltered ? 'fa-filter' : 'fa-caret-down'}"></i></button>`;
+     } else if (dvMatch) {
+      ctrlBtnHtml = `<button type="button" class="ss-dv-btn" data-dv-coord="${coord}" onmousedown="event.stopPropagation()" onclick="window.GlennBotSpreadsheetRich?.openCellDropdownPopover('${coord}', this, event)" title="Choose from dropdown list (${dvMatch.options.length} options)"><i class="fas fa-caret-down"></i></button>`;
+     }
+     const ctrlCls = ctrlBtnHtml ? ' ss-has-ctrl-btn' : '';
+     const hasBgAttr = styleStrings.hasBg ? ' data-has-bg="1"' : '';
      if (isWrapped) {
       rowCells += `
  <td
                                 id="ss-td-${coord}"
                                 data-coord="${coord}"
                                 data-col="${colLetter}"
-                                data-row="${r}"
+                                data-row="${r}"${hasBgAttr}
                                 onmousedown="onSpreadsheetCellMouseDown(event, '${coord}')"
                                 onmouseenter="onSpreadsheetCellMouseEnter(event, '${coord}')"
                                 ondblclick="onSpreadsheetCellDblClick(event, '${coord}')"
-                                style="width:${wPx}px; min-width:${wPx}px; max-width:${wPx}px; ${tdHeightStyle}"
-                                class="ss-data-cell border border-slate-800 p-0 align-top hover:bg-slate-900/60"
+                                style="width:${wPx}px; min-width:${wPx}px; max-width:${wPx}px; ${tdHeightStyle} ${styleStrings.tdStyle}"
+                                class="ss-data-cell p-0 align-top${ctrlCls}"
                             >
  <div class="ss-wrap-cell-grid" style="${customRowH > 0 ? `min-height:${customRowH}px;` : ''}">
- <div class="ss-wrap-cell-mirror" aria-hidden="true">${escapeHTML(displayVal)} </div>
+ <div class="ss-wrap-cell-mirror" aria-hidden="true" style="${styleStrings.textStyle}">${escapeHTML(displayVal)} </div>
                                     <textarea
                                         rows="1"
                                         id="ss-cell-${coord}"
@@ -2221,24 +2326,27 @@
                                         oninput="onSpreadsheetCellInput('${coord}', this.value); ssSyncWrapMirror(this)"
                                         onblur="onSpreadsheetCellBlur('${coord}', this)"
                                         onkeydown="onSpreadsheetCellKeyDown(event, ${c}, ${r})"
-                                        class="ss-wrap-cell-textarea text-white ${inputStateCls}"
+                                        style="${styleStrings.textStyle}"
+                                        class="ss-wrap-cell-textarea ${inputStateCls}"
                                     >${escapeHTML(displayVal)}</textarea>
  </div>
+ ${ctrlBtnHtml}
  </td>
                         `;
      } else {
       const spanInfo = rowSpans[c] || { canOverflow: false, spanCols: 1, maxWidthPx: wPx };
+      const dispMaxW = ctrlBtnHtml ? wPx : spanInfo.maxWidthPx;
       rowCells += `
  <td
                                 id="ss-td-${coord}"
                                 data-coord="${coord}"
                                 data-col="${colLetter}"
-                                data-row="${r}"
+                                data-row="${r}"${hasBgAttr}
                                 onmousedown="onSpreadsheetCellMouseDown(event, '${coord}')"
                                 onmouseenter="onSpreadsheetCellMouseEnter(event, '${coord}')"
                                 ondblclick="onSpreadsheetCellDblClick(event, '${coord}')"
-                                style="width:${wPx}px; min-width:${wPx}px; max-width:${wPx}px; ${tdHeightStyle}"
-                                class="ss-data-cell ss-unwrap-td border border-slate-800 p-0 align-middle hover:bg-slate-900/60"
+                                style="width:${wPx}px; min-width:${wPx}px; max-width:${wPx}px; ${tdHeightStyle} ${styleStrings.tdStyle}"
+                                class="ss-data-cell ss-unwrap-td p-0 align-middle${ctrlCls}"
                             >
  <input
                                     type="text"
@@ -2250,24 +2358,26 @@
                                     onblur="onSpreadsheetCellBlur('${coord}', this)"
                                     onkeydown="onSpreadsheetCellKeyDown(event, ${c}, ${r})"
                                     style="${customRowH > 0 ? `height:${customRowH}px;` : ''}"
-                                    class="ss-unwrap-cell-input text-white ${inputStateCls}"
+                                    class="ss-unwrap-cell-input ${inputStateCls}"
                                 >
  <div
                                     id="ss-disp-${coord}"
                                     class="ss-cell-overflow-display"
                                     aria-hidden="true"
-                                    style="max-width:${spanInfo.maxWidthPx}px;${customRowH > 0 ? `height:${customRowH}px;` : ''}"
+                                    style="max-width:${dispMaxW}px;${customRowH > 0 ? `height:${customRowH}px;` : ''}${styleStrings.textStyle}"
                                 >${escapeHTML(displayVal)}</div>
+ ${ctrlBtnHtml}
  </td>
                         `;
      }
     }
-    tbodyRows += `<tr id="ss-row-tr-${r}" style="${trStyle}">${rowCells}</tr>`;
+    tbodyRows += `<tr id="ss-row-tr-${r}" class="${isRowHidden ? 'ss-row-filtered-out' : ''}" style="${trStyle}">${rowCells}</tr>`;
    }
    table.innerHTML = `<colgroup>${colGroupHTML}</colgroup><thead><tr>${theadCols}</tr></thead><tbody>${tbodyRows}</tbody>`;
    ssRefreshSelectionHighlights();
    ssRefreshAllRowsOverflow();
    updateSpreadsheetWrapTextButtonUI();
+   if (richApi) richApi.syncToolbarUI();
    if (typeof window.onExcelPortalAfterGridRender === 'function') {
     window.onExcelPortalAfterGridRender();
    }
@@ -2330,8 +2440,9 @@
     if (dispEl.textContent !== displayVal) {
      dispEl.textContent = displayVal;
     }
-    dispEl.style.maxWidth = `${span.maxWidthPx}px`;
-    if (span.canOverflow && displayVal.trim() !== '' && c !== editingColInRow) {
+    const hasCtrlBtn = Boolean(tdList[c]?.classList.contains('ss-has-ctrl-btn'));
+    dispEl.style.maxWidth = `${hasCtrlBtn ? colWidthsPx[c] : span.maxWidthPx}px`;
+    if (!hasCtrlBtn && span.canOverflow && displayVal.trim() !== '' && c !== editingColInRow) {
      // Use live DOM scrollWidth when visible, fallback to canvas font measurement
      const measuredW = (dispEl.scrollWidth > 0 ? dispEl.scrollWidth : (ssMeasureTextWidthPx(displayVal) + 16));
      const crossedCols = overflowApi.computeCrossedBorderIndices(c, measuredW, colWidthsPx, span.spanCols);
@@ -2408,13 +2519,9 @@
     const colL = th.getAttribute('data-col') || '';
     const isFullColSel = ssSelectedCols.has(colL);
     const isHighlighted = isFullColSel || activeColsSet.has(colL);
-    if (isFullColSel) {
-     th.className = 'sticky top-0 z-20 bg-gb-cyan text-slate-950 border border-gb-cyan px-2 py-1.5 text-center font-mono font-extrabold text-xs cursor-pointer select-none relative shadow-[0_0_10px_rgba(0,240,255,0.3)]';
-    } else if (isHighlighted) {
-     th.className = 'sticky top-0 z-20 bg-gb-cyan/20 text-gb-cyan border border-gb-cyan/60 px-2 py-1.5 text-center font-mono font-extrabold text-xs cursor-pointer select-none relative';
-    } else {
-     th.className = 'sticky top-0 z-20 bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 px-2 py-1.5 text-center font-mono font-extrabold text-xs cursor-pointer select-none relative';
-    }
+    th.classList.add('ss-col-hdr-cell');
+    th.classList.toggle('ss-hdr-full-selected', isFullColSel);
+    th.classList.toggle('ss-hdr-active', !isFullColSel && isHighlighted);
    });
    // 3. Highlight Row Headers (active row or full-selected rows)
    const activeRowsSet = new Set([activeParsed.rowNum]);
@@ -2426,13 +2533,9 @@
     const rN = parseInt(td.getAttribute('data-row') || '0', 10);
     const isFullRowSel = ssSelectedRows.has(rN);
     const isHighlighted = isFullRowSel || activeRowsSet.has(rN);
-    if (isFullRowSel) {
-     td.className = 'sticky left-0 z-[15] bg-gb-cyan text-slate-950 border border-gb-cyan px-1.5 py-1 text-center font-mono font-extrabold text-[11px] cursor-pointer select-none align-middle relative shadow-[0_0_10px_rgba(0,240,255,0.3)]';
-    } else if (isHighlighted) {
-     td.className = 'sticky left-0 z-[15] bg-gb-cyan/20 text-gb-cyan border border-gb-cyan/60 px-1.5 py-1 text-center font-mono font-bold text-[11px] cursor-pointer select-none align-middle relative';
-    } else {
-     td.className = 'sticky left-0 z-[15] bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-700 px-1.5 py-1 text-center font-mono font-bold text-[11px] cursor-pointer select-none align-middle relative';
-    }
+    td.classList.add('ss-row-hdr-cell');
+    td.classList.toggle('ss-hdr-full-selected', isFullRowSel);
+    td.classList.toggle('ss-hdr-active', !isFullRowSel && isHighlighted);
    });
    // 4. Update Coordinate Badge & Status Pill
    const badge = document.getElementById('ss-active-cell-badge');
@@ -2463,6 +2566,9 @@
     } else {
      statusPill.textContent = `1 cell selected (${activeCellCoord})${wrapTag}`;
     }
+   }
+   if (window.GlennBotSpreadsheetRich) {
+    window.GlennBotSpreadsheetRich.syncToolbarUI();
    }
   }
   function syncFormulaBarWithActiveCell() {
@@ -3187,6 +3293,14 @@
    if (ssEditingCellCoord || activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') {
     return;
    }
+   if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    const kLow = String(event.key || '').toLowerCase();
+    if (kLow === 'b' || kLow === 'i' || kLow === 'u') {
+     event.preventDefault();
+     window.GlennBotSpreadsheetRich?.toggleStyleFlag(kLow);
+     return;
+    }
+   }
    const sheet = ssGetActiveSheet();
    const parsed = ssParseCoord(activeCellCoord || 'A1') || { colIndex: 0, rowNum: 1 };
    let targetCol = parsed.colIndex;
@@ -3319,7 +3433,11 @@
     cells: {},
     wrap_cells: {},
     col_widths: {},
-    row_heights: {}
+    row_heights: {},
+    cell_styles: {},
+    auto_filter: null,
+    data_validations: [],
+    tables: []
    });
    activeSheetIndex = sheets.length - 1;
    activeCellCoord = 'A1';
@@ -3369,6 +3487,10 @@
    const sheet = ssGetActiveSheet();
    sheet.cells = {};
    sheet.wrap_cells = {};
+   sheet.cell_styles = {};
+   sheet.auto_filter = null;
+   sheet.data_validations = [];
+   sheet.tables = [];
    ssSaveSheetLayoutToLocalCache(sheet);
    renderSpreadsheetGrid();
    syncFormulaBarWithActiveCell();
