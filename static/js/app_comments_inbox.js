@@ -2027,17 +2027,22 @@
      }
      const nextName = activeConversationObj ? String(activeConversationObj.participant_name || '') : '';
      const pendingList = pendingOptimisticMessages[selectedConversationKey] || [];
+     const _dedupApi = window.GlennBotInboxDedup;
+     const mergedIncoming = [...incomingMsgs];
      pendingList.forEach(optM => {
-      const exists = incomingMsgs.some(m =>
-       m.id === optM.id || (m.is_own && (m.message || '').trim() === (optM.message || '').trim())
+      const exists = mergedIncoming.some(m =>
+       _dedupApi
+        ? _dedupApi.areChatMessagesDuplicate(m, optM)
+        : (m.id === optM.id || (m.is_own && (m.message || '').trim() === (optM.message || '').trim()))
       );
-      if (!exists) incomingMsgs.push(optM);
+      if (!exists) mergedIncoming.push(optM);
      });
-     const prevSig = (activeConversationMessages || []).map(m => `${m.id || ''}:${m.message || ''}:${m.is_own ? 1 : 0}`).join('|');
-     const nextSig = incomingMsgs.map(m => `${m.id || ''}:${m.message || ''}:${m.is_own ? 1 : 0}`).join('|');
+     const finalIncoming = _dedupApi ? _dedupApi.deduplicateChatMessages(mergedIncoming) : mergedIncoming;
+     const prevSig = (activeConversationMessages || []).map(m => `${m.id || ''}:${m.message || ''}:${m.is_own ? 1 : 0}:${(m.attachments || []).length}`).join('|');
+     const nextSig = finalIncoming.map(m => `${m.id || ''}:${m.message || ''}:${m.is_own ? 1 : 0}:${(m.attachments || []).length}`).join('|');
      const missingScrollBox = !document.getElementById('conversation-messages-scroll-box');
-     if (missingScrollBox || incomingMsgs.length !== activeConversationMessages.length || prevSig !== nextSig || prevName !== nextName) {
-      activeConversationMessages = incomingMsgs;
+     if (missingScrollBox || finalIncoming.length !== activeConversationMessages.length || prevSig !== nextSig || prevName !== nextName) {
+      activeConversationMessages = finalIncoming;
       renderActiveConversationThread(true);
       if (window.gbActivePopoutMode === 'message_thread' && nextName && typeof setGlennBotPopoutBarHeader === 'function') {
        setGlennBotPopoutBarHeader(
@@ -2113,48 +2118,53 @@
   function buildConversationMessagesBubblesHTML(messagesArr, participantName, accountName) {
    const isFreshSessionWait = Boolean(window._gbPopoutAutoLatestConfig && window._gbPopoutAutoLatestConfig.enabled && window._gbPopoutAutoLatestConfig.wait_for_new);
    const sessionStartMs = isFreshSessionWait ? Number(window._gbPopoutAutoLatestConfig.session_start_ts || 0) : 0;
-   let validMessages = (Array.isArray(messagesArr) ? messagesArr : []).filter(m => {
-    if (!m || typeof m !== 'object') return false;
-    const hasText = Boolean((m.message || '').trim());
-    const hasAtts = Array.isArray(m.attachments) && m.attachments.length > 0;
-    return hasText || hasAtts;
-   });
-   if (isFreshSessionWait && sessionStartMs > 0 && validMessages.length > 0) {
-    // Filter out old history from prior days/sessions (allow 90s tolerance for clock drift)
-    const freshCutoffMs = sessionStartMs - 90000;
-    const sessionFiltered = validMessages.filter(m => {
-     if (m.pending) return true;
-     const iso = String(m.created_iso || m.timestamp || '').trim();
-     if (!iso) return false;
-     const ts = new Date(iso).getTime();
-     return !Number.isNaN(ts) && ts >= freshCutoffMs;
+    const _dedupApi = window.GlennBotInboxDedup;
+    let validMessages = (Array.isArray(messagesArr) ? messagesArr : []).filter(m => {
+     if (!m || typeof m !== 'object') return false;
+     const hasText = Boolean((m.message || '').trim());
+     const hasAtts = Array.isArray(m.attachments) && m.attachments.length > 0;
+     return hasText || hasAtts;
     });
-    if (sessionFiltered.length > 0) {
-     validMessages = sessionFiltered;
-    } else {
-     // Fallback if provider timestamps had clock skew: show only the last incoming message and any reply after it
-     let lastIncomingIdx = -1;
-     for (let i = validMessages.length - 1; i >= 0; i--) {
-      if (!validMessages[i].is_own) {
-       lastIncomingIdx = i;
-       break;
-      }
-     }
-     validMessages = lastIncomingIdx !== -1 ? validMessages.slice(lastIncomingIdx) : validMessages.slice(-2);
+    if (_dedupApi) {
+     validMessages = _dedupApi.deduplicateChatMessages(validMessages);
     }
-   }
-   if (validMessages.length === 0) {
-    return `
- <div class="flex flex-col items-center justify-center h-full py-12 text-slate-500 text-xs">
- <i class="far fa-comments text-3xl mb-2 opacity-50"></i>
-                        <p>No messages in this thread yet. Send a message below to start chatting!</p>
- </div>
-                `;
-   }
-   return validMessages.map(m => {
-    const isOwn = Boolean(m.is_own);
-    const senderLabel = isOwn ? (accountName || 'You') : (m.sender_name || participantName || 'User');
-    const cleanMsgText = escapeHTML((m.message || '').trim());
+    if (isFreshSessionWait && sessionStartMs > 0 && validMessages.length > 0) {
+     // Filter out old history from prior days/sessions (allow 90s tolerance for clock drift)
+     const freshCutoffMs = sessionStartMs - 90000;
+     const sessionFiltered = validMessages.filter(m => {
+      if (m.pending) return true;
+      const iso = String(m.created_iso || m.timestamp || '').trim();
+      if (!iso) return false;
+      const ts = new Date(iso).getTime();
+      return !Number.isNaN(ts) && ts >= freshCutoffMs;
+     });
+     if (sessionFiltered.length > 0) {
+      validMessages = sessionFiltered;
+     } else {
+      // Fallback if provider timestamps had clock skew: show only the last incoming message and any reply after it
+      let lastIncomingIdx = -1;
+      for (let i = validMessages.length - 1; i >= 0; i--) {
+       if (!validMessages[i].is_own) {
+        lastIncomingIdx = i;
+        break;
+       }
+      }
+      validMessages = lastIncomingIdx !== -1 ? validMessages.slice(lastIncomingIdx) : validMessages.slice(-2);
+     }
+    }
+    if (validMessages.length === 0) {
+     return `
+  <div class="flex flex-col items-center justify-center h-full py-12 text-slate-500 text-xs">
+  <i class="far fa-comments text-3xl mb-2 opacity-50"></i>
+                         <p>No messages in this thread yet. Send a message below to start chatting!</p>
+  </div>
+                 `;
+    }
+    return validMessages.map(m => {
+     const isOwn = Boolean(m.is_own);
+     const senderLabel = isOwn ? (accountName || 'You') : (m.sender_name || participantName || 'User');
+     const rawDisplayText = _dedupApi ? _dedupApi.getCleanDisplayMessageText(m) : (m.message || '').trim();
+     const cleanMsgText = escapeHTML(rawDisplayText);
     const attachmentsHTML = (Array.isArray(m.attachments) && m.attachments.length > 0)
      ? `<div class="${cleanMsgText ? 'mt-2' : ''} flex flex-wrap gap-2">${m.attachments.map(att => {
                         const attUrl = String(att.url || '').trim();
@@ -2657,11 +2667,20 @@
     if (data.status === 'success') {
      optimisticMsg.pending = false;
      optimisticMsg.id = data.message_id || data.message?.id || tempId;
+     if (data.message?.platform_message_id) {
+      optimisticMsg.platform_message_id = data.message.platform_message_id;
+     }
+     if (data.message?.created_iso) {
+      optimisticMsg.created_iso = data.message.created_iso;
+     }
      optimisticMsg.display_time = data.message?.display_time || 'Just now';
      if (data.message?.attachments && data.message.attachments.length > 0) {
       optimisticMsg.attachments = data.message.attachments;
      }
-     pendingOptimisticMessages[selectedConversationKey] = (pendingOptimisticMessages[selectedConversationKey] || []).filter(m => m.id !== tempId);
+     pendingOptimisticMessages[selectedConversationKey] = (pendingOptimisticMessages[selectedConversationKey] || []).filter(m => m.id !== tempId && m.id !== optimisticMsg.id);
+     if (window.GlennBotInboxDedup) {
+      activeConversationMessages = window.GlennBotInboxDedup.deduplicateChatMessages(activeConversationMessages);
+     }
      renderActiveConversationThread(true);
      renderMessagesConversationsList();
      showToast("✅ Message sent!");

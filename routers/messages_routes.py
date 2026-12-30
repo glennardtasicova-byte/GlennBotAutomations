@@ -298,6 +298,32 @@ def _msg_iso_to_epoch(iso_str: str) -> float:
   return datetime.fromisoformat(cleaned).timestamp()
  except Exception:
   return 0.0
+def _is_attachment_placeholder_text(txt: str) -> bool:
+ return str(txt or "").strip() in ("", "[Media Attachment]", "[Attachment]")
+def _normalize_attachment_url_for_dedup(url: str) -> str:
+ raw = str(url or "").strip()
+ if not raw:
+  return ""
+ return raw.split("?", 1)[0].rstrip("/").lower()
+def _is_local_or_hosted_attachment_url(url: str) -> bool:
+ low = str(url or "").strip().lower()
+ if not low:
+  return False
+ return any(
+ h in low
+ for h in (
+ "res.cloudinary.com",
+ "/api/files/",
+ "glennardtasico.com",
+ "onrender.com",
+ "localhost",
+ "127.0.0.1",
+ "blob:",
+ )
+ )
+def _is_synthetic_local_msg_id(mid: str) -> bool:
+ low = str(mid or "").strip().lower()
+ return low.startswith(("msg_", "opt_dm_", "local_", "sent_"))
 def _are_messages_duplicate(m1: Dict[str, Any], m2: Dict[str, Any]) -> bool:
  id1 = str(m1.get("id") or "").strip()
  id2 = str(m2.get("id") or "").strip()
@@ -311,19 +337,43 @@ def _are_messages_duplicate(m1: Dict[str, Any], m2: Dict[str, Any]) -> bool:
   return True
  if id1 and pid2 and id1 == pid2:
   return True
- # Check if both have the same sender direction and identical text within a short window (e.g. API send + message.sent webhook echo)
+ # Check if both have the same sender direction within a short window (e.g. API send + message.sent webhook echo)
  if bool(m1.get("is_own")) == bool(m2.get("is_own")):
-  txt1 = (m1.get("message") or "").strip()
-  txt2 = (m2.get("message") or "").strip()
-  if txt1 and txt1 == txt2 and txt1 not in ("[Media Attachment]", "[Attachment]"):
-   dt1 = str(m1.get("display_time") or "").strip()
-   dt2 = str(m2.get("display_time") or "").strip()
-   if dt1 and dt2 and dt1 == dt2:
+  raw_txt1 = (m1.get("message") or "").strip()
+  raw_txt2 = (m2.get("message") or "").strip()
+  dt1 = str(m1.get("display_time") or "").strip()
+  dt2 = str(m2.get("display_time") or "").strip()
+  ep1 = _msg_iso_to_epoch(m1.get("created_iso") or "")
+  ep2 = _msg_iso_to_epoch(m2.get("created_iso") or "")
+  same_minute_display = bool(dt1 and dt2 and dt1 == dt2)
+  within_text_window = same_minute_display or (ep1 > 0 and ep2 > 0 and abs(ep1 - ep2) <= 180)
+  within_att_window = same_minute_display or (ep1 > 0 and ep2 > 0 and abs(ep1 - ep2) <= 120)
+  if raw_txt1 and raw_txt1 == raw_txt2 and not _is_attachment_placeholder_text(raw_txt1):
+   if within_text_window:
     return True
-   ep1 = _msg_iso_to_epoch(m1.get("created_iso") or "")
-   ep2 = _msg_iso_to_epoch(m2.get("created_iso") or "")
-   if ep1 > 0 and ep2 > 0 and abs(ep1 - ep2) <= 180:
-    return True
+  # Attachment-message echo deduplication:
+  # When /api/messages/send stores `message=""` + Cloudinary/local attachment URL and Zernio/Meta echoes
+  # `message="[Media Attachment]"` + platform CDN URL (`lookaside.fbsbx.com` / `scontent...`), merge them into 1 bubble
+  # while NEVER collapsing two genuinely distinct consecutive photo sends from the same user.
+  atts1 = [a for a in (m1.get("attachments") or []) if isinstance(a, dict) and a.get("url")]
+  atts2 = [a for a in (m2.get("attachments") or []) if isinstance(a, dict) and a.get("url")]
+  if atts1 and atts2 and within_att_window:
+   norm_txt1 = "" if _is_attachment_placeholder_text(raw_txt1) else raw_txt1
+   norm_txt2 = "" if _is_attachment_placeholder_text(raw_txt2) else raw_txt2
+   if norm_txt1 == norm_txt2:
+    urls1 = {_normalize_attachment_url_for_dedup(a.get("url") or "") for a in atts1} - {""}
+    urls2 = {_normalize_attachment_url_for_dedup(a.get("url") or "") for a in atts2} - {""}
+    if urls1 and urls2 and (urls1 & urls2):
+     return True
+    is_synth1 = _is_synthetic_local_msg_id(id1)
+    is_synth2 = _is_synthetic_local_msg_id(id2)
+    is_hosted1 = any(_is_local_or_hosted_attachment_url(a.get("url") or "") for a in atts1)
+    is_hosted2 = any(_is_local_or_hosted_attachment_url(a.get("url") or "") for a in atts2)
+    is_empty_vs_placeholder = (raw_txt1 == "" and raw_txt2 in ("[Media Attachment]", "[Attachment]")) or (
+     raw_txt2 == "" and raw_txt1 in ("[Media Attachment]", "[Attachment]")
+    )
+    if (is_synth1 != is_synth2) or (is_hosted1 != is_hosted2) or is_empty_vs_placeholder:
+     return True
  return False
 def _deduplicate_messages_list(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
  if not messages:
@@ -344,15 +394,24 @@ def _deduplicate_messages_list(messages: List[Dict[str, Any]]) -> List[Dict[str,
     matched_existing = ex
     break
   if matched_existing is not None:
-   # Prefer real external ID over temporary local msg_... ID
+   # Prefer real external ID over temporary local msg_.../opt_dm_... ID
    ex_id = str(matched_existing.get("id") or "")
    new_id = str(msg.get("id") or "")
-   if ex_id.startswith("msg_") and new_id and not new_id.startswith("msg_"):
+   if _is_synthetic_local_msg_id(ex_id) and new_id and not _is_synthetic_local_msg_id(new_id):
     matched_existing["id"] = new_id
    if not matched_existing.get("platform_message_id") and msg.get("platform_message_id"):
     matched_existing["platform_message_id"] = msg["platform_message_id"]
+   elif _is_synthetic_local_msg_id(str(matched_existing.get("platform_message_id") or "")) and msg.get("platform_message_id") and not _is_synthetic_local_msg_id(str(msg.get("platform_message_id") or "")):
+    matched_existing["platform_message_id"] = msg["platform_message_id"]
    if not matched_existing.get("attachments") and msg.get("attachments"):
     matched_existing["attachments"] = msg["attachments"]
+   # Prefer real non-placeholder text; if both only have attachment placeholders, strip the redundant label
+   ex_txt = (matched_existing.get("message") or "").strip()
+   new_txt = (msg.get("message") or "").strip()
+   if _is_attachment_placeholder_text(ex_txt) and not _is_attachment_placeholder_text(new_txt):
+    matched_existing["message"] = new_txt
+   elif _is_attachment_placeholder_text(ex_txt) and _is_attachment_placeholder_text(new_txt) and matched_existing.get("attachments"):
+    matched_existing["message"] = ""
   else:
    deduped.append(dict(msg))
  deduped.sort(key=lambda x: (_msg_iso_to_epoch(x.get("created_iso") or ""), x.get("created_iso") or ""))
