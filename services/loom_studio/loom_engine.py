@@ -69,6 +69,21 @@ except Exception:
         project_source_rect_to_canvas,
     )
 
+try:
+    from services.loom_studio.tts_utils import (
+        build_fallback_voice_chain,
+        estimate_word_boundaries,
+        sanitize_tts_text,
+        synth_google_translate_tts_mp3,
+    )
+except Exception:
+    from tts_utils import (  # type: ignore[no-redef]
+        build_fallback_voice_chain,
+        estimate_word_boundaries,
+        sanitize_tts_text,
+        synth_google_translate_tts_mp3,
+    )
+
 # ==============================================================================
 # 1. BRAND CONSTANTS & CROSS-PLATFORM FONT LOADER
 # ==============================================================================
@@ -357,20 +372,71 @@ def trim_wav_silence(wav_path: Path, thresh_db: float = -45.0, pad_start: float 
     return s0 / sr, len(trimmed) / sr
 
 
-async def _synth_beat_async(text: str, mp3_path: Path, voice: str, voice_rate: str) -> List[Dict]:
-    comm = edge_tts.Communicate(text, voice, rate=voice_rate, boundary="WordBoundary")
-    words = []
-    with open(mp3_path, "wb") as f:
-        async for ch in comm.stream():
-            if ch["type"] == "audio":
-                f.write(ch["data"])
-            elif ch["type"] == "WordBoundary":
-                words.append({
-                    "start": ch["offset"] / 1e7,
-                    "dur": ch["duration"] / 1e7,
-                    "text": ch["text"],
-                })
+async def _synth_edge_once(text: str, mp3_path: Path, voice: str, voice_rate: str, boundary: str = "WordBoundary") -> List[Dict]:
+    mp3_path.unlink(missing_ok=True)
+    comm = edge_tts.Communicate(text, voice, rate=voice_rate, boundary=boundary)
+    words: List[Dict] = []
+    audio_bytes = 0
+    try:
+        with open(mp3_path, "wb") as f:
+            async for ch in comm.stream():
+                if ch["type"] == "audio":
+                    data = ch["data"]
+                    f.write(data)
+                    audio_bytes += len(data)
+                elif ch["type"] == "WordBoundary":
+                    words.append({
+                        "start": ch["offset"] / 1e7,
+                        "dur": ch["duration"] / 1e7,
+                        "text": ch["text"],
+                    })
+    except Exception:
+        mp3_path.unlink(missing_ok=True)
+        raise
+    if audio_bytes < 256:
+        mp3_path.unlink(missing_ok=True)
+        raise RuntimeError(f"Edge-TTS produced empty audio ({audio_bytes} bytes) for voice {voice}.")
     return words
+
+
+async def _synth_beat_async(text: str, mp3_path: Path, voice: str, voice_rate: str) -> Tuple[List[Dict], str]:
+    """Resilient zero-API-key TTS with backoff, SentenceBoundary fallback, voice rotation & last-resort free TTS."""
+    clean_text = sanitize_tts_text(text)
+    voice_chain = build_fallback_voice_chain(voice)
+    primary = voice_chain[0]
+
+    # Attempt plan: retry requested voice first (WordBoundary x2, then SentenceBoundary + neutral rate),
+    # then rotate to reliable same-gender Neural voices before last-resort free TTS.
+    attempts: List[Tuple[str, str, str, float]] = [
+        (primary, voice_rate, "WordBoundary", 0.0),
+        (primary, voice_rate, "WordBoundary", 1.6),
+        (primary, "+0%", "SentenceBoundary", 2.2),
+    ]
+    for fb_voice in voice_chain[1:4]:
+        attempts.append((fb_voice, voice_rate, "WordBoundary", 1.8))
+        attempts.append((fb_voice, "+0%", "SentenceBoundary", 1.6))
+
+    last_exc: Optional[Exception] = None
+    for idx, (cand_voice, cand_rate, cand_boundary, delay_s) in enumerate(attempts):
+        if delay_s > 0:
+            await asyncio.sleep(delay_s)
+        try:
+            words = await _synth_edge_once(clean_text, mp3_path, cand_voice, cand_rate, boundary=cand_boundary)
+            if idx > 0:
+                print(f"    [TTS Recovered] voice={cand_voice} rate={cand_rate} boundary={cand_boundary} (attempt #{idx + 1})", flush=True)
+            return words, cand_voice
+        except Exception as exc:
+            last_exc = exc
+            print(f"    [TTS Retry {idx + 1}/{len(attempts)}] voice={cand_voice} ({cand_boundary}) failed: {str(exc)[:140]}", flush=True)
+
+    # Last-resort free fallback if Microsoft Edge-TTS is temporarily IP-blocking the VPS
+    try:
+        print("    [TTS Fallback] Microsoft Edge-TTS unavailable; switching to free fallback TTS...", flush=True)
+        lang_hint = primary.split("-")[0] if "-" in primary else "en"
+        await asyncio.to_thread(synth_google_translate_tts_mp3, clean_text, mp3_path, lang_hint)
+        return [], primary
+    except Exception as fb_exc:
+        raise RuntimeError(f"Edge-TTS failed after retries ({last_exc}); fallback TTS also failed ({fb_exc})") from last_exc
 
 
 def generate_voiceovers_and_timeline(
@@ -385,30 +451,40 @@ def generate_voiceovers_and_timeline(
     beat_data: Dict[str, Dict] = {}
 
     async def synth_all():
+        active_voice = voice
+        synth_count = 0
         for ch in chapters:
             for beat in ch.beats:
                 mp3_p = vo_dir / f"{beat.beat_id}.mp3"
                 wav_p = vo_dir / f"{beat.beat_id}.wav"
                 words_p = vo_dir / f"{beat.beat_id}_words.json"
-                if wav_p.exists() and words_p.exists():
+                if wav_p.exists() and words_p.exists() and wav_p.stat().st_size > 1024:
                     info = json.loads(words_p.read_text(encoding="utf-8"))
-                    if info.get("text") == beat.text and info.get("voice") == voice and info.get("rate") == voice_rate:
+                    if info.get("text") == beat.text and info.get("voice") in (voice, active_voice) and info.get("rate") == voice_rate:
                         beat_data[beat.beat_id] = info
                         continue
-                words = await _synth_beat_async(beat.text, mp3_p, voice, voice_rate)
+                if synth_count > 0:
+                    # Polite spacing between Edge-TTS beats prevents Microsoft close-1006 burst throttling
+                    await asyncio.sleep(0.45)
+                words, used_voice = await _synth_beat_async(beat.text, mp3_p, active_voice, voice_rate)
+                active_voice = used_voice
+                synth_count += 1
                 subprocess.run(
                     ["ffmpeg", "-y", "-v", "error", "-i", str(mp3_p), "-ar", str(SR), "-ac", "2", str(wav_p)],
                     check=True,
                 )
                 trim_s, dur = trim_wav_silence(wav_p)
-                for w in words:
-                    w["start"] = max(0.0, w["start"] - trim_s)
-                    if w["start"] + w["dur"] > dur:
-                        w["dur"] = max(0.04, dur - w["start"])
+                if words:
+                    for w in words:
+                        w["start"] = max(0.0, w["start"] - trim_s)
+                        if w["start"] + w["dur"] > dur:
+                            w["dur"] = max(0.04, dur - w["start"])
+                else:
+                    words = estimate_word_boundaries(beat.text, dur)
                 info = {
                     "id": beat.beat_id,
                     "text": beat.text,
-                    "voice": voice,
+                    "voice": used_voice,
                     "rate": voice_rate,
                     "dur": dur,
                     "wav": str(wav_p),
@@ -416,7 +492,7 @@ def generate_voiceovers_and_timeline(
                 }
                 words_p.write_text(json.dumps(info, indent=2), encoding="utf-8")
                 beat_data[beat.beat_id] = info
-                print(f"  VO {beat.beat_id}: {dur:.2f}s ({len(words)} words)", flush=True)
+                print(f"  VO {beat.beat_id}: {dur:.2f}s ({len(words)} words, voice={used_voice})", flush=True)
 
     asyncio.run(synth_all())
 
@@ -564,7 +640,12 @@ def run_whisper_alignment(vo_master: Path, vo_dir: Path, words: List[Dict], low_
             for k in range(i2 - i1):
                 gw = aligned[i1 + k]
                 ww = w_words[j1 + k]
-                if abs(gw["start"] - ww["start"]) <= 0.10 and abs(gw["end"] - ww["end"]) <= 0.12:
+                if gw.get("estimated"):
+                    if abs(gw["start"] - ww["start"]) <= 1.25:
+                        gw["start"] = float(ww["start"])
+                        gw["end"] = max(gw["start"] + 0.05, float(ww["end"]))
+                        matched_count += 1
+                elif abs(gw["start"] - ww["start"]) <= 0.10 and abs(gw["end"] - ww["end"]) <= 0.12:
                     new_s = 0.65 * gw["start"] + 0.35 * ww["start"]
                     new_e = max(new_s + 0.05, 0.65 * gw["end"] + 0.35 * ww["end"])
                     gw["start"] = new_s

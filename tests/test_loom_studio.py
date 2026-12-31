@@ -764,6 +764,45 @@ class TestLoomStudio(unittest.TestCase):
         self.assertEqual(len(loud_bars), 16)
         self.assertGreater(sum(loud_bars), sum(quiet_bars) * 2.5)
 
+    def test_tts_resilience_helpers(self):
+        from services.loom_studio.tts_utils import (
+            build_fallback_voice_chain,
+            estimate_word_boundaries,
+            sanitize_tts_text,
+            split_tts_chunks,
+        )
+
+        # SSML-breaking chars are safely normalized
+        cleaned = sanitize_tts_text("Step 1 — Fast & <clean> “AI”\tsync…")
+        self.assertNotIn("&", cleaned)
+        self.assertNotIn("<", cleaned)
+        self.assertNotIn(">", cleaned)
+        self.assertIn("and", cleaned)
+
+        # Same-gender fallback chains preserve requested voice first
+        male_chain = build_fallback_voice_chain("en-US-AndrewNeural")
+        self.assertEqual(male_chain[0], "en-US-AndrewNeural")
+        self.assertIn("en-US-GuyNeural", male_chain)
+        self.assertNotIn("en-US-JennyNeural", male_chain)
+
+        female_chain = build_fallback_voice_chain("en-US-JennyNeural")
+        self.assertEqual(female_chain[0], "en-US-JennyNeural")
+        self.assertIn("en-US-AriaNeural", female_chain)
+        self.assertNotIn("en-US-GuyNeural", female_chain)
+
+        # Chunking respects max_chars cleanly
+        long_txt = " ".join([f"Sentence number {i} demonstrates automated lead sync." for i in range(12)])
+        chunks = split_tts_chunks(long_txt, max_chars=160)
+        self.assertGreater(len(chunks), 2)
+        self.assertTrue(all(len(c) <= 160 for c in chunks))
+
+        # Word boundary estimation produces monotonic timings covering total_dur
+        wb = estimate_word_boundaries("Welcome to GlennBot Automations.", 2.4)
+        self.assertEqual(len(wb), 4)
+        self.assertTrue(all(w.get("estimated") for w in wb))
+        self.assertAlmostEqual(wb[0]["start"], 0.0, places=3)
+        self.assertLessEqual(wb[-1]["start"] + wb[-1]["dur"], 2.41)
+
 
 if __name__ == "__main__":
     unittest.main()
