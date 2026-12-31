@@ -1,12 +1,13 @@
-# AI Studio Agent Instructions — GlennBot Loom Studio (`LOOM_STUDIO_RUN`)
+# AI Studio Agent Instructions — GlennBot Loom Studio (`LOOM_STUDIO_RUN` & `LOOM_STUDIO_POLISH`)
 
-When the user pastes a 1-line Magic Trigger from **GlennBot → Triggers Modal** starting with:
-`LOOM_STUDIO_RUN job=<job_id> handoff=<handoff_url> ...`
+When the user pastes a 1-line Magic Trigger from **GlennBot → Triggers Modal** starting with either:
+- **Initial Directing**: `LOOM_STUDIO_RUN job=<job_id> handoff=<handoff_url> ...`
+- **Post-Render Polishing**: `LOOM_STUDIO_POLISH job=<job_id> round=<N> handoff=<handoff_url> ...`
 
 Follow this exact zero-API-key, zero-`.py`-duplication protocol:
 
 ## Step 1 — Fetch the Job Handoff Package
-Run a shell command to download the handoff JSON (authenticated via the short-lived single-job token already inside `handoff_url`) and save the contact sheet(s) and keyframe grid PNGs into a temporary folder `.tmp_loom_inspect/<job_id>/`:
+Download the handoff JSON (authenticated via the short-lived single-job token inside `handoff_url`) into a temporary folder `.tmp_loom_inspect/<job_id>/`:
 
 ```bash
 mkdir -p .tmp_loom_inspect/<job_id>
@@ -14,20 +15,36 @@ curl -fsSL "<handoff_url>" -o .tmp_loom_inspect/<job_id>/handoff.json
 ```
 
 Read `.tmp_loom_inspect/<job_id>/handoff.json` to get:
+- `handoff_mode` (`"initial"` or `"polish"`), `polish_round`, `polish_feedback`
 - `video_info` (`width`, `height`, `fps`, `duration_sec`, `likely_silent_screen_recording`)
-- `guidance` (the user's creative direction / focus points)
-- `voice`, `mode`, `skip_qa_pause`
-- `contact_sheet_urls` and `keyframe_urls`
+- `guidance`, `voice`, `mode`, `skip_qa_pause`
+- `contact_sheet_urls` & `keyframe_urls` (original raw video pixel-grid keyframes with 100px cyan X/Y rulers)
+- `rendered_audit_sheet_urls` & `rendered_audit_frame_urls` *(present in Polish Mode — extracted directly from the finished 1080p edited video!)*
+- `previous_edit_plan` *(present in Polish Mode — exact `edit_plan.json` used to render the previous pass!)*
 - `submit_plan_url`
 
-## Step 2 — Download & Visually Inspect the Pixel-Grid Keyframes
-Download the contact sheet(s) and representative keyframe PNGs into `.tmp_loom_inspect/<job_id>/`, then inspect them directly using `view_file` (images have 100px cyan X/Y rulers in original source pixels and exact `t=XX.XXs` timestamps):
-- Map the story arc and exact `src_start` → `src_end` timestamps for each demo beat (trim dead pauses/loading screens).
-- Detect **ALL visible PII / sensitive data** (emails, phone numbers, API keys, passwords, private URLs, personal tabs) and record exact original-pixel `BlurBox` rectangles `{x, y, w, h, sigma, passes, start_src_t, end_src_t}` (add generous ±12px padding around every sensitive string!).
-- Pick clean `crop_presets` (cropping browser chrome/taskbars while preserving all key UI) and subtle zooms (`z0` → `z1`, focal point `fx`, `fy` in `0.0..1.0`).
+## Step 2 — Visually Inspect & Audit
 
-## Step 3 — Author `edit_plan.json` & Push Back to GlennBot Triggers Workflow
-Do **NOT** create any `.py` scripts. Write `.tmp_loom_inspect/<job_id>/edit_plan.json` matching `edit_plan_schema_example` from `handoff.json` (`output_stem`, `voice`, `voice_rate`, `intro_spec`, `outro_spec`, `crop_presets`, `global_blurs`, `casing_map`, and `chapters` containing `intro` → `demo` chapters with `beats` & `clips` → `outro`), then POST it directly to `submit_plan_url`:
+### If `handoff_mode == "polish"` (`LOOM_STUDIO_POLISH`):
+1. Download `rendered_audit_sheet_urls` (4×4 overview of the finished 1080p video) and any flagged `rendered_audit_frame_urls`, then inspect them with `view_file` alongside `previous_edit_plan` and `polish_feedback`.
+2. Explicitly audit the rendered video for:
+   - **Wrong clip / tab bleed**: e.g., showing AI Studio chat, OS File Explorer, or blank loading screens instead of the actual live feature being narrated.
+   - **Cut-off / off-center UI**: aggressive zoom or tight crop slicing off left sidebars, right action buttons, or table columns.
+   - **Floating extension popups**: e.g., IDM `"Download audio from this page"` bar at bottom-left, bookmarks bar, or browser chrome.
+   - **Missed PII blurs** or **lower-third banners covering important bottom UI** (like upload progress bars).
+3. Download the needed raw video `contact_sheet_urls` / `keyframe_urls` to pick exact replacement `src_start`/`src_end` timestamps, cleaner crops, and blur rectangles.
+
+### If `handoff_mode == "initial"` (`LOOM_STUDIO_RUN`):
+Download `contact_sheet_urls` and representative `keyframe_urls` into `.tmp_loom_inspect/<job_id>/` and inspect them with `view_file`.
+
+## Strict Quality Guardrails (BOTH Initial & Polish Passes)
+1. **Zero Tab-Switch Bleed**: Verify BOTH `src_start` and `src_end` frames for every clip so a clip NEVER spills into AI Studio chat, blank pages, or file pickers.
+2. **No Clipped Dashboards**: For wide composers/tables, keep `zoom` subtle and centered (`z0: 1.0`, `z1: 1.03..1.08`, `fx: 0.50`, `fy: 0.50`). Only zoom `> 1.12` on small centered modals.
+3. **Hide Distractions & All PII**: Blur or crop out floating extension bars (like IDM `"Download audio from this page"` at bottom-left), browser address bars, emails, phone numbers, API keys, and private tabs (add generous ±12px padding).
+4. **Visual-Narration Alignment**: Every spoken beat must describe what is ACTUALLY visible on screen during those exact timestamps.
+
+## Step 3 — Author / Refine `edit_plan.json` & Push Back
+Do **NOT** create any `.py` scripts. Write `.tmp_loom_inspect/<job_id>/edit_plan.json` matching `edit_plan_schema_example` (in Polish Mode, start from `previous_edit_plan` and patch every flaw you found), then POST it to `submit_plan_url`:
 
 ```bash
 curl -fsSL -X POST "<submit_plan_url>" \
@@ -35,6 +52,6 @@ curl -fsSL -X POST "<submit_plan_url>" \
   -d @.tmp_loom_inspect/<job_id>/edit_plan.json
 ```
 
-Finally, clean up `.tmp_loom_inspect/<job_id>` and reply concisely to the user with:
-- Total chapters, clips, and PII blur boxes submitted,
-- Whether the Pure JSON workflow is now generating **Privacy Blur QA previews** (ready to approve in Triggers Modal) or running **Full Autopilot 1080p render → Admin Files Modal**.
+Finally, clean up `.tmp_loom_inspect/<job_id>` and reply concisely with:
+- What flaws were spotted and fixed (in Polish Mode) or total chapters, clips, and PII blurs submitted,
+- Confirmation that the Pure JSON workflow is now generating QA previews or rendering the polished 1080p video → Admin Files Modal.

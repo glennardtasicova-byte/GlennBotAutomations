@@ -18,8 +18,10 @@ from services.loom_studio.job_manager import (
     render_loom_qa_previews_sync,
     render_loom_final_video_sync,
     save_loom_outputs_to_vault_sync,
+    prepare_loom_polish_round_sync,
     cancel_loom_studio_job_sync,
     build_magic_trigger_line,
+    build_polish_magic_trigger_line,
 )
 from services.loom_studio.edit_plan_runner import (
     validate_edit_plan_dict,
@@ -45,8 +47,10 @@ __all__ = [
     "render_loom_qa_previews_sync",
     "render_loom_final_video_sync",
     "save_loom_outputs_to_vault_sync",
+    "prepare_loom_polish_round_sync",
     "cancel_loom_studio_job_sync",
     "build_magic_trigger_line",
+    "build_polish_magic_trigger_line",
     "validate_edit_plan_dict",
     "get_edit_plan_schema_guide",
     "get_loom_agent_instructions",

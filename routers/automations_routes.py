@@ -3465,6 +3465,18 @@ workflow_id: str = ""
       err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
       step_detail = f"POST {api_route_clean} (job_id={body_dict.get('job_id') or ''}, saved={out_json.get('saved_count', 0)}) -> HTTP {200 if step_status == 'success' else 400} (In-Process LoomStudio FastPath){err_hint}"
       node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/loom-studio/prepare-polish":
+      from services.loom_studio import prepare_loom_polish_round_sync
+      out_json = prepare_loom_polish_round_sync(
+       job_id=str(body_dict.get("job_id") or "").strip(),
+       polish_feedback=str(body_dict.get("polish_feedback") or ""),
+       mode=str(body_dict.get("mode") or ""),
+       public_base_url=str(body_dict.get("public_base_url") or "").strip(),
+      )
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"POST {api_route_clean} (job_id={body_dict.get('job_id') or ''}, round={out_json.get('polish_round', 0)}, audit_frames={out_json.get('audit_frame_count', 0)}) -> HTTP {200 if step_status == 'success' else 400} (In-Process LoomStudio FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
      elif method_str == "POST" and api_route_clean in ("/api/v1/posts/publish", "/api/v1/posts/schedule"):
       post_res = _v1_publish_or_schedule_post_sync(body_dict)
       if isinstance(post_res, dict):

@@ -1443,7 +1443,7 @@ def _open_ffmpeg_writer(out_mp4: Path, crf: int = 16, low_ram: bool = False):
             "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", str(FPS),
             "-i", "-",
             "-threads", "1",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p",
             "-x264-params", "rc-lookahead=0:ref=1:bframes=0:sync-lookahead=0",
             str(out_mp4),
         ]

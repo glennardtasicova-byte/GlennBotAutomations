@@ -176,6 +176,23 @@ def build_magic_trigger_line(job_id: str, token: str, public_base_url: str) -> s
     )
 
 
+def build_polish_magic_trigger_line(
+    job_id: str,
+    token: str,
+    public_base_url: str,
+    polish_round: int = 1,
+) -> str:
+    base = str(public_base_url or "").rstrip("/")
+    handoff_url = f"{base}/api/v1/loom-studio/handoff/{job_id}?token={token}" if base else f"/api/v1/loom-studio/handoff/{job_id}?token={token}"
+    rnd = max(1, int(polish_round or 1))
+    return (
+        f"LOOM_STUDIO_POLISH job={job_id} round={rnd} handoff={handoff_url} "
+        "— Read LOOM_STUDIO_AGENT.md (Post-Render Polish Mode), inspect rendered_audit_sheet_urls + "
+        "previous_edit_plan + raw pixel-grid keyframes, fix any wrong clips/crops/popups/blurs, "
+        "and POST the refined edit_plan.json back to submit_plan_url."
+    )
+
+
 def get_loom_studio_job_public_summary(job: Dict[str, Any], include_token: bool = False) -> Dict[str, Any]:
     out = {
         "job_id": job.get("job_id"),
@@ -186,16 +203,23 @@ def get_loom_studio_job_public_summary(job: Dict[str, Any], include_token: bool 
         "source_file_id": job.get("source_file_id") or "",
         "source_filename": job.get("source_filename") or "",
         "source_size_human": job.get("source_size_human") or "",
+        "edited_video_file_id": job.get("edited_video_file_id") or "",
+        "edited_video_filename": job.get("edited_video_filename") or "",
         "mode": job.get("mode") or "pause_qa",
         "skip_qa_pause": bool(job.get("skip_qa_pause", False)),
         "voice": job.get("voice") or "en-US-AndrewNeural",
         "guidance": job.get("guidance") or "",
+        "handoff_mode": job.get("handoff_mode") or "initial",
+        "polish_round": int(job.get("polish_round") or 0),
+        "polish_feedback": job.get("polish_feedback") or "",
         "save_edit_plan_to_vault": bool(job.get("save_edit_plan_to_vault", True)),
         "video_info": job.get("video_info") or {},
         "keyframe_count": len(job.get("keyframes") or []),
         "contact_sheets": list(job.get("contact_sheets") or []),
         "qa_previews": list(job.get("qa_previews") or []),
         "qa_final": list(job.get("qa_final") or []),
+        "audit_sheets": list(job.get("audit_sheets") or []),
+        "audit_frames": list(job.get("audit_frames") or []),
         "has_edit_plan": bool(job.get("edit_plan")),
         "edit_plan_summary": job.get("edit_plan_summary") or {},
         "saved_vault_outputs": list(job.get("saved_vault_outputs") or []),
@@ -552,12 +576,23 @@ def get_loom_handoff_payload_sync(job_id: str, token: str, request_base_url: str
 
     contact_sheet_urls = [f"{prefix}/keyframes/{name}?token={token}" for name in (job.get("contact_sheets") or [])]
     keyframe_urls = [f"{prefix}/keyframes/{name}?token={token}" for name in (job.get("keyframes") or [])]
+    audit_sheet_urls = [f"{prefix}/audit/{name}?token={token}" for name in (job.get("audit_sheets") or [])]
+    audit_frame_urls = [f"{prefix}/audit/{name}?token={token}" for name in (job.get("audit_frames") or [])]
 
-    return {
+    h_mode = str(job.get("handoff_mode") or "initial").strip().lower()
+    p_round = int(job.get("polish_round") or 0)
+    p_feedback = str(job.get("polish_feedback") or "").strip()
+
+    payload: Dict[str, Any] = {
         "status": "success",
         "job_id": job_id,
         "job_status": job.get("status"),
+        "handoff_mode": h_mode,
+        "polish_round": p_round,
+        "polish_feedback": p_feedback,
         "source_filename": job.get("source_filename"),
+        "edited_video_file_id": job.get("edited_video_file_id") or "",
+        "edited_video_filename": job.get("edited_video_filename") or "",
         "mode": job.get("mode"),
         "skip_qa_pause": bool(job.get("skip_qa_pause", False)),
         "voice": job.get("voice") or "en-US-AndrewNeural",
@@ -565,10 +600,21 @@ def get_loom_handoff_payload_sync(job_id: str, token: str, request_base_url: str
         "video_info": job.get("video_info") or {},
         "contact_sheet_urls": contact_sheet_urls,
         "keyframe_urls": keyframe_urls,
+        "rendered_audit_sheet_urls": audit_sheet_urls,
+        "rendered_audit_frame_urls": audit_frame_urls,
         "submit_plan_url": submit_url,
-        "agent_instructions": get_loom_agent_instructions(job_id, submit_url),
+        "agent_instructions": get_loom_agent_instructions(
+            job_id,
+            submit_url,
+            handoff_mode=h_mode,
+            polish_round=p_round,
+            polish_feedback=p_feedback,
+        ),
         "edit_plan_schema_example": get_edit_plan_schema_guide(),
-    }, 200
+    }
+    if isinstance(job.get("edit_plan"), dict):
+        payload["previous_edit_plan"] = job.get("edit_plan")
+    return payload, 200
 
 
 def submit_loom_edit_plan_sync(
@@ -793,8 +839,31 @@ def render_loom_final_video_sync(job_id: str) -> Dict[str, Any]:
         _LOOM_RENDER_SEMAPHORE.release()
 
 
+def _cleanup_heavy_job_temp_artifacts(job_dir: Path, keep_audit_assets: bool = True) -> None:
+    """Frees large MP4/WAV temp artifacts while optionally keeping tiny audit/inspect PNGs for instant AI polishing."""
+    if not job_dir.exists():
+        return
+    if not keep_audit_assets:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        return
+    for heavy_sub in (
+        job_dir / "01_raw_video",
+        job_dir / "06_final_output",
+        job_dir / "05_working_files" / "chapters",
+        job_dir / "05_working_files" / "audio",
+        job_dir / "05_working_files" / "qa_previews",
+    ):
+        if heavy_sub.exists():
+            shutil.rmtree(heavy_sub, ignore_errors=True)
+    wf_dir = job_dir / "05_working_files"
+    if wf_dir.is_dir():
+        for item in wf_dir.iterdir():
+            if item.is_file() and item.suffix.lower() in (".mp4", ".wav", ".mkv", ".mov", ".tmp"):
+                item.unlink(missing_ok=True)
+
+
 def save_loom_outputs_to_vault_sync(job_id: str, cleanup_temp: bool = True) -> Dict[str, Any]:
-    """Atomic Phase-4 worker: saves rendered MP4, SRT, Thumbnail (+ optional edit_plan.json) to Admin Files Modal and cleans /tmp."""
+    """Atomic Phase-4 worker: saves rendered MP4, SRT, Thumbnail (+ optional edit_plan.json) to Admin Files Modal, extracts post-render audit frames, and rotates to a fresh 1-Line Polish Magic Trigger."""
     from routers.files_routes import save_uploaded_bytes_to_files_vault
 
     with _LOOM_JOBS_LOCK:
@@ -805,6 +874,8 @@ def save_loom_outputs_to_vault_sync(job_id: str, cleanup_temp: bool = True) -> D
         render_res = dict(job.get("render_result") or {})
         save_plan_flag = bool(job.get("save_edit_plan_to_vault", True))
         src_fname = str(job.get("source_filename") or "")
+        base_url = str(job.get("public_base_url") or "").rstrip("/")
+        next_polish_round = int(job.get("polish_round") or 0) + 1
 
     job_dir = _safe_job_dir(job_id)
     stem = str(render_res.get("output_stem") or (job.get("edit_plan") or {}).get("output_stem") or f"Loom_{job_id}")
@@ -828,6 +899,8 @@ def save_loom_outputs_to_vault_sync(job_id: str, cleanup_temp: bool = True) -> D
         return {"status": "error", "http_status": 400, "message": "No rendered Loom Studio output files found to save."}
 
     saved_outputs: List[Dict[str, Any]] = []
+    edited_video_file_id = ""
+    edited_video_filename = ""
     for role, fpath, out_name, ctype in candidates:
         fbytes = fpath.read_bytes()
         vault_res = save_uploaded_bytes_to_files_vault(
@@ -839,40 +912,256 @@ def save_loom_outputs_to_vault_sync(job_id: str, cleanup_temp: bool = True) -> D
         )
         rec = (vault_res or {}).get("record") or {}
         fid = str(rec.get("file_id") or "")
+        saved_name = str(rec.get("filename") or out_name)
+        if role == "video" and fid:
+            edited_video_file_id = fid
+            edited_video_filename = saved_name
         saved_outputs.append({
             "role": role,
             "file_id": fid,
-            "filename": str(rec.get("filename") or out_name),
+            "filename": saved_name,
             "size_human": str(rec.get("size_human") or ""),
             "stream_url": f"/api/files/{fid}/stream" if fid else "",
             "download_url": f"/api/files/{fid}/download" if fid else "",
         })
 
+    # Post-render self-audit: extract 16 labeled frames + 4x4 contact sheet from finished MP4 before cleaning heavy temp
+    audit_frames: List[str] = []
+    audit_sheets: List[str] = []
+    if mp4_p.is_file():
+        try:
+            from services.loom_studio import analyze_video as av
+
+            audit_dir = job_dir / "05_working_files" / "qa_final"
+            audit_res = av.extract_rendered_audit_frames(mp4_p, audit_dir, num_frames=16)
+            audit_frames = list(audit_res.get("frames") or [])
+            audit_sheets = list(audit_res.get("sheets") or [])
+        except Exception as audit_exc:
+            print(f"[LoomStudio] Post-render audit frame extraction note ({job_id}): {audit_exc}")
+
     if cleanup_temp and job_dir.exists():
-        shutil.rmtree(job_dir, ignore_errors=True)
+        # Keep tiny audit PNGs only when real rendered audit frames were extracted; otherwise clean whole job folder
+        _cleanup_heavy_job_temp_artifacts(job_dir, keep_audit_assets=bool(audit_sheets or audit_frames))
+
+    # Rotate token: immediately invalidate previous token & mint a fresh Post-Render Polish token if audit succeeded
+    new_polish_token = f"lt_{secrets.token_urlsafe(24)}" if (audit_sheets or audit_frames) else ""
+    new_polish_expires = (time.time() + LOOM_HANDOFF_TOKEN_TTL_SECONDS) if new_polish_token else 0.0
+    new_polish_handoff_url = (
+        (f"{base_url}/api/v1/loom-studio/handoff/{job_id}?token={new_polish_token}" if base_url else f"/api/v1/loom-studio/handoff/{job_id}?token={new_polish_token}")
+        if new_polish_token else ""
+    )
+    new_polish_trigger = (
+        build_polish_magic_trigger_line(job_id, new_polish_token, base_url, polish_round=next_polish_round)
+        if new_polish_token else ""
+    )
 
     with _LOOM_JOBS_LOCK:
         live = _LOOM_JOBS[job_id]
         live["saved_vault_outputs"] = saved_outputs
-        live["token_revoked"] = True  # Auto-revoke single-job handoff token upon completion
+        if edited_video_file_id:
+            live["edited_video_file_id"] = edited_video_file_id
+            live["edited_video_filename"] = edited_video_filename
+        if audit_frames:
+            live["audit_frames"] = audit_frames
+            live["qa_final"] = audit_frames
+        if audit_sheets:
+            live["audit_sheets"] = audit_sheets
+
+        if new_polish_token:
+            live["handoff_mode"] = "polish"
+            live["polish_round"] = next_polish_round
+            live["handoff_token"] = new_polish_token
+            live["token_expires_epoch"] = new_polish_expires
+            live["token_revoked"] = False
+            live["handoff_url"] = new_polish_handoff_url
+            live["magic_trigger"] = new_polish_trigger
+        else:
+            live["token_revoked"] = True
+
         live["status"] = "completed"
         live["stage"] = "completed"
         live["progress"] = 100
-        live["status_text"] = (
-            f"Completed! Saved {len(saved_outputs)} file(s) straight into Admin Files Modal and cleaned temp workspace."
-        )
+        if new_polish_trigger:
+            live["status_text"] = (
+                f"Completed! Saved {len(saved_outputs)} file(s) to Admin Files Modal & extracted {len(audit_frames)} post-render audit frames. "
+                "Watch the video — if anything needs polishing, copy the new 1-Line Polish Magic Trigger below for AI Studio."
+            )
+        else:
+            live["status_text"] = (
+                f"Completed! Saved {len(saved_outputs)} file(s) straight into Admin Files Modal and cleaned temp workspace."
+            )
         _append_job_log_locked(live, live["status_text"], level="success")
         _persist_jobs_locked()
-        summary = get_loom_studio_job_public_summary(live, include_token=False)
+        summary = get_loom_studio_job_public_summary(live, include_token=bool(new_polish_token))
 
     return {
         "status": "success",
         "job_id": job_id,
         "saved_count": len(saved_outputs),
         "saved_vault_outputs": saved_outputs,
+        "audit_sheets": audit_sheets,
+        "audit_frames": audit_frames,
+        "polish_magic_trigger": new_polish_trigger,
         "temp_cleaned": bool(cleanup_temp),
         "job": summary,
     }
+
+
+def prepare_loom_polish_round_sync(
+    *,
+    job_id: str,
+    polish_feedback: str = "",
+    mode: str = "",
+    public_base_url: str = "",
+) -> Dict[str, Any]:
+    """Atomic Phase-5 worker: reads the finished edited video + raw source from Admin Files Modal, extracts audit sheets & keyframes if needed, and mints a fresh 1-Line Polish Magic Trigger."""
+    from routers.files_routes import read_vault_file_bytes_by_id, _record_owner_scope
+
+    clean_jid = str(job_id or "").strip()
+    if not clean_jid:
+        return {"status": "error", "http_status": 400, "message": "job_id is required."}
+
+    deps = check_loom_studio_runtime_deps()
+    if not deps["ready_for_extract"]:
+        return {
+            "status": "error",
+            "http_status": 400,
+            "missing_dependencies": deps["missing_extract"],
+            "message": f"Missing Loom Studio server dependencies: {', '.join(deps['missing_extract'])}.",
+        }
+
+    with _LOOM_JOBS_LOCK:
+        _load_jobs_locked()
+        job = _LOOM_JOBS.get(clean_jid)
+        if not job:
+            return {"status": "error", "http_status": 404, "message": f"Loom Studio job '{clean_jid}' not found."}
+        job_snap = dict(job)
+
+    edited_fid = str(job_snap.get("edited_video_file_id") or "").strip()
+    if not edited_fid:
+        for item in (job_snap.get("saved_vault_outputs") or []):
+            if isinstance(item, dict) and item.get("role") == "video" and item.get("file_id"):
+                edited_fid = str(item["file_id"]).strip()
+                break
+    if not edited_fid:
+        return {
+            "status": "error",
+            "http_status": 400,
+            "message": "No rendered edited video was found on this job yet. Complete a 1080p render first.",
+        }
+
+    job_dir = _safe_job_dir(clean_jid)
+    audit_dir = job_dir / "05_working_files" / "qa_final"
+    inspect_dir = job_dir / "05_working_files" / "inspect"
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    inspect_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        # 1) Ensure rendered edited video audit frames + 4x4 contact sheet exist
+        existing_audit_sheets = sorted([p.name for p in audit_dir.glob("audit_sheet_*.png")])
+        existing_audit_frames = sorted([p.name for p in audit_dir.glob("audit_[0-9][0-9]_*.png")])
+        if not existing_audit_sheets or not existing_audit_frames:
+            from services.loom_studio import analyze_video as av
+
+            ed_bytes, ed_rec = read_vault_file_bytes_by_id(edited_fid)
+            if not ed_rec or _record_owner_scope(ed_rec) != "" or not ed_bytes:
+                return {
+                    "status": "error",
+                    "http_status": 404,
+                    "message": f"Could not load edited video '{edited_fid}' from Admin Files Modal for post-render audit.",
+                }
+            tmp_ed = job_dir / "05_working_files" / "_tmp_audit_edited.mp4"
+            tmp_ed.parent.mkdir(parents=True, exist_ok=True)
+            tmp_ed.write_bytes(ed_bytes)
+            try:
+                audit_res = av.extract_rendered_audit_frames(tmp_ed, audit_dir, num_frames=16)
+                existing_audit_frames = list(audit_res.get("frames") or [])
+                existing_audit_sheets = list(audit_res.get("sheets") or [])
+            finally:
+                tmp_ed.unlink(missing_ok=True)
+
+        # 2) Ensure raw source pixel-grid keyframes exist so AI Studio can pick exact replacement timestamps/blurs
+        existing_kf_sheets = sorted([p.name for p in inspect_dir.glob("inspect_sheet_*.png")])
+        existing_kfs = sorted([p.name for p in inspect_dir.glob("frame_*.png")])
+        if not existing_kf_sheets or not existing_kfs:
+            from services.loom_studio import analyze_video as av
+
+            src_fid = str(job_snap.get("source_file_id") or "").strip()
+            if src_fid:
+                raw_bytes, raw_rec = read_vault_file_bytes_by_id(src_fid)
+                if raw_rec and _record_owner_scope(raw_rec) == "" and raw_bytes:
+                    tmp_raw = job_dir / "05_working_files" / "_tmp_audit_raw.mp4"
+                    tmp_raw.write_bytes(raw_bytes)
+                    try:
+                        existing_kfs = av.sample_keyframes(tmp_raw, inspect_dir, interval_sec=2.5, max_grid_frames=60)
+                        existing_kf_sheets = sorted([p.name for p in inspect_dir.glob("inspect_sheet_*.png")])
+                    finally:
+                        tmp_raw.unlink(missing_ok=True)
+
+        base_url = str(public_base_url or job_snap.get("public_base_url") or "").rstrip("/")
+        next_round = int(job_snap.get("polish_round") or 0) + 1
+        token = f"lt_{secrets.token_urlsafe(24)}"
+        expires_epoch = time.time() + LOOM_HANDOFF_TOKEN_TTL_SECONDS
+        handoff_url = f"{base_url}/api/v1/loom-studio/handoff/{clean_jid}?token={token}" if base_url else f"/api/v1/loom-studio/handoff/{clean_jid}?token={token}"
+        polish_trigger = build_polish_magic_trigger_line(clean_jid, token, base_url, polish_round=next_round)
+        clean_fb = str(polish_feedback or "").strip()[:2000]
+
+        with _LOOM_JOBS_LOCK:
+            live = _LOOM_JOBS[clean_jid]
+            if base_url:
+                live["public_base_url"] = base_url
+            if str(mode or "").strip().lower() in ("full_autopilot", "autopilot", "skip_qa"):
+                live["mode"] = "full_autopilot"
+                live["skip_qa_pause"] = True
+            elif str(mode or "").strip().lower() == "pause_qa":
+                live["mode"] = "pause_qa"
+                live["skip_qa_pause"] = False
+            live["edited_video_file_id"] = edited_fid
+            live["audit_sheets"] = existing_audit_sheets
+            live["audit_frames"] = existing_audit_frames
+            live["qa_final"] = existing_audit_frames
+            if existing_kfs:
+                live["keyframes"] = existing_kfs
+            if existing_kf_sheets:
+                live["contact_sheets"] = existing_kf_sheets
+            live["handoff_mode"] = "polish"
+            live["polish_round"] = next_round
+            live["polish_feedback"] = clean_fb
+            live["handoff_token"] = token
+            live["token_expires_epoch"] = expires_epoch
+            live["token_revoked"] = False
+            live["handoff_url"] = handoff_url
+            live["magic_trigger"] = polish_trigger
+            live["status"] = "awaiting_polish_plan"
+            live["stage"] = "polish_handoff"
+            live["progress"] = 35
+            live["error"] = ""
+            live["status_text"] = (
+                f"Polish Round #{next_round} ready ({len(existing_audit_frames)} edited-video audit frames + {len(live.get('keyframes') or [])} raw keyframes). "
+                "Copy the 1-Line Polish Magic Trigger below into AI Studio to audit & refine edit_plan.json."
+            )
+            _append_job_log_locked(live, live["status_text"], level="success")
+            _persist_jobs_locked()
+            summary = get_loom_studio_job_public_summary(live, include_token=True)
+
+        return {
+            "status": "success",
+            "job_id": clean_jid,
+            "polish_round": next_round,
+            "audit_frame_count": len(existing_audit_frames),
+            "audit_sheets": existing_audit_sheets,
+            "magic_trigger": polish_trigger,
+            "handoff_url": handoff_url,
+            "job": summary,
+        }
+    except Exception as exc:
+        with _LOOM_JOBS_LOCK:
+            live = _LOOM_JOBS.get(clean_jid)
+            if live:
+                live["error"] = str(exc)[:400]
+                _append_job_log_locked(live, f"Polish audit prep failed: {str(exc)[:220]}", level="error")
+                _persist_jobs_locked()
+        return {"status": "error", "http_status": 500, "job_id": clean_jid, "message": f"Polish audit prep failed: {exc}"}
 
 
 def cancel_loom_studio_job_sync(job_id: str) -> Dict[str, Any]:

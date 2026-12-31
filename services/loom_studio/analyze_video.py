@@ -169,6 +169,82 @@ def sample_keyframes(video_path: Path, inspect_dir: Path, interval_sec: float = 
     return saved_files
 
 
+def extract_rendered_audit_frames(
+    edited_video_path: Path,
+    audit_dir: Path,
+    num_frames: int = 16,
+) -> Dict:
+    """Extracts evenly-spaced labeled frames + 4x4 audit contact sheet from a rendered 1080p video for AI polishing."""
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    for stale in audit_dir.glob("audit_*.png"):
+        stale.unlink(missing_ok=True)
+
+    cap = cv2.VideoCapture(str(edited_video_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"Cannot open rendered video for audit: {edited_video_path}")
+
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    duration = total_frames / fps if fps > 0 else 0.0
+    count = max(4, min(int(num_frames or 16), 24))
+
+    timestamps: List[float] = []
+    if duration > 0.4:
+        margin = min(1.5, duration * 0.03)
+        span = max(0.2, duration - margin * 2.0)
+        for i in range(count):
+            frac = i / max(1, count - 1)
+            timestamps.append(round(margin + frac * span, 2))
+    else:
+        timestamps = [0.0]
+
+    saved_frames: List[str] = []
+    tiles: List[np.ndarray] = []
+
+    for idx, ts in enumerate(timestamps, start=1):
+        fi = max(0, min(max(0, total_frames - 1), int(round(ts * fps))))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, fi)
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            continue
+
+        # Save crisp 1280x720 labeled audit frame for detailed visual critique
+        audit_img = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
+        lbl = f"EDITED #{idx:02d}  t={ts:06.2f}s ({int(ts // 60):02d}:{ts % 60:04.1f})"
+        cv2.rectangle(audit_img, (10, 10), (360, 40), (5, 11, 20), -1)
+        cv2.rectangle(audit_img, (10, 10), (360, 40), (0, 240, 255), 1)
+        cv2.putText(audit_img, lbl, (18, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (0, 240, 255), 1, cv2.LINE_AA)
+        fname = f"audit_{idx:02d}_{ts:06.2f}s.png"
+        cv2.imwrite(str(audit_dir / fname), audit_img)
+        saved_frames.append(fname)
+
+        tile = cv2.resize(frame, (480, 270), interpolation=cv2.INTER_AREA)
+        tlbl = f"#{idx:02d} {int(ts // 60):02d}:{ts % 60:04.1f} ({ts:.1f}s)"
+        cv2.rectangle(tile, (6, 6), (205, 30), (5, 11, 20), -1)
+        cv2.putText(tile, tlbl, (12, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (0, 240, 255), 1, cv2.LINE_AA)
+        tiles.append(tile)
+
+    cap.release()
+
+    sheets: List[str] = []
+    per_sheet = 16
+    for s_idx in range(0, len(tiles), per_sheet):
+        batch = tiles[s_idx : s_idx + per_sheet]
+        sheet = np.full((270 * 4, 480 * 4, 3), (5, 11, 20), dtype=np.uint8)
+        for ti, tile in enumerate(batch):
+            r, c = divmod(ti, 4)
+            sheet[r * 270 : (r + 1) * 270, c * 480 : (c + 1) * 480] = tile
+        sname = f"audit_sheet_{s_idx // per_sheet + 1:02d}.png"
+        cv2.imwrite(str(audit_dir / sname), sheet)
+        sheets.append(sname)
+
+    return {
+        "frames": saved_frames,
+        "sheets": sheets,
+        "duration_sec": round(duration, 2),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Probe raw Loom video and extract pixel-grid keyframes.")
     parser.add_argument("--project-dir", required=True, help="Local Loom video project root folder.")

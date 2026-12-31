@@ -1293,9 +1293,12 @@
   box.classList.remove('hidden');
 
   const st = String(activeJob.status || '').toLowerCase();
+  const isPolishMode = String(activeJob.handoff_mode || '').toLowerCase() === 'polish';
+  const polishRound = Number(activeJob.polish_round || 0);
   const badgeMap = {
    extracting: { label: 'Extracting Keyframes', cls: 'text-amber-300' },
    awaiting_plan: { label: 'Ready for AI Studio', cls: 'text-violet-300' },
+   awaiting_polish_plan: { label: `Polish Round #${Math.max(1, polishRound)} · Ready for AI Studio`, cls: 'text-violet-300' },
    plan_received: { label: 'Plan Received', cls: 'text-gb-cyan' },
    rendering_qa: { label: 'Rendering Blur QA', cls: 'text-amber-300' },
    awaiting_qa_approval: { label: 'Awaiting Blur QA Approval', cls: 'text-emerald-300' },
@@ -1321,21 +1324,40 @@
 
   const cancelBtn = document.getElementById('triggers-loom-cancel-btn');
   if (cancelBtn) {
-   const canCancel = ['extracting', 'awaiting_plan', 'plan_received', 'awaiting_qa_approval'].includes(st);
+   const canCancel = ['extracting', 'awaiting_plan', 'awaiting_polish_plan', 'plan_received', 'awaiting_qa_approval'].includes(st);
    cancelBtn.classList.toggle('hidden', !canCancel);
   }
 
-  // 1-Line Magic Trigger Box
+  // 1-Line Magic Trigger Box (Initial OR Post-Render Polish)
   const magicBox = document.getElementById('triggers-loom-magic-box');
+  const magicTitleEl = document.getElementById('triggers-loom-magic-title');
+  const magicDescEl = document.getElementById('triggers-loom-magic-desc');
   const magicInput = document.getElementById('triggers-loom-magic-input');
   const kfCountEl = document.getElementById('triggers-loom-keyframes-count');
-  const showMagic = Boolean(activeJob.magic_trigger && activeJob.token_active && ['awaiting_plan', 'awaiting_qa_approval', 'error'].includes(st));
+  const showMagic = Boolean(
+   activeJob.magic_trigger
+   && activeJob.token_active
+   && ['awaiting_plan', 'awaiting_polish_plan', 'awaiting_qa_approval', 'completed', 'error'].includes(st)
+  );
   if (magicBox) magicBox.classList.toggle('hidden', !showMagic);
   if (magicInput && showMagic) magicInput.value = activeJob.magic_trigger;
+  if (magicTitleEl && showMagic) {
+   magicTitleEl.innerHTML = isPolishMode
+    ? `<i class="fas fa-sparkles text-[11px] mr-1.5 text-violet-400"></i>1-Line Polish Magic Trigger for AI Studio (Round #${Math.max(1, polishRound)} · Post-Render Audit)`
+    : '<i class="fas fa-terminal text-[11px] mr-1.5 text-violet-400"></i>1-Line Magic Trigger for AI Studio (Single-Job Expiring Token)';
+  }
+  if (magicDescEl && showMagic) {
+   magicDescEl.innerHTML = isPolishMode
+    ? 'Paste this single line into AI Studio to <strong>audit the finished 1080p video</strong> alongside <code class="font-mono text-slate-300">previous_edit_plan</code> &amp; raw keyframes, fix any flaws, and automatically re-render a polished version.'
+    : 'Paste this single line into any new or active AI Studio chat. AI Studio will fetch the keyframes, plan cuts &amp; privacy blurs, and push <code class="font-mono text-slate-300">edit_plan.json</code> straight back to this workflow.';
+  }
   if (kfCountEl && showMagic) {
    const vinfo = activeJob.video_info || {};
    const dims = vinfo.width && vinfo.height ? `${vinfo.width}x${vinfo.height} · ${Number(vinfo.duration_sec || 0).toFixed(1)}s · ` : '';
-   kfCountEl.textContent = `${dims}${Number(activeJob.keyframe_count || 0)} pixel-grid frames`;
+   const auditCnt = Array.isArray(activeJob.audit_frames) ? activeJob.audit_frames.length : 0;
+   kfCountEl.textContent = isPolishMode && auditCnt > 0
+    ? `${auditCnt} rendered audit frames · ${Number(activeJob.keyframe_count || 0)} raw keyframes`
+    : `${dims}${Number(activeJob.keyframe_count || 0)} pixel-grid frames`;
   }
 
   // Privacy Blur QA Preview Gallery + Retry 1080p Render support if a render failed after edit_plan was received
@@ -1368,11 +1390,11 @@
    }
   }
 
-  // Saved Admin Files Modal Outputs
+  // Saved Admin Files Modal Outputs + Post-Render Audit Contact Sheet
   const outBox = document.getElementById('triggers-loom-outputs-box');
   const outList = document.getElementById('triggers-loom-outputs-list');
   const savedOuts = Array.isArray(activeJob.saved_vault_outputs) ? activeJob.saved_vault_outputs : [];
-  const showOuts = savedOuts.length > 0 && st === 'completed';
+  const showOuts = savedOuts.length > 0 && ['completed', 'awaiting_polish_plan'].includes(st);
   if (outBox) outBox.classList.toggle('hidden', !showOuts);
   if (outList && showOuts) {
    outList.innerHTML = savedOuts.map(item => {
@@ -1396,9 +1418,30 @@
    }).join('');
   }
 
-  // Keep polling smoothly while job is actively working or waiting for AI Studio handoff
-  if (['extracting', 'awaiting_plan', 'plan_received', 'rendering_qa', 'rendering_final'].includes(st)) {
-   scheduleLoomStudioPoll(st === 'awaiting_plan' ? 5000 : 2500);
+  const auditWrap = document.getElementById('triggers-loom-audit-preview-wrap');
+  const auditGrid = document.getElementById('triggers-loom-audit-preview-grid');
+  const auditSheets = Array.isArray(activeJob.audit_sheets) ? activeJob.audit_sheets : [];
+  const showAuditPreview = showOuts && auditSheets.length > 0;
+  if (auditWrap) auditWrap.classList.toggle('hidden', !showAuditPreview);
+  if (auditGrid && showAuditPreview) {
+   const safeJid = encodeURIComponent(String(activeJob.job_id || ''));
+   auditGrid.innerHTML = auditSheets.slice(0, 2).map(fname => {
+    const url = `/api/triggers/loom-studio/jobs/${safeJid}/preview/qa_final/${encodeURIComponent(fname)}`;
+    return `
+     <a href="${url}" target="_blank" rel="noopener noreferrer" class="group block rounded-lg overflow-hidden border border-slate-800 hover:border-violet-400/70 bg-slate-900 transition-colors">
+      <img src="${url}" alt="${escHtml(fname)}" loading="lazy" class="w-full h-32 object-cover group-hover:scale-[1.01] transition-transform">
+      <div class="px-2 py-1 text-[10px] font-mono text-slate-300 truncate">${escHtml(fname)} (click to zoom)</div>
+     </a>
+    `;
+   }).join('');
+  }
+
+  // Keep polling smoothly while job is actively working or waiting for AI Studio handoff (initial or polish)
+  if (['extracting', 'awaiting_plan', 'awaiting_polish_plan', 'plan_received', 'rendering_qa', 'rendering_final'].includes(st)) {
+   scheduleLoomStudioPoll((st === 'awaiting_plan' || st === 'awaiting_polish_plan') ? 5000 : 2500);
+  } else if (st === 'completed' && isPolishMode && activeJob.token_active) {
+   // Also gently poll while a post-render Polish token is active so submitting a refined plan updates automatically
+   scheduleLoomStudioPoll(6000);
   } else {
    clearLoomStudioPoll();
   }
@@ -1550,6 +1593,48 @@
   }
  }
 
+ async function prepareLoomStudioPolish() {
+  if (!_loomTrackedJobId) return;
+  const btn = document.getElementById('triggers-loom-polish-btn');
+  const fbEl = document.getElementById('triggers-loom-polish-feedback');
+  const modeEl = document.getElementById('triggers-loom-mode');
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+   btn.disabled = true;
+   btn.innerHTML = '<i class="fas fa-circle-notch fa-spin text-[11px]"></i><span>Auditing Rendered Video...</span>';
+  }
+  showLoomFeedback('info', 'Dispatching Pure-JSON Post-Render Audit to extract edited-video frames & generate a fresh Polish Magic Trigger...');
+  try {
+   const res = await fetch('/api/triggers/loom-studio/prepare-polish', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({
+     job_id: _loomTrackedJobId,
+     polish_feedback: fbEl ? String(fbEl.value || '').trim() : '',
+     mode: modeEl ? modeEl.value : '',
+    }),
+   });
+   const data = await _safeReadJsonResponse(res);
+   if (!res.ok || !data || data.status !== 'success') {
+    showLoomFeedback('error', (data && data.message) || `Polish audit failed (HTTP ${res.status}).`);
+    return;
+   }
+   showLoomFeedback('success', data.message || 'Post-Render Polish Audit dispatched! Your new 1-Line Polish Magic Trigger will appear above shortly.');
+   if (typeof showToast === 'function') showToast('Post-Render Polish Audit started!');
+   setTimeout(() => loadLoomStudioStatus(_loomTrackedJobId, true), 1500);
+   scheduleLoomStudioPoll(2500);
+   loadTriggersConfig(false);
+  } catch (err) {
+   showLoomFeedback('error', `Network error starting polish audit: ${err.message || err}`);
+  } finally {
+   if (btn) {
+    btn.disabled = false;
+    btn.innerHTML = origHtml;
+   }
+  }
+ }
+
  async function cancelLoomStudioJob() {
   if (!_loomTrackedJobId) return;
   try {
@@ -1572,6 +1657,7 @@
  window.loadTriggersConfig = loadTriggersConfig;
  window.loadLoomStudioStatus = loadLoomStudioStatus;
  window.prepareLoomStudioTrigger = prepareLoomStudioTrigger;
+ window.prepareLoomStudioPolish = prepareLoomStudioPolish;
  window.copyLoomStudioMagicTrigger = copyLoomStudioMagicTrigger;
  window.approveLoomStudioRender = approveLoomStudioRender;
  window.cancelLoomStudioJob = cancelLoomStudioJob;

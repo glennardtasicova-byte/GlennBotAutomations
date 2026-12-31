@@ -101,24 +101,25 @@ class TestLoomStudio(unittest.TestCase):
         self.assertTrue(wf_path.is_file(), "Bundled Loom Studio Pure JSON workflow must exist at repo root")
         wf = json.loads(wf_path.read_text(encoding="utf-8"))
 
-        self.assertEqual(wf.get("meta", {}).get("glennbot_workflow_version"), "1.0.0")
+        self.assertEqual(wf.get("meta", {}).get("glennbot_workflow_version"), "1.1.0")
         nodes = wf.get("nodes") or []
-        self.assertEqual(len(nodes), 11)
+        self.assertEqual(len(nodes), 14)
 
         webhook_nodes = [n for n in nodes if n.get("type") == "n8n-nodes-base.webhook"]
         self.assertEqual(len(webhook_nodes), 1)
         self.assertEqual(webhook_nodes[0]["parameters"]["path"], "trigger-loom-studio")
 
         if_nodes = [n for n in nodes if n.get("type") == "n8n-nodes-base.if"]
-        self.assertEqual(len(if_nodes), 2)
+        self.assertEqual(len(if_nodes), 3)
         for n in if_nodes:
             self.assertEqual(n.get("typeVersion"), 2)
             self.assertIsInstance(n["parameters"]["conditions"]["conditions"], list)
 
         http_nodes = [n for n in nodes if n.get("type") == "n8n-nodes-base.httpRequest"]
-        self.assertEqual(len(http_nodes), 4)
+        self.assertEqual(len(http_nodes), 5)
         urls = [n["parameters"]["url"] for n in http_nodes]
         self.assertTrue(any("/api/v1/loom-studio/extract-keyframes" in u for u in urls))
+        self.assertTrue(any("/api/v1/loom-studio/prepare-polish" in u for u in urls))
         self.assertTrue(any("/api/v1/loom-studio/render-qa" in u for u in urls))
         self.assertTrue(any("/api/v1/loom-studio/render-final" in u for u in urls))
         self.assertTrue(any("/api/v1/loom-studio/save-to-vault" in u for u in urls))
@@ -427,10 +428,15 @@ class TestLoomStudio(unittest.TestCase):
             calls.append(("save_vault", job_id, cleanup_temp))
             return {"status": "success", "job_id": job_id, "saved_count": 3, "saved_vault_outputs": []}
 
+        def _fake_polish(**kwargs):
+            calls.append(("prepare_polish", kwargs.get("job_id"), kwargs.get("polish_feedback")))
+            return {"status": "success", "job_id": kwargs.get("job_id"), "polish_round": 1, "audit_frame_count": 16, "magic_trigger": "LOOM_STUDIO_POLISH ..."}
+
         with patch("services.loom_studio.create_or_extract_loom_job_sync", side_effect=_fake_extract), \
              patch("services.loom_studio.render_loom_qa_previews_sync", side_effect=_fake_qa), \
              patch("services.loom_studio.render_loom_final_video_sync", side_effect=_fake_final), \
-             patch("services.loom_studio.save_loom_outputs_to_vault_sync", side_effect=_fake_save):
+             patch("services.loom_studio.save_loom_outputs_to_vault_sync", side_effect=_fake_save), \
+             patch("services.loom_studio.prepare_loom_polish_round_sync", side_effect=_fake_polish):
             # Branch 1: action=prepare
             res1 = ar._execute_n8n_workflow_json_natively(
                 raw_wf,
@@ -471,8 +477,18 @@ class TestLoomStudio(unittest.TestCase):
             )
             self.assertEqual(res4.get("status"), "success")
 
+            # Branch 5: action=prepare_polish (-> prepare_polish)
+            res5 = ar._execute_n8n_workflow_json_natively(
+                raw_wf,
+                "trigger.loom_studio",
+                {"action": "prepare_polish", "job_id": "loom_fp_1", "polish_feedback": "Fix tab bleed at 1:20"},
+                is_test_run=False,
+                workflow_id="wf_loom_test",
+            )
+            self.assertEqual(res5.get("status"), "success")
+
         stages = [c[0] for c in calls]
-        self.assertEqual(stages, ["extract", "render_qa", "render_final", "save_vault", "render_final", "save_vault"])
+        self.assertEqual(stages, ["extract", "render_qa", "render_final", "save_vault", "render_final", "save_vault", "prepare_polish"])
 
     def test_render_final_auto_rehydrates_missing_raw_video_from_vault(self):
         jid = "loom_test_rehydrate_01"
@@ -516,6 +532,61 @@ class TestLoomStudio(unittest.TestCase):
                     self.assertEqual(res["status"], "success")
                     self.assertEqual(seen_raw_exists.get("raw_bytes"), b"REHYDRATED_MP4")
                     self.assertTrue(seen_raw_exists.get("plan_exists"))
+                finally:
+                    with jm._LOOM_JOBS_LOCK:
+                        jm._LOOM_JOBS.pop(jid, None)
+
+    def test_prepare_polish_round_builds_polish_handoff_payload(self):
+        jid = "loom_test_polish_01"
+        plan = _make_valid_edit_plan()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            with patch.object(jm, "_LOOM_TMP_ROOT", tmp_path), patch.object(jm, "_persist_jobs_locked"):
+                job_dir = tmp_path / jid
+                audit_dir = job_dir / "05_working_files" / "qa_final"
+                inspect_dir = job_dir / "05_working_files" / "inspect"
+                audit_dir.mkdir(parents=True, exist_ok=True)
+                inspect_dir.mkdir(parents=True, exist_ok=True)
+                (audit_dir / "audit_sheet_01.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+                (audit_dir / "audit_01_003.00s.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+                (inspect_dir / "inspect_sheet_1.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+                (inspect_dir / "frame_001_000.50s.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+                with jm._LOOM_JOBS_LOCK:
+                    jm._LOOM_JOBS_LOADED = True
+                    jm._LOOM_JOBS[jid] = {
+                        "job_id": jid,
+                        "source_file_id": "file_raw_1",
+                        "source_filename": "SYS01.mp4",
+                        "edited_video_file_id": "file_ed_1",
+                        "edited_video_filename": "SYS01_Polished.mp4",
+                        "edit_plan": plan,
+                        "video_info": {"width": 1280, "height": 720, "duration_sec": 518.0},
+                        "public_base_url": "https://app.glennardtasico.com",
+                        "logs": [],
+                    }
+                try:
+                    deps_ok = {"ready_for_extract": True, "ready_for_render": True, "missing_extract": [], "missing_render": []}
+                    with patch.object(jm, "check_loom_studio_runtime_deps", return_value=deps_ok):
+                        res = jm.prepare_loom_polish_round_sync(
+                            job_id=jid,
+                            polish_feedback="Replace AI Studio tab clip at 1:20 and hide bottom-left popup",
+                            public_base_url="https://app.glennardtasico.com",
+                        )
+                    self.assertEqual(res["status"], "success")
+                    self.assertEqual(res["polish_round"], 1)
+                    self.assertIn("LOOM_STUDIO_POLISH", res["magic_trigger"])
+
+                    with jm._LOOM_JOBS_LOCK:
+                        tok = jm._LOOM_JOBS[jid]["handoff_token"]
+                    handoff, code = jm.get_loom_handoff_payload_sync(jid, tok, "https://app.glennardtasico.com")
+                    self.assertEqual(code, 200)
+                    self.assertEqual(handoff["handoff_mode"], "polish")
+                    self.assertEqual(handoff["polish_round"], 1)
+                    self.assertIn("previous_edit_plan", handoff)
+                    self.assertEqual(len(handoff["rendered_audit_sheet_urls"]), 1)
+                    self.assertIn("/audit/audit_sheet_01.png", handoff["rendered_audit_sheet_urls"][0])
+                    self.assertIn("POST-RENDER POLISH ROUND #1", handoff["agent_instructions"])
                 finally:
                     with jm._LOOM_JOBS_LOCK:
                         jm._LOOM_JOBS.pop(jid, None)

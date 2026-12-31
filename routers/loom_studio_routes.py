@@ -46,6 +46,7 @@ from services.loom_studio import (
     render_loom_qa_previews_sync,
     resolve_safe_job_media_path,
     save_loom_outputs_to_vault_sync,
+    prepare_loom_polish_round_sync,
     submit_loom_edit_plan_sync,
     verify_loom_handoff_token,
 )
@@ -322,6 +323,69 @@ async def api_triggers_loom_studio_approve_render(request: Request):
     return JSONResponse(payload, status_code=code)
 
 
+@router.post("/api/triggers/loom-studio/prepare-polish")
+async def api_triggers_loom_studio_prepare_polish(request: Request):
+    """Admin-only trigger: dispatches Pure JSON workflow `action=prepare_polish` to audit rendered video and mint a new 1-Line Polish Magic Trigger."""
+    deny = _require_triggers_admin(request)
+    if deny is not None:
+        return deny
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    job_id = str((body or {}).get("job_id") or "").strip()
+    if not job_id:
+        return JSONResponse({"status": "error", "message": "job_id is required."}, status_code=400)
+
+    polish_feedback = str((body or {}).get("polish_feedback") or "").strip()[:2000]
+    mode = str((body or {}).get("mode") or "").strip().lower()
+    public_origin = _resolve_public_origin(request)
+
+    def _dispatch():
+        wf_status = _find_loom_studio_workflow_status_sync()
+        if not wf_status.get("active"):
+            return 409, {
+                "status": "error",
+                "workflow_paused": True,
+                "message": "Loom Studio Pure JSON workflow is currently Paused in Automations Modal. Activate it before preparing a polish pass.",
+            }
+        job = get_loom_studio_job(job_id, include_token=False)
+        if not job:
+            return 404, {"status": "error", "message": f"Loom Studio job '{job_id}' not found."}
+
+        run_id = f"trig_loom_polish_{uuid.uuid4().hex[:8]}"
+        event_payload = {
+            "trigger_run_id": run_id,
+            "action": "prepare_polish",
+            "job_id": job_id,
+            "source_filename": job.get("source_filename") or "",
+            "polish_feedback": polish_feedback,
+            "mode": mode,
+            "public_base_url": public_origin,
+            "triggered_by": TRIGGERS_ADMIN_EMAIL,
+            "triggered_at": datetime.now(MANILA_TZ).isoformat(),
+        }
+        _record_trigger_run(
+            run_id=run_id,
+            workflow_name=wf_status.get("workflow_name") or "Loom Studio",
+            mode_label="prepare_polish",
+            target_summary=str(job.get("source_filename") or job_id),
+        )
+        from routers.internal_api_routes import _dispatch_outbound_n8n_webhook_async
+        _dispatch_outbound_n8n_webhook_async(LOOM_STUDIO_TRIGGER_EVENT, event_payload)
+
+        return 200, {
+            "status": "success",
+            "job_id": job_id,
+            "trigger_run_id": run_id,
+            "action": "prepare_polish",
+            "message": f"Dispatched Pure-JSON Post-Render Audit for '{job_id}'. Generating a fresh 1-Line Polish Magic Trigger...",
+        }
+
+    code, payload = await run_in_threadpool(_dispatch)
+    return JSONResponse(payload, status_code=code)
+
+
 @router.post("/api/triggers/loom-studio/jobs/{job_id}/cancel")
 async def api_triggers_loom_studio_cancel(job_id: str, request: Request):
     deny = _require_triggers_admin(request)
@@ -418,6 +482,29 @@ async def api_v1_loom_save_to_vault(request: Request):
     return JSONResponse(res, status_code=int(res.get("http_status") or (200 if res.get("status") == "success" else 400)))
 
 
+@router.post("/api/v1/loom-studio/prepare-polish")
+async def api_v1_loom_prepare_polish(request: Request):
+    deny = _require_v1_key_or_triggers_admin(request)
+    if deny is not None:
+        return deny
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse({"status": "error", "message": "Invalid JSON body."}, status_code=400)
+    public_origin = str(body.get("public_base_url") or _resolve_public_origin(request)).strip()
+    res = await run_in_threadpool(
+        lambda: prepare_loom_polish_round_sync(
+            job_id=str(body.get("job_id") or "").strip(),
+            polish_feedback=str(body.get("polish_feedback") or ""),
+            mode=str(body.get("mode") or ""),
+            public_base_url=public_origin,
+        )
+    )
+    return JSONResponse(res, status_code=int(res.get("http_status") or (200 if res.get("status") == "success" else 400)))
+
+
 # ==============================================================================
 # AI STUDIO SCOPED HANDOFF ROUTES (Expiring Single-Job Token Auth)
 # ==============================================================================
@@ -449,6 +536,19 @@ async def api_v1_loom_handoff_keyframe(job_id: str, filename: str, request: Requ
     img_path = await run_in_threadpool(lambda: resolve_safe_job_media_path(job_id, "keyframes", filename))
     if not img_path:
         return JSONResponse({"status": "error", "message": "Keyframe image not found."}, status_code=404)
+    ctype = mimetypes.guess_type(img_path.name)[0] or "image/png"
+    return FileResponse(path=str(img_path), media_type=ctype)
+
+
+@router.get("/api/v1/loom-studio/handoff/{job_id}/audit/{filename}")
+async def api_v1_loom_handoff_audit_frame(job_id: str, filename: str, request: Request, token: str = ""):
+    tok = _extract_handoff_token(request, token)
+    _, err, code = await run_in_threadpool(lambda: verify_loom_handoff_token(job_id, tok))
+    if err:
+        return JSONResponse({"status": "error", "message": err}, status_code=code)
+    img_path = await run_in_threadpool(lambda: resolve_safe_job_media_path(job_id, "qa_final", filename))
+    if not img_path:
+        return JSONResponse({"status": "error", "message": "Audit image not found."}, status_code=404)
     ctype = mimetypes.guess_type(img_path.name)[0] or "image/png"
     return FileResponse(path=str(img_path), media_type=ctype)
 

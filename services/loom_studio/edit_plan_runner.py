@@ -538,12 +538,36 @@ def get_edit_plan_schema_guide() -> Dict[str, Any]:
     }
 
 
-def get_loom_agent_instructions(job_id: str, submit_plan_url: str) -> str:
+def get_loom_agent_instructions(
+    job_id: str,
+    submit_plan_url: str,
+    handoff_mode: str = "initial",
+    polish_round: int = 0,
+    polish_feedback: str = "",
+) -> str:
+    quality_rules = (
+        "QUALITY GUARDRAILS (CRITICAL): "
+        "(a) NEVER let a clip's src_start..src_end bleed into unintended tab switches, AI Studio chat windows, OS file dialogs, or blank loading screens—verify BOTH start and end frames against the raw keyframes. "
+        "(b) NEVER cut off important UI columns/buttons with aggressive zoom: keep wide dashboards/tables at z0=1.0, z1=1.03..1.08 centered (fx=0.50, fy=0.50); only zoom >1.12 on small centered modals. "
+        "(c) Blur or crop out distracting floating extension popups (such as IDM 'Download audio from this page' bars in the bottom-left), browser bookmarks/address bars, and ALL visible PII (emails, phone numbers, API keys, private tabs). "
+        "(d) Ensure every chapter's narration matches what is ACTUALLY visible on screen during that exact clip window, and avoid placing lower-third overlays over critical bottom progress bars."
+    )
+    if str(handoff_mode or "").strip().lower() == "polish":
+        fb_clause = f" USER POLISH NOTES: '{polish_feedback}'." if str(polish_feedback or "").strip() else ""
+        return (
+            f"You are running POST-RENDER POLISH ROUND #{max(1, int(polish_round or 1))} for GlennBot Loom Studio Job '{job_id}'.{fb_clause} "
+            "1) FIRST inspect `rendered_audit_sheet_urls` and `rendered_audit_frame_urls` (extracted directly from the finished 1080p edited video) alongside `previous_edit_plan`. "
+            "2) List every visual/editorial flaw you spot in the rendered output: wrong clip/tab bleed (e.g. showing AI Studio or blank screens instead of the narrated feature), clipped sidebars/buttons from bad crop or over-zoom, visible extension popups (like 'Download audio from this page'), missed PII blurs, or narration/visual mismatch. "
+            "3) Inspect the original raw video `contact_sheet_urls` and `keyframe_urls` (100px cyan pixel rulers) to find exact clean replacement timestamps (`src_start`/`src_end`), tighter blur boxes, and balanced `crop_presets` / `zoom` settings. "
+            f"4) {quality_rules} "
+            f"5) POST your refined `edit_plan` JSON ({{\"edit_plan\": {{...}}}}) to {submit_plan_url} so GlennBot's Pure JSON workflow re-renders the polished 1080p video."
+        )
     return (
         f"You are directing GlennBot Loom Studio Job '{job_id}'. "
-        "1) Inspect the extracted pixel-grid keyframe images (each image has 100px cyan X/Y rulers in original source pixels and timestamp labels). "
-        "2) Detect ALL visible PII/sensitive regions (emails, phone numbers, API keys, passwords, private URLs) and map exact BlurBox {x, y, w, h, start_src_t, end_src_t} coordinates in original source pixels. "
-        "3) Author a tight, punchy studio edit_plan.json with an intro chapter, 2-5 demo chapters with aligned narration beats, micro-clips (src_start -> src_end), subtle zooms (fx, fy in 0.0-1.0), lower thirds, and an outro chapter. "
-        f"4) POST your edit_plan JSON payload ({{\"edit_plan\": {{...}}}}) directly to {submit_plan_url}. "
-        "Zero .py files are needed—GlennBot's Pure JSON workflow and shared loom_engine.py will handle QA previews, 1080p rendering, and saving final outputs straight into the Admin Files Modal."
+        "1) Inspect the extracted pixel-grid keyframe images (`contact_sheet_urls` + `keyframe_urls`, each with 100px cyan X/Y rulers in original source pixels and timestamp labels). "
+        "2) Detect ALL visible PII/sensitive regions (emails, phone numbers, API keys, passwords, private URLs) and floating extension popups, mapping exact BlurBox {x, y, w, h, start_src_t, end_src_t} coordinates in original source pixels. "
+        "3) Author a tight, punchy studio edit_plan.json with an intro chapter, 2-5 demo chapters with aligned narration beats, micro-clips (src_start -> src_end), balanced zooms, lower thirds, and an outro chapter. "
+        f"4) {quality_rules} "
+        f"5) POST your edit_plan JSON payload ({{\"edit_plan\": {{...}}}}) directly to {submit_plan_url}. "
+        "Zero .py files are needed—GlennBot's Pure JSON workflow and shared loom_engine.py will handle QA previews, 1080p rendering, post-render audit, and saving final outputs straight into the Admin Files Modal."
     )

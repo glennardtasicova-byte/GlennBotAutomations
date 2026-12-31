@@ -517,10 +517,10 @@
         <div id="triggers-loom-progress-bar" class="h-full bg-gradient-to-r from-violet-400 to-gb-cyan transition-all duration-300" style="width: 0%;"></div>
        </div>
 
-       <!-- 1-LINE MAGIC TRIGGER COPY BOX -->
+       <!-- 1-LINE MAGIC TRIGGER COPY BOX (INITIAL OR POST-RENDER POLISH) -->
        <div id="triggers-loom-magic-box" class="hidden p-3.5 rounded-lg bg-slate-950/90 border border-violet-500/40 space-y-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
-         <label for="triggers-loom-magic-input" class="text-xs font-semibold text-violet-200">
+         <label for="triggers-loom-magic-input" id="triggers-loom-magic-title" class="text-xs font-semibold text-violet-200">
           <i class="fas fa-terminal text-[11px] mr-1.5 text-violet-400"></i>1-Line Magic Trigger for AI Studio (Single-Job Expiring Token)
          </label>
          <span id="triggers-loom-keyframes-count" class="text-[11px] font-mono text-slate-400"></span>
@@ -532,7 +532,7 @@
           <span>Copy Magic Trigger</span>
          </button>
         </div>
-        <p class="text-[11px] text-slate-400">Paste this single line into any new or active AI Studio chat. AI Studio will fetch the keyframes, plan cuts &amp; privacy blurs, and push <code class="font-mono text-slate-300">edit_plan.json</code> straight back to this workflow.</p>
+        <p id="triggers-loom-magic-desc" class="text-[11px] text-slate-400">Paste this single line into any new or active AI Studio chat. AI Studio will fetch the keyframes, plan cuts &amp; privacy blurs, and push <code class="font-mono text-slate-300">edit_plan.json</code> straight back to this workflow.</p>
        </div>
 
        <!-- PRIVACY BLUR QA GALLERY + APPROVE RENDER BUTTON -->
@@ -550,13 +550,32 @@
         <div id="triggers-loom-qa-grid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5"></div>
        </div>
 
-       <!-- COMPLETED OUTPUTS IN ADMIN FILES MODAL -->
-       <div id="triggers-loom-outputs-box" class="hidden p-3.5 rounded-lg bg-emerald-950/25 border border-emerald-500/40 space-y-2.5">
+       <!-- COMPLETED OUTPUTS IN ADMIN FILES MODAL + POST-RENDER AI POLISH LOOP -->
+       <div id="triggers-loom-outputs-box" class="hidden p-3.5 rounded-lg bg-emerald-950/25 border border-emerald-500/40 space-y-3">
         <div class="flex items-center justify-between gap-2">
          <div class="text-xs font-semibold text-emerald-300"><i class="fas fa-folder-open mr-1.5"></i>Saved to Admin Files Modal</div>
          <button type="button" onclick="if(typeof switchTab==='function') switchTab('files');" class="text-[11px] text-gb-cyan hover:text-cyan-300 font-medium cursor-pointer">Open Files Modal →</button>
         </div>
         <div id="triggers-loom-outputs-list" class="divide-y divide-slate-800/80 border border-slate-800 rounded-lg bg-slate-950/70 text-xs"></div>
+
+        <!-- POST-RENDER SELF-AUDIT & POLISH LOOP -->
+        <div id="triggers-loom-polish-panel" class="pt-3 border-t border-slate-800/90 space-y-2.5">
+         <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+           <div class="text-xs font-semibold text-violet-200"><i class="fas fa-sparkles text-[11px] mr-1.5 text-violet-400"></i>Post-Render AI Polish Loop</div>
+           <p class="text-[11px] text-slate-400 mt-0.5">Not happy with a clip, crop, blur, or popup? Add optional notes and generate a fresh Polish Magic Trigger so AI Studio re-reads the rendered video and refines <code class="font-mono text-slate-300">edit_plan.json</code>.</p>
+          </div>
+          <button type="button" id="triggers-loom-polish-btn" onclick="prepareLoomStudioPolish()" class="px-3.5 py-2 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/50 text-violet-200 font-semibold text-xs whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5">
+           <i class="fas fa-wand-magic-sparkles text-[11px]"></i>
+           <span>Generate Polish Magic Trigger</span>
+          </button>
+         </div>
+         <textarea id="triggers-loom-polish-feedback" rows="2" placeholder="Optional polish notes for AI Studio (e.g. 'Replace the clip at 1:20 showing AI Studio tab with the actual live Reels post, hide bottom-left Download audio popup, widen crop on Step 2')" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 placeholder-slate-500 leading-relaxed focus:outline-none focus:border-violet-400 resize-y"></textarea>
+         <div id="triggers-loom-audit-preview-wrap" class="hidden space-y-1.5">
+          <div class="text-[11px] text-slate-400">Rendered Video Audit Contact Sheet (click to inspect full size):</div>
+          <div id="triggers-loom-audit-preview-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+         </div>
+        </div>
        </div>
       </div>
      </div>
