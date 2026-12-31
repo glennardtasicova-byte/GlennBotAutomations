@@ -322,6 +322,7 @@ def generate_voiceovers_and_timeline(
     vo_dir: Path,
     voice: str = DEFAULT_VOICE,
     voice_rate: str = DEFAULT_VOICE_RATE,
+    allow_overlap: bool = True,
 ) -> Dict:
     vo_dir.mkdir(parents=True, exist_ok=True)
     print("\n[1/6] Generating edge-tts voiceovers & computing exact beat timeline...", flush=True)
@@ -425,12 +426,13 @@ def generate_voiceovers_and_timeline(
         })
         print(f"  Chapter {ch.ch_id}: start={ch_global_start:.2f}s, dur={ch_dur:.2f}s ({ch_frames}f)", flush=True)
 
-        if ci < len(chapters) - 1:
+        if allow_overlap and ci < len(chapters) - 1:
             global_cursor = ch_global_start + ch_dur - chapters[ci + 1].xfade_dur
         else:
             global_cursor = ch_global_start + ch_dur
 
     timeline["total_dur"] = global_cursor
+    timeline["allow_overlap"] = bool(allow_overlap)
     print(f"  ==> Total exact timeline duration: {global_cursor:.2f}s ({int(global_cursor//60)}:{global_cursor%60:05.2f})", flush=True)
 
     total_samples = int(math.ceil(global_cursor * SR))
@@ -458,35 +460,40 @@ def generate_voiceovers_and_timeline(
     return timeline
 
 
-def run_whisper_alignment(vo_master: Path, vo_dir: Path, words: List[Dict]) -> List[Dict]:
+def run_whisper_alignment(vo_master: Path, vo_dir: Path, words: List[Dict], low_ram: bool = False) -> List[Dict]:
     """Decode audio via FFmpeg f32le PCM pipe into faster-whisper (avoids pyav metadata_errors)."""
-    whisper_json = vo_dir / "whisper_words.json"
+    whisper_json = vo_dir / ("whisper_words_lowram.json" if low_ram else "whisper_words.json")
     if whisper_json.exists():
         w_words = json.loads(whisper_json.read_text(encoding="utf-8"))
         print(f"  Reusing cached faster-whisper alignment ({len(w_words)} words)", flush=True)
     else:
-        print("  Running local faster-whisper (base.en, word_timestamps=True)...", flush=True)
-        p = subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", str(vo_master), "-f", "f32le", "-ac", "1", "-ar", "16000", "-"],
-            capture_output=True,
-            check=True,
-        )
-        audio_np = np.frombuffer(p.stdout, dtype=np.float32)
-        model = WhisperModel("base.en", device="cpu", compute_type="int8")
-        segs, _ = model.transcribe(audio_np, word_timestamps=True, vad_filter=False)
-        w_words = []
-        for s in segs:
-            if s.words:
-                for ww in s.words:
-                    tok = ww.word.strip()
-                    if tok:
-                        w_words.append({"start": float(ww.start), "end": float(ww.end), "text": tok})
-        whisper_json.write_text(json.dumps(w_words, indent=2), encoding="utf-8")
-        print(f"  faster-whisper extracted {len(w_words)} word timestamps.", flush=True)
-        del segs
-        del model
-        del audio_np
-        gc.collect()
+        model_name = "tiny.en" if low_ram else "base.en"
+        print(f"  Running local faster-whisper ({model_name}, word_timestamps=True)...", flush=True)
+        try:
+            p = subprocess.run(
+                ["ffmpeg", "-v", "error", "-i", str(vo_master), "-f", "f32le", "-ac", "1", "-ar", "16000", "-"],
+                capture_output=True,
+                check=True,
+            )
+            audio_np = np.frombuffer(p.stdout, dtype=np.float32)
+            model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=1 if low_ram else 4)
+            segs, _ = model.transcribe(audio_np, word_timestamps=True, vad_filter=False)
+            w_words = []
+            for s in segs:
+                if s.words:
+                    for ww in s.words:
+                        tok = ww.word.strip()
+                        if tok:
+                            w_words.append({"start": float(ww.start), "end": float(ww.end), "text": tok})
+            whisper_json.write_text(json.dumps(w_words, indent=2), encoding="utf-8")
+            print(f"  faster-whisper extracted {len(w_words)} word timestamps.", flush=True)
+            del segs
+            del model
+            del audio_np
+            gc.collect()
+        except Exception as exc:
+            print(f"  faster-whisper skipped ({exc}); using exact Edge-TTS WordBoundary timestamps.", flush=True)
+            return [dict(w) for w in words]
 
     def _norm(s: str) -> str:
         return re.sub(r"[^a-z0-9]", "", s.lower())
@@ -628,9 +635,10 @@ def generate_ass_and_srt_captions(
     ass_path: Path,
     srt_path: Path,
     config: ProjectConfig,
+    low_ram: bool = False,
 ) -> None:
     print(f"[2/6] Aligning with faster-whisper & generating .ass + .srt captions -> {ass_path.name}", flush=True)
-    aligned = run_whisper_alignment(Path(timeline["vo_master"]), vo_dir, timeline["words"])
+    aligned = run_whisper_alignment(Path(timeline["vo_master"]), vo_dir, timeline["words"], low_ram=low_ram)
     if config.custom_token_normalizer is not None:
         words = config.custom_token_normalizer(aligned)
     else:
@@ -700,6 +708,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     ass_lines = [header]
     srt_blocks: List[str] = []
+    caption_events: List[Dict] = []
     CYAN_TAG = r"{\c&H00FFF000&}"
     WHITE_TAG = r"{\c&H00FCFAF8&}"
 
@@ -711,6 +720,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             ph_end = ph_start + 0.10
         srt_text = " ".join(tok["text"] for tok in ph)
         srt_blocks.append(f"{pi + 1}\n{_fmt_srt_time(ph_start)} --> {_fmt_srt_time(ph_end)}\n{srt_text}\n")
+        phrase_words = [token["text"] for token in ph]
 
         for wi, w in enumerate(ph):
             ev_start = w["start"]
@@ -723,7 +733,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 parts.append(f"{CYAN_TAG}{txt}{WHITE_TAG}" if j == wi else txt)
             rendered = "  " + " ".join(parts) + "  "
             ass_lines.append(f"Dialogue: 0,{_fmt_ass_time(ev_start)},{_fmt_ass_time(ev_end)},Default,,0,0,0,,{rendered}\n")
+            caption_events.append({
+                "start": float(ev_start),
+                "end": float(ev_end),
+                "words": phrase_words,
+                "active_idx": wi,
+            })
 
+    timeline["caption_events"] = caption_events
     ass_path.parent.mkdir(parents=True, exist_ok=True)
     srt_path.parent.mkdir(parents=True, exist_ok=True)
     ass_path.write_text("".join(ass_lines), encoding="utf-8-sig")
@@ -1415,9 +1432,22 @@ def overlay_lower_third(frame_bgr: np.ndarray, l3_bgr: np.ndarray, l3_a: np.ndar
     alpha_blit(frame_bgr, l3_bgr, l3_a, x, base_y, op)
 
 
-def _open_ffmpeg_writer(out_mp4: Path, crf: int = 16) -> subprocess.Popen:
-    return subprocess.Popen(
-        [
+def _open_ffmpeg_writer(out_mp4: Path, crf: int = 16, low_ram: bool = False) -> subprocess.Popen:
+    if low_ram:
+        # Ultra-low-RAM single-pass profile (<35MB FFmpeg RAM at 1920x1080) for 1GB VPS
+        cmd = [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "rawvideo", "-vcodec", "rawvideo",
+            "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", str(FPS),
+            "-i", "-",
+            "-threads", "1",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+            "-profile:v", "main", "-level", "4.1", "-pix_fmt", "yuv420p",
+            "-x264-params", "rc-lookahead=0:ref=1:bframes=0:sync-lookahead=0",
+            str(out_mp4),
+        ]
+    else:
+        cmd = [
             "ffmpeg", "-y", "-v", "error",
             "-f", "rawvideo", "-vcodec", "rawvideo",
             "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", str(FPS),
@@ -1426,9 +1456,84 @@ def _open_ffmpeg_writer(out_mp4: Path, crf: int = 16) -> subprocess.Popen:
             "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
             "-x264-params", "rc-lookahead=10:ref=1:bframes=2:sync-lookahead=0",
             str(out_mp4),
-        ],
-        stdin=subprocess.PIPE,
-    )
+        ]
+    return subprocess.Popen(cmd, stdin=subprocess.PIPE)
+
+
+class KaraokeCaptionOverlay:
+    """Zero-libass Pillow karaoke caption renderer (~0.4MB RAM cache) for 1GB VPS single-pass baking."""
+
+    def __init__(self, events: List[Dict]):
+        self.events = events or []
+        self.font = load_font("bold", 40)
+        self._cursor = 0
+        self._cached_idx = -1
+        self._cached_item: Optional[Tuple[int, int, np.ndarray, np.ndarray]] = None
+        self._dummy_draw = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+
+    def _render_event(self, ev: Dict) -> Tuple[int, int, np.ndarray, np.ndarray]:
+        words = ev.get("words") or []
+        active_idx = int(ev.get("active_idx", -1))
+        sp_w = int(self._dummy_draw.textlength(" ", font=self.font))
+        word_widths = [int(math.ceil(self._dummy_draw.textlength(w, font=self.font))) for w in words]
+        total_txt_w = sum(word_widths) + sp_w * max(0, len(words) - 1)
+        pad_x, pad_y = 26, 14
+        pill_w = min(OUT_W - 120, total_txt_w + pad_x * 2)
+        pill_h = 68
+        img = Image.new("RGBA", (pill_w, pill_h), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(img)
+        dr.rounded_rectangle([0, 0, pill_w - 1, pill_h - 1], radius=14, fill=(5, 11, 20, 212), outline=(0, 240, 255, 70), width=1)
+        cur_x = max(pad_x, (pill_w - total_txt_w) // 2)
+        ty = (pill_h - 42) // 2 - 2
+        for idx, (w_txt, ww) in enumerate(zip(words, word_widths)):
+            color = (0, 240, 255, 255) if idx == active_idx else (248, 250, 252, 255)
+            dr.text((cur_x, ty), w_txt, font=self.font, fill=color)
+            cur_x += ww + sp_w
+        bgr, alpha = _rgba_to_bgr_alpha(img)
+        bx = max(40, (OUT_W - pill_w) // 2)
+        by = OUT_H - pill_h - 38
+        return (bx, by, bgr, alpha)
+
+    def blit(self, frame_bgr: np.ndarray, global_t: float) -> None:
+        evs = self.events
+        n = len(evs)
+        if n == 0:
+            return
+        idx = self._cursor
+        if idx >= n or evs[idx]["start"] > global_t:
+            idx = 0
+        while idx < n and evs[idx]["end"] < global_t:
+            idx += 1
+        self._cursor = idx
+        if idx >= n:
+            return
+        ev = evs[idx]
+        if not (ev["start"] <= global_t <= ev["end"]):
+            return
+        if self._cached_idx != idx:
+            self._cached_idx = idx
+            self._cached_item = self._render_event(ev)
+        if self._cached_item is not None:
+            bx, by, bgr, alpha = self._cached_item
+            alpha_blit(frame_bgr, bgr, alpha, bx, by, 1.0)
+
+
+def _apply_chapter_edge_fade(
+    frame_bgr: np.ndarray,
+    fi: int,
+    total_frames: int,
+    fade_in_frames: int = 0,
+    fade_out_frames: int = 0,
+) -> np.ndarray:
+    gain = 1.0
+    if fade_in_frames > 0 and fi < fade_in_frames:
+        gain = min(gain, (fi + 1) / (fade_in_frames + 1))
+    if fade_out_frames > 0 and fi >= total_frames - fade_out_frames:
+        rem = max(0, total_frames - 1 - fi)
+        gain = min(gain, (rem + 1) / (fade_out_frames + 1))
+    if gain < 0.999:
+        return cv2.convertScaleAbs(frame_bgr, alpha=max(0.05, gain), beta=0)
+    return frame_bgr
 
 
 def render_intro_or_outro_frame(
@@ -1518,18 +1623,29 @@ def render_intro_outro_chapter(
     cover_canvas: np.ndarray,
     badge_pil: Image.Image,
     layers: Dict,
+    caption_overlay: Optional[KaraokeCaptionOverlay] = None,
+    low_ram: bool = False,
+    fade_in_frames: int = 0,
+    fade_out_frames: int = 0,
 ) -> None:
     print(f"  Rendering {ch.ch_id} ({ch.kind}, {ch_tl['dur']:.2f}s / {ch_tl['frames']}f)...", flush=True)
     steady_badge = _rgba_to_bgr_alpha(badge_pil)
-    proc = _open_ffmpeg_writer(out_mp4)
+    proc = _open_ffmpeg_writer(out_mp4, low_ram=low_ram)
     assert proc.stdin is not None
     dur = ch_tl["dur"]
-    for fi in range(ch_tl["frames"]):
+    total_f = ch_tl["frames"]
+    g_start = float(ch_tl.get("global_start", 0.0))
+    for fi in range(total_f):
         frame = render_intro_or_outro_frame(ch.kind, fi / FPS, dur, cover_canvas, badge_pil, layers, steady_badge)
+        if caption_overlay is not None:
+            caption_overlay.blit(frame, g_start + fi / FPS)
+        if fade_in_frames > 0 or fade_out_frames > 0:
+            frame = _apply_chapter_edge_fade(frame, fi, total_f, fade_in_frames, fade_out_frames)
         proc.stdin.write(frame.tobytes())
     proc.stdin.close()
-    if proc.wait() != 0:
-        raise RuntimeError(f"FFmpeg encode failed for {ch.ch_id}")
+    rc = proc.wait()
+    if rc != 0:
+        raise RuntimeError(f"FFmpeg encode failed for {ch.ch_id} (exit code {rc})")
 
 
 def render_demo_chapter(
@@ -1541,12 +1657,17 @@ def render_demo_chapter(
     wm_bgr: np.ndarray,
     wm_a: np.ndarray,
     pill_cache: Dict,
+    caption_overlay: Optional[KaraokeCaptionOverlay] = None,
+    low_ram: bool = False,
+    fade_in_frames: int = 0,
+    fade_out_frames: int = 0,
 ) -> None:
     print(f"  Rendering {ch.ch_id} ({ch_tl['dur']:.2f}s / {ch_tl['frames']}f)...", flush=True)
     t0 = time.time()
     has_l3 = bool(ch.lower_third_title)
     l3_bgr, l3_a = build_lower_third_asset(ch.lower_third_title or "", ch.lower_third_sub or "") if has_l3 else (None, None)
     dissolve_frames = int(round(ch.micro_dissolve_dur * FPS))
+    g_start = float(ch_tl.get("global_start", 0.0))
 
     flat_clips: List[Tuple[MicroClip, float]] = []
     for beat, b_tl in zip(ch.beats, ch_tl["beats"]):
@@ -1581,12 +1702,12 @@ def render_demo_chapter(
             if mc.frame_filter is not None:
                 raw = mc.frame_filter(raw, src_t)
             blurred = apply_privacy_blurs(raw, mc.blurs, src_t)
-            if len(blur_cache) > 8:
+            if len(blur_cache) > (3 if low_ram else 8):
                 blur_cache.clear()
             blur_cache[ckey] = blurred
         return compose_studio_frame(blurred, mc, u, chrome_map, wm_bgr, wm_a, pill_cache)
 
-    proc = _open_ffmpeg_writer(out_mp4)
+    proc = _open_ffmpeg_writer(out_mp4, low_ram=low_ram)
     assert proc.stdin is not None
     global_fi = 0
     for si, (mc, _) in enumerate(flat_clips):
@@ -1602,6 +1723,10 @@ def render_demo_chapter(
             else:
                 if has_l3 and l3_bgr is not None and l3_a is not None:
                     overlay_lower_third(frame, l3_bgr, l3_a, global_fi / FPS, ch.l3_start, ch.l3_hold)
+                if caption_overlay is not None:
+                    caption_overlay.blit(frame, g_start + global_fi / FPS)
+                if fade_in_frames > 0 or fade_out_frames > 0:
+                    frame = _apply_chapter_edge_fade(frame, global_fi, total_frames, fade_in_frames, fade_out_frames)
                 proc.stdin.write(frame.tobytes())
             global_fi += 1
 
@@ -1613,11 +1738,18 @@ def render_demo_chapter(
                 blended = cv2.addWeighted(cur_frame, 1.0 - alpha, next_frame, alpha, 0.0)
                 if has_l3 and l3_bgr is not None and l3_a is not None:
                     overlay_lower_third(blended, l3_bgr, l3_a, gfi / FPS, ch.l3_start, ch.l3_hold)
+                if caption_overlay is not None:
+                    caption_overlay.blit(blended, g_start + gfi / FPS)
+                if fade_in_frames > 0 or fade_out_frames > 0:
+                    blended = _apply_chapter_edge_fade(blended, gfi, total_frames, fade_in_frames, fade_out_frames)
                 proc.stdin.write(blended.tobytes())
 
+    blur_cache.clear()
     proc.stdin.close()
-    if proc.wait() != 0:
-        raise RuntimeError(f"FFmpeg encode failed for {ch.ch_id}")
+    rc = proc.wait()
+    if rc != 0:
+        raise RuntimeError(f"FFmpeg encode failed for {ch.ch_id} (exit code {rc})")
+    gc.collect()
     print(f"    -> Finished {ch.ch_id} in {time.time() - t0:.1f}s", flush=True)
 
 
@@ -1793,6 +1925,43 @@ def _stream_assemble_low_ram(
     print(f"  Successfully rendered {out_mp4} ({out_mp4.stat().st_size / (1024*1024):.2f} MB) [low-RAM stream]", flush=True)
 
 
+def _concat_copy_zero_reencode(
+    ch_mp4s: List[Path],
+    audio_wav: Path,
+    out_mp4: Path,
+) -> None:
+    """Zero-reencode FFmpeg concat (-c:v copy) using ~15MB RAM total and finishing in ~1-2s."""
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    concat_file = out_mp4.parent / f".{out_mp4.stem}_concat.txt"
+    lines = []
+    for p in ch_mp4s:
+        escaped = str(p.resolve()).replace("'", "'\\''")
+        lines.append(f"file '{escaped}'")
+    concat_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    try:
+        res = subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "concat", "-safe", "0", "-i", str(concat_file),
+                "-i", str(audio_wav),
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), "-ac", "2",
+                "-movflags", "+faststart", "-shortest",
+                str(out_mp4),
+            ],
+            capture_output=True, text=True,
+        )
+    finally:
+        concat_file.unlink(missing_ok=True)
+
+    if res.returncode != 0:
+        oom_hint = " (Killed by Linux OOM killer — add swap or free RAM)" if res.returncode in (-9, 137) else ""
+        raise RuntimeError(f"Final FFmpeg concat failed (exit code {res.returncode}{oom_hint}):\n{res.stderr[-2500:]}")
+    print(f"  Successfully assembled {out_mp4} ({out_mp4.stat().st_size / (1024*1024):.2f} MB) [zero-reencode concat]", flush=True)
+
+
 def assemble_final_video(
     chapters: List[ChapterSpec],
     timeline: Dict,
@@ -1800,7 +1969,13 @@ def assemble_final_video(
     audio_wav: Path,
     ass_path: Path,
     out_mp4: Path,
+    concat_copy_only: bool = False,
 ) -> None:
+    if concat_copy_only:
+        print(f"\n[6/6] Assembling final video via zero-reencode FFmpeg concat ({len(ch_mp4s)} chapters, ~15MB RAM) -> {out_mp4.name}", flush=True)
+        _concat_copy_zero_reencode(ch_mp4s, audio_wav, out_mp4)
+        return
+
     total_ram_mb = _detect_total_ram_mb()
     force_low_ram = os.environ.get("LOOM_STUDIO_LOW_RAM", "").strip().lower() in ("1", "true", "yes")
     if force_low_ram or total_ram_mb <= 3500 or len(ch_mp4s) > 2:
@@ -1946,10 +2121,22 @@ def run_pipeline(
     out_mp4 = config.output_dir / f"{config.output_stem}.mp4"
     thumb_png = config.output_dir / "thumbnail.png"
 
-    timeline = generate_voiceovers_and_timeline(chapters, vo_dir, voice=config.voice, voice_rate=config.voice_rate)
+    low_ram_concat = (
+        os.environ.get("LOOM_STUDIO_LOW_RAM", "").strip().lower() in ("1", "true", "yes")
+        or _detect_total_ram_mb() <= 3500
+    )
+
+    timeline = generate_voiceovers_and_timeline(
+        chapters,
+        vo_dir,
+        voice=config.voice,
+        voice_rate=config.voice_rate,
+        allow_overlap=not low_ram_concat,
+    )
     if s_log:
         s_log.set_stage("storyboard", 44, f"Aligning captions via faster-whisper ({timeline['total_dur']:.2f}s timeline)...")
-    generate_ass_and_srt_captions(timeline, vo_dir, ass_path, srt_path, config)
+    generate_ass_and_srt_captions(timeline, vo_dir, ass_path, srt_path, config, low_ram=low_ram_concat)
+    caption_overlay = KaraokeCaptionOverlay(timeline.get("caption_events") or []) if low_ram_concat else None
 
     print("[Assets] Preparing #050B14 studio backdrop, rounded neon-cyan frames & brand graphics...", flush=True)
     chrome_map = {k: build_frame_chrome(v) for k, v in config.crop_presets.items()}
@@ -1993,43 +2180,63 @@ def run_pipeline(
                 s_log.set_stage("preview_qa", 58, f"Preview QA complete ({idx + 1} PNGs). Inspect blurs in QA Gallery before full render.", level="success")
             return out_mp4
 
-        bgm_wav = tmp_dir / "bgm.wav"
-        sfx_wav = tmp_dir / "sfx.wav"
-        final_audio = tmp_dir / "final_audio.wav"
+        audio_suffix = "_lowram" if low_ram_concat else ""
+        bgm_wav = tmp_dir / f"bgm{audio_suffix}.wav"
+        sfx_wav = tmp_dir / f"sfx{audio_suffix}.wav"
+        final_audio = tmp_dir / f"final_audio{audio_suffix}.wav"
         if s_log:
             s_log.set_stage("render", 62, "Synthesizing dark-tech BGM, UI chimes & mastering audio to -14 LUFS...")
         if not (bgm_wav.exists() and bgm_wav.stat().st_size > 1_000_000):
             generate_ambient_bgm(timeline["total_dur"], bgm_wav)
+            gc.collect()
         chime_events = config.chime_times_fn(timeline) if config.chime_times_fn else []
         if not (sfx_wav.exists() and sfx_wav.stat().st_size > 1_000_000):
             generate_sfx_track(timeline, sfx_wav, chime_events=chime_events)
+            gc.collect()
         if not (final_audio.exists() and final_audio.stat().st_size > 1_000_000):
             master_audio(Path(timeline["vo_master"]), bgm_wav, sfx_wav, final_audio, timeline["total_dur"])
+            gc.collect()
 
-        print(f"\n[5/6] Rendering {len(chapters)} studio-framed chapters (1920x1080 @ 30fps)...", flush=True)
+        print(f"\n[5/6] Rendering {len(chapters)} studio-framed chapters (1920x1080 @ 30fps, low_ram={low_ram_concat})...", flush=True)
         ch_mp4s: List[Path] = []
         n_ch = max(1, len(chapters))
+        fade_f = 6 if low_ram_concat else 0  # Smooth 0.20s chapter boundary fade when using zero-reencode concat
         for ci, (ch, ch_tl) in enumerate(zip(chapters, timeline["chapters"])):
             pct = 66 + int(22 * ci / n_ch)
             if s_log:
                 s_log.set_stage("render", pct, f"Rendering chapter {ci + 1}/{n_ch}: {ch.ch_id} ({ch_tl['dur']:.2f}s)...")
-            ch_mp4 = ch_dir / f"{ch.ch_id}.mp4"
+            ch_mp4 = ch_dir / (f"{ch.ch_id}_lowram.mp4" if low_ram_concat else f"{ch.ch_id}.mp4")
             if ch_mp4.exists() and ch_mp4.stat().st_size > 200_000:
                 ch_mp4s.append(ch_mp4)
                 continue
+            fi_f = fade_f if ci > 0 else 0
+            fo_f = fade_f if ci < n_ch - 1 else 0
             if ch.kind == "intro":
-                render_intro_outro_chapter(ch, ch_tl, ch_mp4, cover_canvas, badge_pil, intro_layers)
+                render_intro_outro_chapter(
+                    ch, ch_tl, ch_mp4, cover_canvas, badge_pil, intro_layers,
+                    caption_overlay=caption_overlay, low_ram=low_ram_concat, fade_in_frames=fi_f, fade_out_frames=fo_f,
+                )
             elif ch.kind == "outro":
-                render_intro_outro_chapter(ch, ch_tl, ch_mp4, cover_canvas, badge_pil, outro_layers)
+                render_intro_outro_chapter(
+                    ch, ch_tl, ch_mp4, cover_canvas, badge_pil, outro_layers,
+                    caption_overlay=caption_overlay, low_ram=low_ram_concat, fade_in_frames=fi_f, fade_out_frames=fo_f,
+                )
             else:
-                render_demo_chapter(ch, ch_tl, ch_mp4, src_cache, chrome_map, wm_bgr, wm_a, pill_cache)
+                render_demo_chapter(
+                    ch, ch_tl, ch_mp4, src_cache, chrome_map, wm_bgr, wm_a, pill_cache,
+                    caption_overlay=caption_overlay, low_ram=low_ram_concat, fade_in_frames=fi_f, fade_out_frames=fo_f,
+                )
             ch_mp4s.append(ch_mp4)
     finally:
         src_cache.close()
 
+    # Release all heavy image/graphics caches before final assembly
+    del chrome_map, wm_bgr, wm_a, cover_canvas, badge_pil, intro_layers, outro_layers, pill_cache, caption_overlay, thumb_frame
+    gc.collect()
+
     if s_log:
-        s_log.set_stage("render", 90, f"Assembling final {out_mp4.name} with FFmpeg xfade + burned-in captions...")
-    assemble_final_video(chapters, timeline, ch_mp4s, final_audio, ass_path, out_mp4)
+        s_log.set_stage("render", 90, f"Assembling final {out_mp4.name} ({'zero-reencode concat' if low_ram_concat else 'FFmpeg xfade'})...")
+    assemble_final_video(chapters, timeline, ch_mp4s, final_audio, ass_path, out_mp4, concat_copy_only=low_ram_concat)
 
     if s_log:
         s_log.set_stage("audit", 96, "Running automated ffprobe, -14 LUFS audit & every-2s contact sheets...")
