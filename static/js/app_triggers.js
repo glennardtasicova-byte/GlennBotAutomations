@@ -1338,23 +1338,34 @@
    kfCountEl.textContent = `${dims}${Number(activeJob.keyframe_count || 0)} pixel-grid frames`;
   }
 
-  // Privacy Blur QA Preview Gallery
+  // Privacy Blur QA Preview Gallery + Retry 1080p Render support if a render failed after edit_plan was received
   const qaBox = document.getElementById('triggers-loom-qa-box');
   const qaGrid = document.getElementById('triggers-loom-qa-grid');
+  const approveBtn = document.getElementById('triggers-loom-approve-btn');
   const qaFrames = Array.isArray(activeJob.qa_previews) ? activeJob.qa_previews : [];
-  const showQa = qaFrames.length > 0 && st === 'awaiting_qa_approval';
+  const canRetryRender = st === 'error' && Boolean(activeJob.has_edit_plan);
+  const showQa = (qaFrames.length > 0 && st === 'awaiting_qa_approval') || canRetryRender;
   if (qaBox) qaBox.classList.toggle('hidden', !showQa);
+  if (approveBtn) {
+   approveBtn.innerHTML = canRetryRender
+    ? '<i class="fas fa-redo text-xs"></i><span>Retry 1080p Render</span>'
+    : '<i class="fas fa-check-circle text-xs"></i><span>Approve &amp; Render 1080p</span>';
+  }
   if (qaGrid && showQa) {
-   const safeJid = encodeURIComponent(String(activeJob.job_id || ''));
-   qaGrid.innerHTML = qaFrames.slice(0, 12).map(fname => {
-    const url = `/api/triggers/loom-studio/jobs/${safeJid}/preview/qa_previews/${encodeURIComponent(fname)}`;
-    return `
-     <a href="${url}" target="_blank" rel="noopener noreferrer" class="group block rounded-lg overflow-hidden border border-slate-800 hover:border-emerald-400/70 bg-slate-900 transition-colors">
-      <img src="${url}" alt="${escHtml(fname)}" loading="lazy" class="w-full h-24 object-cover group-hover:scale-[1.02] transition-transform">
-      <div class="px-2 py-1 text-[10px] font-mono text-slate-300 truncate">${escHtml(fname)}</div>
-     </a>
-    `;
-   }).join('');
+   if (qaFrames.length > 0) {
+    const safeJid = encodeURIComponent(String(activeJob.job_id || ''));
+    qaGrid.innerHTML = qaFrames.slice(0, 12).map(fname => {
+     const url = `/api/triggers/loom-studio/jobs/${safeJid}/preview/qa_previews/${encodeURIComponent(fname)}`;
+     return `
+      <a href="${url}" target="_blank" rel="noopener noreferrer" class="group block rounded-lg overflow-hidden border border-slate-800 hover:border-emerald-400/70 bg-slate-900 transition-colors">
+       <img src="${url}" alt="${escHtml(fname)}" loading="lazy" class="w-full h-24 object-cover group-hover:scale-[1.02] transition-transform">
+       <div class="px-2 py-1 text-[10px] font-mono text-slate-300 truncate">${escHtml(fname)}</div>
+      </a>
+     `;
+    }).join('');
+   } else {
+    qaGrid.innerHTML = '<div class="col-span-full text-[11px] text-slate-400">Your edit_plan.json is saved on the server. Click Retry 1080p Render to resume without re-running AI Studio.</div>';
+   }
   }
 
   // Saved Admin Files Modal Outputs
@@ -1393,19 +1404,39 @@
   }
  }
 
+ async function _safeReadJsonResponse(res) {
+  const txt = await res.text();
+  if (!txt) return null;
+  try {
+   return JSON.parse(txt);
+  } catch (_) {
+   return null;
+  }
+ }
+
  async function loadLoomStudioStatus(jobId = '', silent = false) {
   if (!isStrictTriggersAdmin()) return;
   const q = jobId ? `?job_id=${encodeURIComponent(jobId)}` : (_loomTrackedJobId ? `?job_id=${encodeURIComponent(_loomTrackedJobId)}` : '');
   try {
    const res = await fetch(`/api/triggers/loom-studio/status${q}`, { credentials: 'include' });
-   const data = await res.json();
-   if (res.ok && data.status === 'success') {
+   const data = await _safeReadJsonResponse(res);
+   if (res.ok && data && data.status === 'success') {
     renderLoomStudioStatus(data);
+   } else if (res.status >= 502 && res.status <= 504) {
+    // Transient reverse-proxy busy response during heavy FFmpeg render — retry smoothly
+    scheduleLoomStudioPoll(4000);
+    if (!silent) {
+     showLoomFeedback('warning', `Server is busy rendering (HTTP ${res.status}) — auto-retrying status check...`);
+    }
    } else if (!silent) {
     showLoomFeedback('error', (data && data.message) || `Could not load Loom Studio status (HTTP ${res.status}).`);
    }
   } catch (err) {
-   if (!silent) showLoomFeedback('error', `Loom Studio status error: ${err.message || err}`);
+   if (silent) {
+    scheduleLoomStudioPoll(4500);
+   } else {
+    showLoomFeedback('error', `Loom Studio status error: ${err.message || err}`);
+   }
   }
  }
 
@@ -1447,8 +1478,8 @@
      save_edit_plan_to_vault: savePlanEl ? Boolean(savePlanEl.checked) : true,
     }),
    });
-   const data = await res.json();
-   if (!res.ok || data.status !== 'success') {
+   const data = await _safeReadJsonResponse(res);
+   if (!res.ok || !data || data.status !== 'success') {
     showLoomFeedback('error', (data && data.message) || `Prepare failed (HTTP ${res.status}).`);
     return;
    }
@@ -1500,8 +1531,8 @@
     credentials: 'include',
     body: JSON.stringify({ job_id: _loomTrackedJobId }),
    });
-   const data = await res.json();
-   if (!res.ok || data.status !== 'success') {
+   const data = await _safeReadJsonResponse(res);
+   if (!res.ok || !data || data.status !== 'success') {
     showLoomFeedback('error', (data && data.message) || `Approve render failed (HTTP ${res.status}).`);
     return;
    }
@@ -1526,8 +1557,8 @@
     method: 'POST',
     credentials: 'include',
    });
-   const data = await res.json();
-   if (res.ok && data.status === 'success') {
+   const data = await _safeReadJsonResponse(res);
+   if (res.ok && data && data.status === 'success') {
     showLoomFeedback('info', data.message || 'Job cancelled and temp workspace cleaned.');
     _loomTrackedJobId = '';
     clearLoomStudioPoll();

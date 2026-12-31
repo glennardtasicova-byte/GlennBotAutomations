@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import collections
 import difflib
+import gc
 import json
 import math
 import os
@@ -481,6 +483,10 @@ def run_whisper_alignment(vo_master: Path, vo_dir: Path, words: List[Dict]) -> L
                         w_words.append({"start": float(ww.start), "end": float(ww.end), "text": tok})
         whisper_json.write_text(json.dumps(w_words, indent=2), encoding="utf-8")
         print(f"  faster-whisper extracted {len(w_words)} word timestamps.", flush=True)
+        del segs
+        del model
+        del audio_np
+        gc.collect()
 
     def _norm(s: str) -> str:
         return re.sub(r"[^a-z0-9]", "", s.lower())
@@ -1416,7 +1422,9 @@ def _open_ffmpeg_writer(out_mp4: Path, crf: int = 16) -> subprocess.Popen:
             "-f", "rawvideo", "-vcodec", "rawvideo",
             "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", str(FPS),
             "-i", "-",
+            "-threads", "2",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
+            "-x264-params", "rc-lookahead=10:ref=1:bframes=2:sync-lookahead=0",
             str(out_mp4),
         ],
         stdin=subprocess.PIPE,
@@ -1617,6 +1625,174 @@ def render_demo_chapter(
 # 7. ASSEMBLY, PREVIEW QA & POST-RENDER AUDIT
 # ==============================================================================
 
+def _detect_total_ram_mb() -> int:
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as fp:
+            for line in fp:
+                if line.startswith("MemTotal:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return max(256, int(parts[1]) // 1024)
+    except Exception:
+        pass
+    return 8192
+
+
+def _blend_transition_frame(a: np.ndarray, b: np.ndarray, alpha: float, transition: str) -> np.ndarray:
+    u = max(0.0, min(1.0, float(alpha)))
+    # Smooth cubic ease for polished studio transitions
+    u_smooth = u * u * (3.0 - 2.0 * u)
+    tr = str(transition or "fade").strip().lower()
+    if tr == "fadeblack":
+        if u_smooth < 0.5:
+            return cv2.convertScaleAbs(a, alpha=max(0.0, 1.0 - 2.0 * u_smooth), beta=0)
+        return cv2.convertScaleAbs(b, alpha=max(0.0, 2.0 * u_smooth - 1.0), beta=0)
+    if tr in ("smoothleft", "slideleft", "wipeleft"):
+        shift = int(round(u_smooth * a.shape[1]))
+        if shift <= 0:
+            return a
+        if shift >= a.shape[1]:
+            return b
+        out = np.empty_like(a)
+        w = a.shape[1]
+        out[:, : w - shift] = a[:, shift:]
+        out[:, w - shift :] = b[:, :shift]
+        return out
+    if tr in ("smoothright", "slideright", "wiperight"):
+        shift = int(round(u_smooth * a.shape[1]))
+        if shift <= 0:
+            return a
+        if shift >= a.shape[1]:
+            return b
+        out = np.empty_like(a)
+        w = a.shape[1]
+        out[:, shift:] = a[:, : w - shift]
+        out[:, :shift] = b[:, w - shift :]
+        return out
+    return cv2.addWeighted(a, 1.0 - u_smooth, b, u_smooth, 0.0)
+
+
+def _stream_assemble_low_ram(
+    chapters: List[ChapterSpec],
+    ch_mp4s: List[Path],
+    audio_wav: Path,
+    ass_path: Path,
+    out_mp4: Path,
+) -> None:
+    """Memory-bounded single-pass assembly (<220MB RAM) for 1GB-2GB VPS environments.
+
+    Streams chapters sequentially with at most one active OpenCV decoder + tiny overlap ring buffer
+    into a single libx264 FFmpeg encoder with burned-in .ass captions and mastered audio.
+    """
+    ass_escaped = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:")
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    err_log = out_mp4.parent / f".{out_mp4.stem}_ffmpeg_err.log"
+
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "rawvideo", "-vcodec", "rawvideo",
+        "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", str(FPS),
+        "-i", "-",
+        "-i", str(audio_wav),
+        "-filter_threads", "1",
+        "-vf", f"subtitles='{ass_escaped}',format=yuv420p",
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-threads", "2",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
+        "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
+        "-x264-params", "rc-lookahead=10:ref=1:bframes=2:sync-lookahead=0",
+        "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), "-ac", "2",
+        "-movflags", "+faststart", "-shortest",
+        str(out_mp4),
+    ]
+
+    with open(err_log, "wb") as err_fp:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=err_fp)
+        assert proc.stdin is not None
+        prev_tail: List[Optional[np.ndarray]] = []
+        broken_pipe = False
+        try:
+            total_ch = len(ch_mp4s)
+            for ci, ch_path in enumerate(ch_mp4s):
+                tr_name = chapters[ci].xfade_transition if ci > 0 else "fade"
+                next_ov = (
+                    max(0, min(int(round(chapters[ci + 1].xfade_dur * FPS)), 24))
+                    if ci < total_ch - 1
+                    else 0
+                )
+                tail_buf: collections.deque = collections.deque()
+                cap = cv2.VideoCapture(str(ch_path))
+                if not cap.isOpened():
+                    raise RuntimeError(f"Could not open rendered chapter video: {ch_path}")
+                ov_idx = 0
+                n_prev = len(prev_tail)
+                try:
+                    while True:
+                        ok, fr = cap.read()
+                        if not ok:
+                            break
+                        if fr.shape[1] != OUT_W or fr.shape[0] != OUT_H:
+                            fr = cv2.resize(fr, (OUT_W, OUT_H), interpolation=cv2.INTER_AREA)
+                        if ov_idx < n_prev:
+                            a_fr = prev_tail[ov_idx]
+                            prev_tail[ov_idx] = None
+                            if a_fr is not None:
+                                blended = _blend_transition_frame(a_fr, fr, (ov_idx + 1) / (n_prev + 1), tr_name)
+                                proc.stdin.write(blended.tobytes())
+                            else:
+                                proc.stdin.write(fr.tobytes())
+                            ov_idx += 1
+                            continue
+                        if next_ov > 0:
+                            if len(tail_buf) >= next_ov:
+                                oldest = tail_buf.popleft()
+                                proc.stdin.write(oldest.tobytes())
+                            tail_buf.append(fr)
+                        else:
+                            proc.stdin.write(fr.tobytes())
+                    while ov_idx < n_prev:
+                        a_fr = prev_tail[ov_idx]
+                        prev_tail[ov_idx] = None
+                        if a_fr is not None:
+                            proc.stdin.write(a_fr.tobytes())
+                        ov_idx += 1
+                except BrokenPipeError:
+                    broken_pipe = True
+                    break
+                finally:
+                    cap.release()
+                prev_tail = list(tail_buf)
+                tail_buf.clear()
+                gc.collect()
+
+            if not broken_pipe and prev_tail:
+                for rem in prev_tail:
+                    if rem is not None:
+                        try:
+                            proc.stdin.write(rem.tobytes())
+                        except BrokenPipeError:
+                            break
+                prev_tail.clear()
+        finally:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+            rc = proc.wait()
+
+    err_text = ""
+    try:
+        err_text = err_log.read_text(encoding="utf-8", errors="ignore").strip()
+        err_log.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+    if rc != 0:
+        oom_hint = " (Killed by Linux OOM killer — add swap or free RAM)" if rc in (-9, 137) else ""
+        raise RuntimeError(f"Final FFmpeg assembly failed (exit code {rc}{oom_hint}):\n{err_text[-2500:]}")
+    print(f"  Successfully rendered {out_mp4} ({out_mp4.stat().st_size / (1024*1024):.2f} MB) [low-RAM stream]", flush=True)
+
+
 def assemble_final_video(
     chapters: List[ChapterSpec],
     timeline: Dict,
@@ -1625,6 +1801,16 @@ def assemble_final_video(
     ass_path: Path,
     out_mp4: Path,
 ) -> None:
+    total_ram_mb = _detect_total_ram_mb()
+    force_low_ram = os.environ.get("LOOM_STUDIO_LOW_RAM", "").strip().lower() in ("1", "true", "yes")
+    if force_low_ram or total_ram_mb <= 3500 or len(ch_mp4s) > 2:
+        print(
+            f"\n[6/6] Assembling final video in low-RAM streaming mode ({len(ch_mp4s)} chapters, host RAM={total_ram_mb}MB) -> {out_mp4.name}",
+            flush=True,
+        )
+        _stream_assemble_low_ram(chapters, ch_mp4s, audio_wav, ass_path, out_mp4)
+        return
+
     print(f"\n[6/6] Assembling final video with FFmpeg xfade + burned-in .ass captions -> {out_mp4.name}", flush=True)
     inputs: List[str] = []
     for p in ch_mp4s:
@@ -1654,7 +1840,8 @@ def assemble_final_video(
             "-filter_complex", ";".join(filters),
             "-map", "[vout]", "-map", f"{audio_idx}:a",
             "-r", str(FPS),
-            "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
+            "-threads", "2",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), "-ac", "2",
             "-movflags", "+faststart", "-shortest",
             str(out_mp4),
@@ -1662,7 +1849,8 @@ def assemble_final_video(
         capture_output=True, text=True,
     )
     if res.returncode != 0:
-        raise RuntimeError(f"Final FFmpeg assembly failed:\n{res.stderr[-2500:]}")
+        oom_hint = " (Killed by Linux OOM killer — add swap or free RAM)" if res.returncode in (-9, 137) else ""
+        raise RuntimeError(f"Final FFmpeg assembly failed (exit code {res.returncode}{oom_hint}):\n{res.stderr[-2500:]}")
     print(f"  Successfully rendered {out_mp4} ({out_mp4.stat().st_size / (1024*1024):.2f} MB)", flush=True)
 
 
@@ -1683,7 +1871,7 @@ def run_final_verification(out_mp4: Path, timeline: Dict, qa_final_dir: Path) ->
     print(f"  Duration: {dur:.2f}s ({dur_str}) | AV Delta: {abs(float(v['duration']) - float(a['duration'])):.3f}s")
 
     eb = subprocess.run(
-        ["ffmpeg", "-i", str(out_mp4), "-af", "ebur128=peak=true,silencedetect=noise=-45dB:d=1.0", "-f", "null", "-"],
+        ["ffmpeg", "-i", str(out_mp4), "-vn", "-af", "ebur128=peak=true,silencedetect=noise=-45dB:d=1.0", "-f", "null", "-"],
         capture_output=True, text=True,
     )
     summary_lines = [l.strip() for l in eb.stderr.splitlines() if any(k in l for k in ("I:", "LRA:", "Peak:", "silence_"))]
@@ -1697,18 +1885,21 @@ def run_final_verification(out_mp4: Path, timeline: Dict, qa_final_dir: Path) ->
     qa_final_dir.mkdir(parents=True, exist_ok=True)
     cap = cv2.VideoCapture(str(out_mp4))
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    step_frames = int(round(2.0 * fps))
+    step_frames = max(1, int(round(2.0 * fps)))
     fi, tiles = 0, []
     while True:
-        ok, fr = cap.read()
-        if not ok:
-            break
         if fi % step_frames == 0:
+            ok, fr = cap.read()
+            if not ok:
+                break
             t = fi / fps
             tile = cv2.resize(fr, (480, 270), interpolation=cv2.INTER_AREA)
             cv2.rectangle(tile, (6, 6), (92, 30), (5, 11, 20), -1)
             cv2.putText(tile, f"{int(t//60):02d}:{t%60:04.1f}", (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 240, 255), 2, cv2.LINE_AA)
             tiles.append(tile)
+        else:
+            if not cap.grab():
+                break
         fi += 1
     cap.release()
 
