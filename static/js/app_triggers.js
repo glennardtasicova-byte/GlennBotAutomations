@@ -367,10 +367,13 @@
     ? `${(item.duration_ms / 1000).toFixed(1)}s`
     : '';
    const evtType = String(item.event_type || '').toLowerCase();
-   const isKie = evtType.includes('kie_kitten') || String(item.workflow_name || '').toLowerCase().includes('kitten') || String(item.canonical_slot || '').includes('kie_kitten');
-   const providerLabel = isKie ? 'Kie.ai Veo 3.1 Lite' : 'Magic Hour ASMR';
-   const providerClass = isKie ? 'text-amber-300' : 'text-gb-cyan';
-   const inspectFn = isKie ? 'openKieKittenWorkflowInAutomations(true)' : 'openAsmrWorkflowInAutomations(true)';
+   const wfNameLow = String(item.workflow_name || '').toLowerCase();
+   const slotLow = String(item.canonical_slot || '').toLowerCase();
+   const isLoom = evtType.includes('loom_studio') || wfNameLow.includes('loom studio') || slotLow.includes('loom_studio');
+   const isKie = !isLoom && (evtType.includes('kie_kitten') || wfNameLow.includes('kitten') || slotLow.includes('kie_kitten'));
+   const providerLabel = isLoom ? 'Loom Studio (AI Studio)' : (isKie ? 'Kie.ai Veo 3.1 Lite' : 'Magic Hour ASMR');
+   const providerClass = isLoom ? 'text-violet-300' : (isKie ? 'text-amber-300' : 'text-gb-cyan');
+   const inspectFn = isLoom ? 'openLoomStudioWorkflowInAutomations(true)' : (isKie ? 'openKieKittenWorkflowInAutomations(true)' : 'openAsmrWorkflowInAutomations(true)');
    const summary = escHtml(item.summary || item.workflow_name || providerLabel);
    return `
     <div class="px-5 py-3.5 hover:bg-slate-800/30 transition-colors">
@@ -447,11 +450,13 @@
 
   const wf = data.asmr_workflow || {};
   const kieWf = data.kie_kitten_workflow || {};
+  const loomWf = data.loom_studio_workflow || {};
   const wfEl = document.getElementById('triggers-wf-status-text');
   if (wfEl) {
-   const asmrBadge = wf.active ? '<span class="text-emerald-400">ASMR Active</span>' : '<span class="text-amber-300">ASMR Paused</span>';
-   const kieBadge = kieWf.active ? '<span class="text-emerald-400">Kitten Active</span>' : '<span class="text-amber-300">Kitten Paused</span>';
-   wfEl.innerHTML = `${asmrBadge}<span class="text-slate-500"> · </span>${kieBadge}`;
+   const asmrBadge = wf.active ? '<span class="text-emerald-400">ASMR</span>' : '<span class="text-amber-300">ASMR Paused</span>';
+   const kieBadge = kieWf.active ? '<span class="text-emerald-400">Kitten</span>' : '<span class="text-amber-300">Kitten Paused</span>';
+   const loomBadge = loomWf.active ? '<span class="text-emerald-400">Loom</span>' : '<span class="text-amber-300">Loom Paused</span>';
+   wfEl.innerHTML = `${asmrBadge}<span class="text-slate-500"> · </span>${kieBadge}<span class="text-slate-500"> · </span>${loomBadge}`;
   }
 
   const livePages = Array.isArray(data.social_pages)
@@ -483,6 +488,7 @@
 
   renderRecentTriggerRuns(data.recent_executions || []);
   loadExcelPortalAdminOverview();
+  loadLoomStudioStatus();
 
   if (!mh.configured) {
    showTriggersFeedback('warning', 'MAGIC_HOUR_API_KEY is not set in .env yet. Add your Magic Hour API key to .env and restart GlennBot before running this trigger.');
@@ -805,6 +811,13 @@
 
  async function openKieKittenWorkflowInAutomations(openExecutions = false) {
   const wfId = (_triggersLastConfig && _triggersLastConfig.kie_kitten_workflow && _triggersLastConfig.kie_kitten_workflow.workflow_id) || 'auto_wf_glennbot_kie_kitten_autopost';
+  await openTriggerWorkflowInAutomations(wfId, openExecutions);
+ }
+
+ async function openLoomStudioWorkflowInAutomations(openExecutions = false) {
+  const wfId = (_loomLastStatus && _loomLastStatus.workflow && _loomLastStatus.workflow.workflow_id)
+   || (_triggersLastConfig && _triggersLastConfig.loom_studio_workflow && _triggersLastConfig.loom_studio_workflow.workflow_id)
+   || 'auto_wf_glennbot_loom_studio_video_editor';
   await openTriggerWorkflowInAutomations(wfId, openExecutions);
  }
 
@@ -1182,9 +1195,355 @@
   }
  }
 
+ // ============================================================================
+ // LOOM STUDIO (AI STUDIO HANDOFF + PURE JSON WORKFLOW)
+ // ============================================================================
+ let _loomLastStatus = null;
+ let _loomTrackedJobId = '';
+ let _loomPollTimer = null;
+
+ function clearLoomStudioPoll() {
+  if (_loomPollTimer) {
+   clearTimeout(_loomPollTimer);
+   _loomPollTimer = null;
+  }
+ }
+
+ function scheduleLoomStudioPoll(delayMs = 3000) {
+  clearLoomStudioPoll();
+  _loomPollTimer = setTimeout(() => {
+   if (typeof activeTab !== 'undefined' && activeTab === 'triggers') {
+    loadLoomStudioStatus(_loomTrackedJobId, true);
+   }
+  }, delayMs);
+ }
+
+ function showLoomFeedback(type, message) {
+  showBoxFeedback('triggers-loom-feedback', type, message);
+ }
+
+ function renderLoomStudioStatus(data) {
+  _loomLastStatus = data || null;
+  if (!data) return;
+
+  const wf = data.workflow || {};
+  const deps = data.runtime_deps || {};
+  const videos = Array.isArray(data.vault_videos) ? data.vault_videos : [];
+  const activeJob = data.active_job || null;
+
+  const sumEl = document.getElementById('triggers-loom-status-summary');
+  if (sumEl) {
+   if (wf.active) {
+    sumEl.innerHTML = `<span class="text-emerald-400">Pure JSON Active</span> · ${videos.length} video${videos.length === 1 ? '' : 's'} in Vault`;
+   } else {
+    sumEl.innerHTML = `<span class="text-amber-300">Workflow Paused</span> · ${videos.length} video${videos.length === 1 ? '' : 's'} in Vault`;
+   }
+  }
+
+  const depsEl = document.getElementById('triggers-loom-deps-hint');
+  if (depsEl) {
+   if (deps.ready_for_render) {
+    depsEl.innerHTML = '<span class="text-emerald-400">Engine Ready:</span> FFmpeg + OpenCV + Pillow + Edge-TTS + Faster-Whisper';
+   } else {
+    const missing = Array.isArray(deps.missing_render) ? deps.missing_render : [];
+    depsEl.innerHTML = `<span class="text-amber-300">Missing server packages:</span> ${escHtml(missing.join(', '))} <span class="text-slate-500">(${escHtml(deps.install_hint || '')})</span>`;
+   }
+  }
+
+  const sel = document.getElementById('triggers-loom-video-select');
+  if (sel) {
+   const prev = sel.value;
+   if (!videos.length) {
+    sel.innerHTML = '<option value="" class="bg-slate-900 text-slate-400">-- No video files in Admin Files Modal yet --</option>';
+   } else {
+    const opts = ['<option value="" class="bg-slate-900 text-slate-300">-- Select a raw Loom video from Files Modal --</option>'];
+    videos.forEach(v => {
+     const fid = String(v.file_id || '').trim();
+     if (!fid) return;
+     const label = `${v.filename || fid} (${v.size_human || ''})`;
+     opts.push(`<option value="${escHtml(fid)}" class="bg-slate-900 text-white">${escHtml(label)}</option>`);
+    });
+    sel.innerHTML = opts.join('');
+    if (prev && videos.some(v => String(v.file_id) === prev)) {
+     sel.value = prev;
+    } else if (videos.length === 1) {
+     sel.value = String(videos[0].file_id || '');
+    }
+   }
+  }
+
+  if (!wf.active) {
+   showLoomFeedback('warning', 'The Loom Studio Pure JSON workflow is currently Paused in Automations Modal. Activate it in Automations before running.');
+  } else {
+   const fbEl = document.getElementById('triggers-loom-feedback');
+   if (fbEl && fbEl.textContent && fbEl.textContent.includes('currently Paused')) {
+    showLoomFeedback('info', '');
+   }
+  }
+
+  const box = document.getElementById('triggers-loom-active-job-box');
+  if (!box) return;
+  if (!activeJob) {
+   box.classList.add('hidden');
+   clearLoomStudioPoll();
+   return;
+  }
+
+  _loomTrackedJobId = String(activeJob.job_id || '');
+  box.classList.remove('hidden');
+
+  const st = String(activeJob.status || '').toLowerCase();
+  const badgeMap = {
+   extracting: { label: 'Extracting Keyframes', cls: 'text-amber-300' },
+   awaiting_plan: { label: 'Ready for AI Studio', cls: 'text-violet-300' },
+   plan_received: { label: 'Plan Received', cls: 'text-gb-cyan' },
+   rendering_qa: { label: 'Rendering Blur QA', cls: 'text-amber-300' },
+   awaiting_qa_approval: { label: 'Awaiting Blur QA Approval', cls: 'text-emerald-300' },
+   rendering_final: { label: 'Rendering 1080p Final', cls: 'text-amber-300' },
+   completed: { label: 'Completed · Saved to Files', cls: 'text-emerald-400' },
+   error: { label: 'Error', cls: 'text-rose-400' },
+   cancelled: { label: 'Cancelled', cls: 'text-slate-400' },
+  };
+  const bInfo = badgeMap[st] || { label: st || 'Active', cls: 'text-slate-300' };
+  const badgeEl = document.getElementById('triggers-loom-job-badge');
+  if (badgeEl) {
+   badgeEl.textContent = bInfo.label;
+   badgeEl.className = `font-semibold uppercase tracking-wide ${bInfo.cls}`;
+  }
+  const jidEl = document.getElementById('triggers-loom-job-id-label');
+  if (jidEl) jidEl.textContent = activeJob.job_id || '';
+  const jfEl = document.getElementById('triggers-loom-job-file-label');
+  if (jfEl) jfEl.textContent = activeJob.source_filename ? `${activeJob.source_filename} (${activeJob.source_size_human || ''})` : '';
+  const stTxtEl = document.getElementById('triggers-loom-job-status-text');
+  if (stTxtEl) stTxtEl.textContent = activeJob.status_text || activeJob.error || '';
+  const barEl = document.getElementById('triggers-loom-progress-bar');
+  if (barEl) barEl.style.width = `${Math.max(0, Math.min(100, Number(activeJob.progress || 0)))}%`;
+
+  const cancelBtn = document.getElementById('triggers-loom-cancel-btn');
+  if (cancelBtn) {
+   const canCancel = ['extracting', 'awaiting_plan', 'plan_received', 'awaiting_qa_approval'].includes(st);
+   cancelBtn.classList.toggle('hidden', !canCancel);
+  }
+
+  // 1-Line Magic Trigger Box
+  const magicBox = document.getElementById('triggers-loom-magic-box');
+  const magicInput = document.getElementById('triggers-loom-magic-input');
+  const kfCountEl = document.getElementById('triggers-loom-keyframes-count');
+  const showMagic = Boolean(activeJob.magic_trigger && activeJob.token_active && ['awaiting_plan', 'awaiting_qa_approval', 'error'].includes(st));
+  if (magicBox) magicBox.classList.toggle('hidden', !showMagic);
+  if (magicInput && showMagic) magicInput.value = activeJob.magic_trigger;
+  if (kfCountEl && showMagic) {
+   const vinfo = activeJob.video_info || {};
+   const dims = vinfo.width && vinfo.height ? `${vinfo.width}x${vinfo.height} · ${Number(vinfo.duration_sec || 0).toFixed(1)}s · ` : '';
+   kfCountEl.textContent = `${dims}${Number(activeJob.keyframe_count || 0)} pixel-grid frames`;
+  }
+
+  // Privacy Blur QA Preview Gallery
+  const qaBox = document.getElementById('triggers-loom-qa-box');
+  const qaGrid = document.getElementById('triggers-loom-qa-grid');
+  const qaFrames = Array.isArray(activeJob.qa_previews) ? activeJob.qa_previews : [];
+  const showQa = qaFrames.length > 0 && st === 'awaiting_qa_approval';
+  if (qaBox) qaBox.classList.toggle('hidden', !showQa);
+  if (qaGrid && showQa) {
+   const safeJid = encodeURIComponent(String(activeJob.job_id || ''));
+   qaGrid.innerHTML = qaFrames.slice(0, 12).map(fname => {
+    const url = `/api/triggers/loom-studio/jobs/${safeJid}/preview/qa_previews/${encodeURIComponent(fname)}`;
+    return `
+     <a href="${url}" target="_blank" rel="noopener noreferrer" class="group block rounded-lg overflow-hidden border border-slate-800 hover:border-emerald-400/70 bg-slate-900 transition-colors">
+      <img src="${url}" alt="${escHtml(fname)}" loading="lazy" class="w-full h-24 object-cover group-hover:scale-[1.02] transition-transform">
+      <div class="px-2 py-1 text-[10px] font-mono text-slate-300 truncate">${escHtml(fname)}</div>
+     </a>
+    `;
+   }).join('');
+  }
+
+  // Saved Admin Files Modal Outputs
+  const outBox = document.getElementById('triggers-loom-outputs-box');
+  const outList = document.getElementById('triggers-loom-outputs-list');
+  const savedOuts = Array.isArray(activeJob.saved_vault_outputs) ? activeJob.saved_vault_outputs : [];
+  const showOuts = savedOuts.length > 0 && st === 'completed';
+  if (outBox) outBox.classList.toggle('hidden', !showOuts);
+  if (outList && showOuts) {
+   outList.innerHTML = savedOuts.map(item => {
+    const safeName = escHtml(item.filename || item.file_id || 'output');
+    const safeFid = escHtml(item.file_id || '');
+    const safeSize = escHtml(item.size_human || '');
+    const streamUrl = String(item.stream_url || '').startsWith('/') ? item.stream_url : '';
+    const dlUrl = String(item.download_url || '').startsWith('/') ? item.download_url : '';
+    return `
+     <div class="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div class="min-w-0">
+       <div class="font-medium text-white truncate">${safeName}</div>
+       <div class="text-[10px] font-mono text-slate-400">${safeFid}${safeSize ? ` · ${safeSize}` : ''}</div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+       ${streamUrl ? `<a href="${escHtml(streamUrl)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-gb-cyan">Open</a>` : ''}
+       ${dlUrl ? `<a href="${escHtml(dlUrl)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-emerald-300">Download</a>` : ''}
+      </div>
+     </div>
+    `;
+   }).join('');
+  }
+
+  // Keep polling smoothly while job is actively working or waiting for AI Studio handoff
+  if (['extracting', 'awaiting_plan', 'plan_received', 'rendering_qa', 'rendering_final'].includes(st)) {
+   scheduleLoomStudioPoll(st === 'awaiting_plan' ? 5000 : 2500);
+  } else {
+   clearLoomStudioPoll();
+  }
+ }
+
+ async function loadLoomStudioStatus(jobId = '', silent = false) {
+  if (!isStrictTriggersAdmin()) return;
+  const q = jobId ? `?job_id=${encodeURIComponent(jobId)}` : (_loomTrackedJobId ? `?job_id=${encodeURIComponent(_loomTrackedJobId)}` : '');
+  try {
+   const res = await fetch(`/api/triggers/loom-studio/status${q}`, { credentials: 'include' });
+   const data = await res.json();
+   if (res.ok && data.status === 'success') {
+    renderLoomStudioStatus(data);
+   } else if (!silent) {
+    showLoomFeedback('error', (data && data.message) || `Could not load Loom Studio status (HTTP ${res.status}).`);
+   }
+  } catch (err) {
+   if (!silent) showLoomFeedback('error', `Loom Studio status error: ${err.message || err}`);
+  }
+ }
+
+ async function prepareLoomStudioTrigger() {
+  if (!isStrictTriggersAdmin()) {
+   showLoomFeedback('error', 'Restricted Access: Only glennardtasico@gmail.com can trigger Loom Studio.');
+   return;
+  }
+  const sel = document.getElementById('triggers-loom-video-select');
+  const modeEl = document.getElementById('triggers-loom-mode');
+  const voiceEl = document.getElementById('triggers-loom-voice');
+  const guidanceEl = document.getElementById('triggers-loom-guidance');
+  const savePlanEl = document.getElementById('triggers-loom-save-plan');
+  const btn = document.getElementById('triggers-loom-prepare-btn');
+
+  const fileId = sel ? String(sel.value || '').trim() : '';
+  if (!fileId) {
+   showLoomFeedback('error', 'Please select a raw Loom video from the Admin Files Modal dropdown first.');
+   return;
+  }
+
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+   btn.disabled = true;
+   btn.innerHTML = '<i class="fas fa-circle-notch fa-spin text-xs"></i><span>Preparing Keyframes...</span>';
+  }
+  showLoomFeedback('info', 'Dispatching Pure-JSON Loom Studio workflow to extract pixel-grid keyframes...');
+
+  try {
+   const res = await fetch('/api/triggers/loom-studio/prepare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({
+     source_file_id: fileId,
+     mode: modeEl ? modeEl.value : 'pause_qa',
+     voice: voiceEl ? voiceEl.value : 'en-US-AndrewNeural',
+     guidance: guidanceEl ? String(guidanceEl.value || '').trim() : '',
+     save_edit_plan_to_vault: savePlanEl ? Boolean(savePlanEl.checked) : true,
+    }),
+   });
+   const data = await res.json();
+   if (!res.ok || data.status !== 'success') {
+    showLoomFeedback('error', (data && data.message) || `Prepare failed (HTTP ${res.status}).`);
+    return;
+   }
+   _loomTrackedJobId = String(data.job_id || '');
+   showLoomFeedback('success', data.message || 'Keyframes extraction started! Your 1-line Magic Trigger will appear below shortly.');
+   if (typeof showToast === 'function') showToast('Loom Studio Pure-JSON Prepare dispatched!');
+   setTimeout(() => loadLoomStudioStatus(_loomTrackedJobId, true), 1200);
+   scheduleLoomStudioPoll(2500);
+   loadTriggersConfig(false);
+  } catch (err) {
+   showLoomFeedback('error', `Network error starting Loom Studio: ${err.message || err}`);
+  } finally {
+   if (btn) {
+    btn.disabled = false;
+    btn.innerHTML = origHtml;
+   }
+  }
+ }
+
+ async function copyLoomStudioMagicTrigger() {
+  const inp = document.getElementById('triggers-loom-magic-input');
+  const txt = inp ? String(inp.value || '').trim() : '';
+  if (!txt) return;
+  try {
+   await navigator.clipboard.writeText(txt);
+   if (typeof showToast === 'function') showToast('Copied 1-line Loom Studio Magic Trigger! Paste it into AI Studio.');
+   showLoomFeedback('success', 'Copied 1-line Magic Trigger! Paste it into any AI Studio chat—this card will auto-update once AI Studio submits edit_plan.json.');
+  } catch (_) {
+   if (inp) {
+    inp.select();
+    document.execCommand('copy');
+   }
+   if (typeof showToast === 'function') showToast('Copied 1-line Magic Trigger!');
+  }
+ }
+
+ async function approveLoomStudioRender() {
+  if (!_loomTrackedJobId) return;
+  const btn = document.getElementById('triggers-loom-approve-btn');
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+   btn.disabled = true;
+   btn.innerHTML = '<i class="fas fa-circle-notch fa-spin text-xs"></i><span>Dispatching 1080p Render...</span>';
+  }
+  try {
+   const res = await fetch('/api/triggers/loom-studio/approve-render', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ job_id: _loomTrackedJobId }),
+   });
+   const data = await res.json();
+   if (!res.ok || data.status !== 'success') {
+    showLoomFeedback('error', (data && data.message) || `Approve render failed (HTTP ${res.status}).`);
+    return;
+   }
+   showLoomFeedback('success', data.message || 'Approved! Rendering 1080p studio demo and saving straight to Admin Files Modal...');
+   if (typeof showToast === 'function') showToast('Loom Studio 1080p render dispatched!');
+   scheduleLoomStudioPoll(2500);
+   loadTriggersConfig(false);
+  } catch (err) {
+   showLoomFeedback('error', `Network error approving render: ${err.message || err}`);
+  } finally {
+   if (btn) {
+    btn.disabled = false;
+    btn.innerHTML = origHtml;
+   }
+  }
+ }
+
+ async function cancelLoomStudioJob() {
+  if (!_loomTrackedJobId) return;
+  try {
+   const res = await fetch(`/api/triggers/loom-studio/jobs/${encodeURIComponent(_loomTrackedJobId)}/cancel`, {
+    method: 'POST',
+    credentials: 'include',
+   });
+   const data = await res.json();
+   if (res.ok && data.status === 'success') {
+    showLoomFeedback('info', data.message || 'Job cancelled and temp workspace cleaned.');
+    _loomTrackedJobId = '';
+    clearLoomStudioPoll();
+    loadLoomStudioStatus('', true);
+   }
+  } catch (_) {}
+ }
+
  window.isStrictTriggersAdmin = isStrictTriggersAdmin;
  window.initTriggersView = initTriggersView;
  window.loadTriggersConfig = loadTriggersConfig;
+ window.loadLoomStudioStatus = loadLoomStudioStatus;
+ window.prepareLoomStudioTrigger = prepareLoomStudioTrigger;
+ window.copyLoomStudioMagicTrigger = copyLoomStudioMagicTrigger;
+ window.approveLoomStudioRender = approveLoomStudioRender;
+ window.cancelLoomStudioJob = cancelLoomStudioJob;
  window.loadExcelPortalAdminOverview = loadExcelPortalAdminOverview;
  window.saveExcelPortalAdminConfig = saveExcelPortalAdminConfig;
  window.addExcelPortalSyncedFile = addExcelPortalSyncedFile;
@@ -1203,6 +1562,7 @@
  window.runKieKittenTrigger = runKieKittenTrigger;
  window.openAsmrWorkflowInAutomations = openAsmrWorkflowInAutomations;
  window.openKieKittenWorkflowInAutomations = openKieKittenWorkflowInAutomations;
+ window.openLoomStudioWorkflowInAutomations = openLoomStudioWorkflowInAutomations;
  window.toggleTriggersPagesMenu = toggleTriggersPagesMenu;
  window.toggleKiePagesMenu = toggleKiePagesMenu;
  window.toggleTriggerSocialPage = toggleTriggerSocialPage;

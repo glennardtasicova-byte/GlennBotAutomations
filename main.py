@@ -299,6 +299,7 @@ from routers.portfolio_email_routes import router as portfolio_email_router
 from routers.vapi_routes import router as vapi_router
 from routers.triggers_magichour_routes import router as triggers_magichour_router
 from routers.excel_portal_routes import router as excel_portal_router
+from routers.loom_studio_routes import router as loom_studio_router
 # Re-export APScheduler target callables explicitly on module `main`
 __all__ = [
 "app",
@@ -538,6 +539,7 @@ app.include_router(portfolio_email_router)
 app.include_router(vapi_router)
 app.include_router(triggers_magichour_router)
 app.include_router(excel_portal_router)
+app.include_router(loom_studio_router)
 # Ensure APScheduler and continuous background poller start non-blockingly once server binds
 def _backfill_all_kv_states_to_db_once() -> None:
  """

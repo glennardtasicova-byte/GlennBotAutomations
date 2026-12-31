@@ -1,0 +1,53 @@
+"""GlennBot Loom Studio — Shared Video Engine, JSON Edit-Plan Runner & AI Studio Handoff Manager."""
+
+from services.loom_studio.job_manager import (
+    LOOM_STUDIO_TRIGGER_EVENT,
+    LOOM_STUDIO_WORKFLOW_CANONICAL_SLOT,
+    LOOM_STUDIO_WORKFLOW_FILENAME,
+    LOOM_STUDIO_VOICE_OPTIONS,
+    check_loom_studio_runtime_deps,
+    list_admin_vault_video_files,
+    list_loom_studio_jobs,
+    get_loom_studio_job,
+    get_loom_studio_job_public_summary,
+    create_or_extract_loom_job_sync,
+    get_loom_handoff_payload_sync,
+    verify_loom_handoff_token,
+    resolve_safe_job_media_path,
+    submit_loom_edit_plan_sync,
+    render_loom_qa_previews_sync,
+    render_loom_final_video_sync,
+    save_loom_outputs_to_vault_sync,
+    cancel_loom_studio_job_sync,
+    build_magic_trigger_line,
+)
+from services.loom_studio.edit_plan_runner import (
+    validate_edit_plan_dict,
+    get_edit_plan_schema_guide,
+    get_loom_agent_instructions,
+)
+
+__all__ = [
+    "LOOM_STUDIO_TRIGGER_EVENT",
+    "LOOM_STUDIO_WORKFLOW_CANONICAL_SLOT",
+    "LOOM_STUDIO_WORKFLOW_FILENAME",
+    "LOOM_STUDIO_VOICE_OPTIONS",
+    "check_loom_studio_runtime_deps",
+    "list_admin_vault_video_files",
+    "list_loom_studio_jobs",
+    "get_loom_studio_job",
+    "get_loom_studio_job_public_summary",
+    "create_or_extract_loom_job_sync",
+    "get_loom_handoff_payload_sync",
+    "verify_loom_handoff_token",
+    "resolve_safe_job_media_path",
+    "submit_loom_edit_plan_sync",
+    "render_loom_qa_previews_sync",
+    "render_loom_final_video_sync",
+    "save_loom_outputs_to_vault_sync",
+    "cancel_loom_studio_job_sync",
+    "build_magic_trigger_line",
+    "validate_edit_plan_dict",
+    "get_edit_plan_schema_guide",
+    "get_loom_agent_instructions",
+]

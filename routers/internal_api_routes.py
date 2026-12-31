@@ -161,6 +161,7 @@ def _default_n8n_events_dict(default_val: bool = False) -> Dict[str, bool]:
  "spreadsheet.sync": bool(default_val),
  "trigger.asmr_video": bool(default_val),
  "trigger.kie_kitten_video": bool(default_val),
+ "trigger.loom_studio": bool(default_val),
  "schedule.triggered": bool(default_val)
  }
 def _get_active_internal_api_key_token() -> str:
@@ -613,7 +614,7 @@ base_api_url: str = ""
      "})() }}"
     )
     final_url_low = final_url.lower()
-   if "/rag/search" in final_url_low or "/api/v1/files/import-url" in final_url_low or "/api/v1/files/stitch-videos" in final_url_low:
+   if "/rag/search" in final_url_low or "/api/v1/files/import-url" in final_url_low or "/api/v1/files/stitch-videos" in final_url_low or "/api/v1/loom-studio/" in final_url_low:
     params["method"] = "POST"
    elif "/api/v1/files/" in final_url_low and (str(params.get("method") or "").strip().upper() == "DELETE" or "delete" in n_name):
     params["method"] = "DELETE"
@@ -730,9 +731,11 @@ def _analyze_n8n_workflow_json(wf_json: Any) -> Dict[str, Any]:
     explicit_trigger_events["trigger.asmr_video"] = True
    if any(w in p_low for w in ("trigger-kie-kitten-video", "trigger_kie_kitten_video", "kie-kitten", "kie_kitten", "trigger.kie_kitten_video")):
     explicit_trigger_events["trigger.kie_kitten_video"] = True
+   if any(w in p_low for w in ("trigger-loom-studio", "trigger_loom_studio", "loom-studio", "loom_studio", "trigger.loom_studio")):
+    explicit_trigger_events["trigger.loom_studio"] = True
    if any(w in p_low for w in ("excel-xlsm", "excel_xlsm", "spreadsheet-sync", "spreadsheet_sync", "sheet-sync", "sheet_sync", "workbook-sync", "workbook_sync", "spreadsheet.sync")):
     explicit_trigger_events["spreadsheet.sync"] = True
-   if "post" in p_low and "comment" not in p_low and not explicit_trigger_events["trigger.asmr_video"] and not explicit_trigger_events["trigger.kie_kitten_video"] and not explicit_trigger_events["spreadsheet.sync"]:
+   if "post" in p_low and "comment" not in p_low and not explicit_trigger_events["trigger.asmr_video"] and not explicit_trigger_events["trigger.kie_kitten_video"] and not explicit_trigger_events["trigger.loom_studio"] and not explicit_trigger_events["spreadsheet.sync"]:
     explicit_trigger_events["post.scheduled"] = True
   # 1b. Detect Schedule Trigger / Cron nodes so scheduled workflows never falsely bind to social/comment events
   if "scheduletrigger" in n_type or n_type.endswith(".cron"):

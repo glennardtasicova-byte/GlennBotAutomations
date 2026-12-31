@@ -25,6 +25,10 @@
     <i class="fas fa-project-diagram text-[11px]"></i>
     <span>Kie.ai Kitten JSON</span>
    </button>
+   <button type="button" id="triggers-open-loom-automations-btn" onclick="openLoomStudioWorkflowInAutomations()" class="px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-700 bg-slate-900 hover:border-violet-400/60 text-violet-300 transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer">
+    <i class="fas fa-project-diagram text-[11px]"></i>
+    <span>Loom Studio JSON</span>
+   </button>
   </div>
  </div>
 
@@ -407,6 +411,157 @@
      </div>
     </div>
 
+    <!-- DRAFT TRIGGER #4 — LOOM STUDIO AI STUDIO BRANDED VIDEO EDITOR (PURE JSON · ZERO API KEY) -->
+    <div id="triggers-card-loom-studio" class="bg-slate-900/60 border border-slate-800 rounded-xl">
+     <div class="px-5 py-3.5 border-b border-slate-800 rounded-t-xl flex flex-wrap items-center justify-between gap-3">
+      <div class="min-w-0">
+       <div class="text-xs text-violet-300">04. Draft Automation Trigger · AI Studio Handoff + Pure JSON (Zero API Key)</div>
+       <h3 class="mt-0.5 text-base font-semibold text-white">Edit with Loom Studio (Admin Files Modal → 1080p Branded Demo)</h3>
+      </div>
+      <span id="triggers-loom-status-summary" class="text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">Checking status...</span>
+     </div>
+
+     <div class="p-4 sm:p-5 space-y-4">
+      <div id="triggers-loom-feedback" class="hidden px-4 py-2.5 rounded-lg border text-xs leading-relaxed"></div>
+
+      <!-- SOURCE VIDEO SELECTION FROM ADMIN FILES MODAL -->
+      <div class="space-y-3.5">
+       <div>
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+         <label for="triggers-loom-video-select" class="text-xs font-medium text-slate-300">Raw Loom Video (Admin Files Modal)</label>
+         <div class="flex items-center gap-2.5 text-[11px] whitespace-nowrap">
+          <button type="button" id="triggers-loom-refresh-videos-btn" onclick="loadLoomStudioStatus()" class="text-slate-400 hover:text-violet-300 transition-colors cursor-pointer">
+           <i class="fas fa-sync-alt text-[10px] mr-1"></i>Refresh
+          </button>
+          <span class="text-slate-600" aria-hidden="true">·</span>
+          <button type="button" onclick="if(typeof switchTab==='function') switchTab('files');" class="text-gb-cyan hover:text-cyan-300 transition-colors cursor-pointer">
+           Open Files Modal
+          </button>
+         </div>
+        </div>
+        <select id="triggers-loom-video-select" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-violet-400">
+         <option value="" class="bg-slate-900 text-slate-300">Loading videos from Admin Files Modal...</option>
+        </select>
+       </div>
+
+       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div>
+         <label for="triggers-loom-mode" class="block text-xs font-medium text-slate-300 mb-1.5">Workflow Mode</label>
+         <select id="triggers-loom-mode" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-violet-400">
+          <option value="pause_qa" class="bg-slate-900 text-white" selected>Pause for Blur QA</option>
+          <option value="full_autopilot" class="bg-slate-900 text-white">Full Autopilot (Skip QA)</option>
+         </select>
+        </div>
+
+        <div>
+         <label for="triggers-loom-voice" class="block text-xs font-medium text-slate-300 mb-1.5">Narration Voice (Free)</label>
+         <select id="triggers-loom-voice" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-violet-400">
+          <option value="en-US-AndrewNeural" class="bg-slate-900 text-white" selected>Andrew (US Male · Default)</option>
+          <option value="en-US-AriaNeural" class="bg-slate-900 text-white">Aria (US Female · SaaS)</option>
+          <option value="en-US-GuyNeural" class="bg-slate-900 text-white">Guy (US Male · Energetic)</option>
+          <option value="en-US-JennyNeural" class="bg-slate-900 text-white">Jenny (US Female · Friendly)</option>
+          <option value="en-GB-RyanNeural" class="bg-slate-900 text-white">Ryan (UK Male · Executive)</option>
+          <option value="en-PH-JamesNeural" class="bg-slate-900 text-white">James (PH Male · Natural)</option>
+         </select>
+        </div>
+       </div>
+      </div>
+
+      <!-- OPTIONAL AI STUDIO DIRECTION -->
+      <div>
+       <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+        <label for="triggers-loom-guidance" class="text-xs font-medium text-slate-300">Creative Direction for AI Studio (Optional)</label>
+        <label class="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none">
+         <input id="triggers-loom-save-plan" type="checkbox" checked class="rounded border-slate-600 bg-slate-950 text-violet-400 focus:ring-violet-400">
+         <span>Also save <code class="font-mono text-violet-300">edit_plan.json</code> to Files Modal</span>
+        </label>
+       </div>
+       <textarea id="triggers-loom-guidance" rows="2" placeholder="Optional notes for AI Studio (e.g. 'Focus on SYS-05 live booking flow, blur all visible emails/API keys, upbeat product demo tone')" class="w-full px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 placeholder-slate-500 leading-relaxed focus:outline-none focus:border-violet-400 resize-y"></textarea>
+      </div>
+
+      <!-- PRIMARY ACTION ROW -->
+      <div class="flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80 pt-4">
+       <div class="min-w-0 max-w-md">
+        <div class="text-sm font-medium text-white">Stage Keyframes &amp; Generate 1-Line AI Studio Trigger</div>
+        <p class="mt-0.5 text-xs text-slate-400">Dispatches the Pure JSON Loom Studio workflow to extract pixel-grid keyframes and generate an expiring 1-line Magic Trigger. Zero API keys, zero duplicate <code class="font-mono text-slate-300">.py</code> files.</p>
+        <div id="triggers-loom-deps-hint" class="mt-1.5 text-[11px] text-slate-400 font-mono">Checking FFmpeg &amp; Python engine...</div>
+       </div>
+       <button type="button" id="triggers-loom-prepare-btn" onclick="prepareLoomStudioTrigger()" class="px-5 py-2.5 rounded-lg bg-violet-400 hover:bg-violet-300 text-slate-950 font-semibold text-xs sm:text-sm transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer">
+        <i class="fas fa-wand-magic-sparkles text-xs"></i>
+        <span>Edit with Loom Studio</span>
+       </button>
+      </div>
+
+      <!-- LIVE ACTIVE JOB / 1-LINE MAGIC TRIGGER / QA GALLERY / SAVED OUTPUTS -->
+      <div id="triggers-loom-active-job-box" class="hidden border-t border-slate-800/80 pt-4 space-y-3.5">
+       <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="min-w-0">
+         <div class="flex flex-wrap items-center gap-2 text-xs">
+          <span id="triggers-loom-job-badge" class="font-semibold text-violet-300 uppercase tracking-wide">Awaiting AI Studio</span>
+          <span class="text-slate-600" aria-hidden="true">·</span>
+          <span id="triggers-loom-job-id-label" class="font-mono text-slate-300">loom_—</span>
+          <span class="text-slate-600" aria-hidden="true">·</span>
+          <span id="triggers-loom-job-file-label" class="text-slate-400 truncate"></span>
+         </div>
+         <p id="triggers-loom-job-status-text" class="mt-1 text-xs text-slate-300"></p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+         <button type="button" id="triggers-loom-cancel-btn" onclick="cancelLoomStudioJob()" class="hidden px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/75 border border-rose-500/40 text-[11px] font-medium text-rose-200 cursor-pointer">
+          Cancel Job
+         </button>
+        </div>
+       </div>
+
+       <!-- PROGRESS BAR -->
+       <div class="w-full h-1.5 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
+        <div id="triggers-loom-progress-bar" class="h-full bg-gradient-to-r from-violet-400 to-gb-cyan transition-all duration-300" style="width: 0%;"></div>
+       </div>
+
+       <!-- 1-LINE MAGIC TRIGGER COPY BOX -->
+       <div id="triggers-loom-magic-box" class="hidden p-3.5 rounded-lg bg-slate-950/90 border border-violet-500/40 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+         <label for="triggers-loom-magic-input" class="text-xs font-semibold text-violet-200">
+          <i class="fas fa-terminal text-[11px] mr-1.5 text-violet-400"></i>1-Line Magic Trigger for AI Studio (Single-Job Expiring Token)
+         </label>
+         <span id="triggers-loom-keyframes-count" class="text-[11px] font-mono text-slate-400"></span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+         <input id="triggers-loom-magic-input" type="text" readonly class="min-w-0 flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono text-gb-cyan focus:outline-none">
+         <button type="button" id="triggers-loom-copy-magic-btn" onclick="copyLoomStudioMagicTrigger()" class="px-3.5 py-2 rounded-lg bg-violet-400 hover:bg-violet-300 text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5">
+          <i class="fas fa-copy text-[11px]"></i>
+          <span>Copy Magic Trigger</span>
+         </button>
+        </div>
+        <p class="text-[11px] text-slate-400">Paste this single line into any new or active AI Studio chat. AI Studio will fetch the keyframes, plan cuts &amp; privacy blurs, and push <code class="font-mono text-slate-300">edit_plan.json</code> straight back to this workflow.</p>
+       </div>
+
+       <!-- PRIVACY BLUR QA GALLERY + APPROVE RENDER BUTTON -->
+       <div id="triggers-loom-qa-box" class="hidden p-3.5 rounded-lg bg-slate-950/90 border border-emerald-500/40 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+         <div>
+          <div class="text-xs font-semibold text-emerald-300">Privacy Blur QA Preview Ready</div>
+          <p class="text-[11px] text-slate-400 mt-0.5">Click any frame to inspect blur coverage in full size. When ready, click Approve &amp; Render 1080p.</p>
+         </div>
+         <button type="button" id="triggers-loom-approve-btn" onclick="approveLoomStudioRender()" class="px-4 py-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5">
+          <i class="fas fa-check-circle text-xs"></i>
+          <span>Approve &amp; Render 1080p</span>
+         </button>
+        </div>
+        <div id="triggers-loom-qa-grid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5"></div>
+       </div>
+
+       <!-- COMPLETED OUTPUTS IN ADMIN FILES MODAL -->
+       <div id="triggers-loom-outputs-box" class="hidden p-3.5 rounded-lg bg-emerald-950/25 border border-emerald-500/40 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+         <div class="text-xs font-semibold text-emerald-300"><i class="fas fa-folder-open mr-1.5"></i>Saved to Admin Files Modal</div>
+         <button type="button" onclick="if(typeof switchTab==='function') switchTab('files');" class="text-[11px] text-gb-cyan hover:text-cyan-300 font-medium cursor-pointer">Open Files Modal →</button>
+        </div>
+        <div id="triggers-loom-outputs-list" class="divide-y divide-slate-800/80 border border-slate-800 rounded-lg bg-slate-950/70 text-xs"></div>
+       </div>
+      </div>
+     </div>
+    </div>
+
    </div>
 
    <!-- RIGHT COLUMN: RECENT TRIGGER EXECUTIONS -->
@@ -421,7 +576,7 @@
      </button>
     </div>
     <div id="triggers-recent-runs-list" class="divide-y divide-slate-800/80 max-h-[540px] overflow-y-auto">
-     <div class="p-5 text-xs text-slate-400">No trigger runs yet. Click a button on the left to dispatch either Magic Hour ASMR or Kie.ai Kitten Couple.</div>
+     <div class="p-5 text-xs text-slate-400">No trigger runs yet. Click a trigger on the left to dispatch Magic Hour ASMR, Kie.ai Kitten Couple, or Loom Studio.</div>
     </div>
     <div class="px-5 py-3.5 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between gap-2 text-xs text-slate-400">
      <span>Temp videos auto-save to Files Modal and auto-delete after publishing.</span>

@@ -1,0 +1,1870 @@
+#!/usr/bin/env python3
+"""
+GlennBot Automations — Reusable Studio-Polished Loom Video Rendering Engine
+===========================================================================
+100% Free Local Open-Source Stack (Zero Paid APIs):
+- Python 3 + OpenCV + NumPy + Pillow + FFmpeg / FFprobe
+- edge-tts (Microsoft Neural TTS + WordBoundary timestamps)
+- faster-whisper (local CPU word_timestamps=True via FFmpeg float32 PCM pipe)
+- Procedural dark-tech ambient BGM + glass UI chimes + air-whoosh SFX
+- Broadcast audio mastering (sidechaincompress ducking + -14 LUFS loudnorm)
+- Dual .ass (burned-in karaoke highlight) + .srt (soft subtitle) + 1080p thumbnail export
+
+Path-Agnostic Design:
+- Never hardcodes any local machine paths or raw video locations.
+- Every project script imports this module, declares its ProjectConfig, IntroSpec,
+  OutroSpec, and ChapterSpec list, and calls `run_pipeline(...)`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import difflib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import time
+import wave
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+
+import cv2
+import edge_tts
+import numpy as np
+from faster_whisper import WhisperModel
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+try:
+    from studio_bridge import StudioLogger
+except Exception:
+    StudioLogger = None  # type: ignore[assignment]
+
+# ==============================================================================
+# 1. BRAND CONSTANTS & CROSS-PLATFORM FONT LOADER
+# ==============================================================================
+
+OUT_W, OUT_H = 1920, 1080
+FPS = 30
+SR = 48000
+
+DEFAULT_VOICE = "en-US-AndrewNeural"
+DEFAULT_VOICE_RATE = "+5%"
+
+XFADE_DUR = 0.35
+MICRO_DISSOLVE = 0.22
+BEAT_GAP = 0.22
+
+# GlennBot Automations Brand Palette (RGB)
+NAVY_CANVAS = (5, 11, 20)        # #050B14
+SLATE_GLASS = (11, 19, 36)       # #0B1324
+CYAN = (0, 240, 255)             # #00F0FF
+EMERALD = (16, 185, 129)         # #10B981
+AMBER = (245, 158, 11)           # #F59E0B
+WHITE = (248, 250, 252)          # #F8FAFC
+SUB_LIGHT = (203, 213, 225)      # #CBD5E1
+MUTED = (148, 163, 184)          # #94A3B8
+
+FONT_CANDIDATES = {
+    "black": [
+        r"C:\Windows\Fonts\seguibl.ttf",
+        r"C:\Windows\Fonts\segoeuib.ttf",
+        r"C:\Windows\Fonts\arialbd.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ],
+    "bold": [
+        r"C:\Windows\Fonts\segoeuib.ttf",
+        r"C:\Windows\Fonts\arialbd.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ],
+    "semibold": [
+        r"C:\Windows\Fonts\seguisb.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ],
+    "regular": [
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ],
+}
+
+
+def load_font(weight: str, size: int) -> ImageFont.FreeTypeFont:
+    for candidate in FONT_CANDIDATES.get(weight, FONT_CANDIDATES["bold"]):
+        if os.path.exists(candidate):
+            try:
+                return ImageFont.truetype(candidate, size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def fit_font(weight: str, text: str, max_size: int, max_width: int) -> ImageFont.FreeTypeFont:
+    dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    for sz in range(max_size, 22, -2):
+        f = load_font(weight, sz)
+        bb = dummy.textbbox((0, 0), text, font=f)
+        if (bb[2] - bb[0]) <= max_width:
+            return f
+    return load_font(weight, 22)
+
+
+# ==============================================================================
+# 2. DATA STRUCTURES
+# ==============================================================================
+
+@dataclass
+class BlurBox:
+    """Privacy / PII blur box in ORIGINAL source video pixel coordinates."""
+    x: int
+    y: int
+    w: int
+    h: int
+    sigma: float = 24.0
+    passes: int = 3
+    tint_alpha: float = 0.0
+    tint_bgr: Tuple[int, int, int] = (245, 245, 245)
+    start_src_t: Optional[float] = None
+    end_src_t: Optional[float] = None
+
+
+@dataclass
+class ZoomSpec:
+    z0: float = 1.0
+    z1: float = 1.0
+    fx: float = 0.5
+    fy: float = 0.5
+    mode: str = "ease_in_out"  # ease_in_out | late_ease | zoom_and_ease_back
+    z_mid: float = 1.14
+
+
+@dataclass
+class CropPreset:
+    """Source crop rectangle (in source pixels) -> studio viewport box (in 1920x1080)."""
+    src_x: int
+    src_y: int
+    src_w: int
+    src_h: int
+    box_w: int
+    box_h: int
+    box_x: int
+    box_y: int
+    radius: int = 16
+
+
+DEFAULT_CROP_PRESETS: Dict[str, CropPreset] = {
+    "popout": CropPreset(0, 46, 1280, 634, 1792, 888, 64, 40, radius=16),
+    "tab":    CropPreset(0, 74, 1280, 606, 1792, 848, 64, 56, radius=16),
+}
+
+
+@dataclass
+class MicroClip:
+    clip_id: str
+    src_start: float
+    src_end: float
+    window_type: str = "tab"
+    zoom: ZoomSpec = field(default_factory=ZoomSpec)
+    blurs: List[BlurBox] = field(default_factory=list)
+    frame_filter: Optional[Callable[[np.ndarray, float], np.ndarray]] = None
+    weight: float = 1.0
+    badge_text: Optional[str] = None
+    badge_pos: str = "top_right"
+    badge_color: Tuple[int, int, int] = EMERALD
+
+
+@dataclass
+class BeatSpec:
+    beat_id: str
+    text: str
+    clips: List[MicroClip] = field(default_factory=list)
+
+
+@dataclass
+class ChapterSpec:
+    ch_id: str
+    kind: str  # "intro", "demo", "outro"
+    beats: List[BeatSpec]
+    lower_third_title: Optional[str] = None
+    lower_third_sub: Optional[str] = None
+    l3_start: float = 0.30
+    l3_hold: float = 3.50
+    xfade_transition: str = "fade"
+    xfade_dur: float = XFADE_DUR
+    micro_dissolve_dur: float = MICRO_DISSOLVE
+    extra_beat_pad: float = 0.0
+    lead_in: Optional[float] = None
+    tail_pad: Optional[float] = None
+
+
+@dataclass
+class IntroSpec:
+    eyebrow: str
+    title: str
+    subtitle: str
+    meta: str = "LIVE PRODUCTION DEMO  •  GLENNBOT AUTOMATIONS"
+
+
+@dataclass
+class OutroSpec:
+    headline: str
+    subline: str
+    cta: str
+
+
+@dataclass
+class ProjectConfig:
+    project_dir: Path
+    output_stem: str = "Polished_Demo"
+    raw_video_name: Optional[str] = None
+    voice: str = DEFAULT_VOICE
+    voice_rate: str = DEFAULT_VOICE_RATE
+    crop_presets: Dict[str, CropPreset] = field(default_factory=lambda: dict(DEFAULT_CROP_PRESETS))
+    casing_map: Dict[str, str] = field(default_factory=dict)
+    custom_token_normalizer: Optional[Callable[[List[Dict]], List[Dict]]] = None
+    chime_times_fn: Optional[Callable[[Dict], List[Tuple[float, str]]]] = None
+    ass_title: str = "GlennBot Automations Demo"
+    keep_working_tmp: bool = False
+
+    @property
+    def raw_dir(self) -> Path:
+        return self.project_dir / "01_raw_video"
+
+    @property
+    def assets_dir(self) -> Path:
+        return self.project_dir / "02_brand_assets"
+
+    @property
+    def plan_dir(self) -> Path:
+        return self.project_dir / "04_captions_and_plan"
+
+    @property
+    def working_dir(self) -> Path:
+        return self.project_dir / "05_working_files"
+
+    @property
+    def output_dir(self) -> Path:
+        return self.project_dir / "06_final_output"
+
+    def resolve_raw_video(self) -> Path:
+        if self.raw_video_name:
+            p = self.raw_dir / self.raw_video_name
+            if not p.exists():
+                raise FileNotFoundError(f"Raw video not found: {p}")
+            return p
+        exts = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+        vids = sorted([p for p in self.raw_dir.iterdir() if p.is_file() and p.suffix.lower() in exts])
+        if not vids:
+            raise FileNotFoundError(f"No raw video found in {self.raw_dir}")
+        return vids[0]
+
+    def resolve_asset(self, stem_candidates: Tuple[str, ...]) -> Path:
+        for name in stem_candidates:
+            p = self.assets_dir / name
+            if p.exists():
+                return p
+        raise FileNotFoundError(f"Missing brand asset ({stem_candidates}) inside {self.assets_dir}")
+
+
+# ==============================================================================
+# 3. VOICEOVER, FASTER-WHISPER ALIGNMENT & .ASS / .SRT AUTO-CAPTIONS
+# ==============================================================================
+
+def trim_wav_silence(wav_path: Path, thresh_db: float = -45.0, pad_start: float = 0.04, pad_end: float = 0.08) -> Tuple[float, float]:
+    with wave.open(str(wav_path), "rb") as wf:
+        sr = wf.getframerate()
+        nch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        raw = wf.readframes(wf.getnframes())
+    data = np.frombuffer(raw, dtype=np.int16).reshape(-1, nch)
+    mono = np.abs(data.astype(np.float32)).mean(axis=1) / 32768.0
+    thresh = 10 ** (thresh_db / 20.0)
+    idx = np.where(mono > thresh)[0]
+    if len(idx) == 0:
+        return 0.0, len(data) / sr
+    s0 = max(0, int(idx[0]) - int(pad_start * sr))
+    s1 = min(len(data), int(idx[-1]) + int(pad_end * sr))
+    trimmed = data[s0:s1]
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(nch)
+        wf.setsampwidth(sw)
+        wf.setframerate(sr)
+        wf.writeframes(trimmed.tobytes())
+    return s0 / sr, len(trimmed) / sr
+
+
+async def _synth_beat_async(text: str, mp3_path: Path, voice: str, voice_rate: str) -> List[Dict]:
+    comm = edge_tts.Communicate(text, voice, rate=voice_rate, boundary="WordBoundary")
+    words = []
+    with open(mp3_path, "wb") as f:
+        async for ch in comm.stream():
+            if ch["type"] == "audio":
+                f.write(ch["data"])
+            elif ch["type"] == "WordBoundary":
+                words.append({
+                    "start": ch["offset"] / 1e7,
+                    "dur": ch["duration"] / 1e7,
+                    "text": ch["text"],
+                })
+    return words
+
+
+def generate_voiceovers_and_timeline(
+    chapters: List[ChapterSpec],
+    vo_dir: Path,
+    voice: str = DEFAULT_VOICE,
+    voice_rate: str = DEFAULT_VOICE_RATE,
+) -> Dict:
+    vo_dir.mkdir(parents=True, exist_ok=True)
+    print("\n[1/6] Generating edge-tts voiceovers & computing exact beat timeline...", flush=True)
+    beat_data: Dict[str, Dict] = {}
+
+    async def synth_all():
+        for ch in chapters:
+            for beat in ch.beats:
+                mp3_p = vo_dir / f"{beat.beat_id}.mp3"
+                wav_p = vo_dir / f"{beat.beat_id}.wav"
+                words_p = vo_dir / f"{beat.beat_id}_words.json"
+                if wav_p.exists() and words_p.exists():
+                    info = json.loads(words_p.read_text(encoding="utf-8"))
+                    if info.get("text") == beat.text and info.get("voice") == voice and info.get("rate") == voice_rate:
+                        beat_data[beat.beat_id] = info
+                        continue
+                words = await _synth_beat_async(beat.text, mp3_p, voice, voice_rate)
+                subprocess.run(
+                    ["ffmpeg", "-y", "-v", "error", "-i", str(mp3_p), "-ar", str(SR), "-ac", "2", str(wav_p)],
+                    check=True,
+                )
+                trim_s, dur = trim_wav_silence(wav_p)
+                for w in words:
+                    w["start"] = max(0.0, w["start"] - trim_s)
+                    if w["start"] + w["dur"] > dur:
+                        w["dur"] = max(0.04, dur - w["start"])
+                info = {
+                    "id": beat.beat_id,
+                    "text": beat.text,
+                    "voice": voice,
+                    "rate": voice_rate,
+                    "dur": dur,
+                    "wav": str(wav_p),
+                    "words": words,
+                }
+                words_p.write_text(json.dumps(info, indent=2), encoding="utf-8")
+                beat_data[beat.beat_id] = info
+                print(f"  VO {beat.beat_id}: {dur:.2f}s ({len(words)} words)", flush=True)
+
+    asyncio.run(synth_all())
+
+    timeline: Dict = {"chapters": [], "xfade_times": [], "words": [], "total_dur": 0.0}
+    global_cursor = 0.0
+    for ci, ch in enumerate(chapters):
+        ch_global_start = global_cursor
+        if ci > 0:
+            timeline["xfade_times"].append(ch_global_start)
+
+        lead_in = ch.lead_in if ch.lead_in is not None else (0.22 if ch.kind == "intro" else (0.28 if ch.kind == "outro" else 0.25))
+        tail_pad = ch.tail_pad if ch.tail_pad is not None else (0.35 if ch.kind == "intro" else (1.40 if ch.kind == "outro" else 0.35))
+        gap_between = BEAT_GAP + ch.extra_beat_pad
+
+        local_t = lead_in
+        ch_beats_out = []
+        for bi, beat in enumerate(ch.beats):
+            binfo = beat_data[beat.beat_id]
+            bdur = binfo["dur"]
+            audio_local_start = local_t
+            audio_global_start = ch_global_start + audio_local_start
+
+            vis_start = 0.0 if bi == 0 else (audio_local_start - gap_between * 0.30)
+            if bi == len(ch.beats) - 1:
+                vis_end = audio_local_start + bdur + tail_pad + ch.extra_beat_pad
+            else:
+                vis_end = audio_local_start + bdur + gap_between * 0.70
+
+            ch_beats_out.append({
+                "beat_id": beat.beat_id,
+                "wav": binfo["wav"],
+                "audio_local_start": audio_local_start,
+                "audio_global_start": audio_global_start,
+                "audio_dur": bdur,
+                "vis_start": vis_start,
+                "vis_dur": vis_end - vis_start,
+            })
+
+            for w in binfo["words"]:
+                timeline["words"].append({
+                    "start": audio_global_start + w["start"],
+                    "end": audio_global_start + w["start"] + w["dur"],
+                    "text": w["text"],
+                    "beat_id": beat.beat_id,
+                })
+
+            local_t += bdur + (gap_between if bi < len(ch.beats) - 1 else 0.0)
+
+        ch_frames = int(round((local_t + tail_pad + ch.extra_beat_pad) * FPS))
+        ch_dur = ch_frames / FPS
+        if ch_beats_out:
+            prev_sum = sum(b["vis_dur"] for b in ch_beats_out[:-1])
+            ch_beats_out[-1]["vis_dur"] = ch_dur - prev_sum
+
+        timeline["chapters"].append({
+            "ch_id": ch.ch_id,
+            "kind": ch.kind,
+            "global_start": ch_global_start,
+            "dur": ch_dur,
+            "frames": ch_frames,
+            "xfade_dur": ch.xfade_dur,
+            "beats": ch_beats_out,
+        })
+        print(f"  Chapter {ch.ch_id}: start={ch_global_start:.2f}s, dur={ch_dur:.2f}s ({ch_frames}f)", flush=True)
+
+        if ci < len(chapters) - 1:
+            global_cursor = ch_global_start + ch_dur - chapters[ci + 1].xfade_dur
+        else:
+            global_cursor = ch_global_start + ch_dur
+
+    timeline["total_dur"] = global_cursor
+    print(f"  ==> Total exact timeline duration: {global_cursor:.2f}s ({int(global_cursor//60)}:{global_cursor%60:05.2f})", flush=True)
+
+    total_samples = int(math.ceil(global_cursor * SR))
+    vo_buf = np.zeros((total_samples, 2), dtype=np.float32)
+    for ch_t in timeline["chapters"]:
+        for b in ch_t["beats"]:
+            with wave.open(b["wav"], "rb") as wf:
+                raw = wf.readframes(wf.getnframes())
+            arr = np.frombuffer(raw, dtype=np.int16).reshape(-1, 2).astype(np.float32) / 32768.0
+            s0 = int(round(b["audio_global_start"] * SR))
+            s1 = min(total_samples, s0 + len(arr))
+            if s1 > s0:
+                vo_buf[s0:s1] += arr[: s1 - s0]
+
+    vo_master = vo_dir / "vo_master.wav"
+    vo_int16 = np.clip(vo_buf * 32767.0, -32768, 32767).astype(np.int16)
+    with wave.open(str(vo_master), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(SR)
+        wf.writeframes(vo_int16.tobytes())
+
+    timeline["vo_master"] = str(vo_master)
+    (vo_dir / "timeline.json").write_text(json.dumps(timeline, indent=2), encoding="utf-8")
+    return timeline
+
+
+def run_whisper_alignment(vo_master: Path, vo_dir: Path, words: List[Dict]) -> List[Dict]:
+    """Decode audio via FFmpeg f32le PCM pipe into faster-whisper (avoids pyav metadata_errors)."""
+    whisper_json = vo_dir / "whisper_words.json"
+    if whisper_json.exists():
+        w_words = json.loads(whisper_json.read_text(encoding="utf-8"))
+        print(f"  Reusing cached faster-whisper alignment ({len(w_words)} words)", flush=True)
+    else:
+        print("  Running local faster-whisper (base.en, word_timestamps=True)...", flush=True)
+        p = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(vo_master), "-f", "f32le", "-ac", "1", "-ar", "16000", "-"],
+            capture_output=True,
+            check=True,
+        )
+        audio_np = np.frombuffer(p.stdout, dtype=np.float32)
+        model = WhisperModel("base.en", device="cpu", compute_type="int8")
+        segs, _ = model.transcribe(audio_np, word_timestamps=True, vad_filter=False)
+        w_words = []
+        for s in segs:
+            if s.words:
+                for ww in s.words:
+                    tok = ww.word.strip()
+                    if tok:
+                        w_words.append({"start": float(ww.start), "end": float(ww.end), "text": tok})
+        whisper_json.write_text(json.dumps(w_words, indent=2), encoding="utf-8")
+        print(f"  faster-whisper extracted {len(w_words)} word timestamps.", flush=True)
+
+    def _norm(s: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", s.lower())
+
+    gt_keys = [_norm(w["text"]) for w in words]
+    wh_keys = [_norm(w["text"]) for w in w_words]
+    sm = difflib.SequenceMatcher(None, gt_keys, wh_keys, autojunk=False)
+    aligned = [dict(w) for w in words]
+    matched_count = 0
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            for k in range(i2 - i1):
+                gw = aligned[i1 + k]
+                ww = w_words[j1 + k]
+                if abs(gw["start"] - ww["start"]) <= 0.10 and abs(gw["end"] - ww["end"]) <= 0.12:
+                    new_s = 0.65 * gw["start"] + 0.35 * ww["start"]
+                    new_e = max(new_s + 0.05, 0.65 * gw["end"] + 0.35 * ww["end"])
+                    gw["start"] = new_s
+                    gw["end"] = new_e
+                    matched_count += 1
+    print(f"  Whisper-verified & aligned {matched_count}/{len(words)} words within +-0.10s.", flush=True)
+    return aligned
+
+
+def default_normalize_tokens(words: List[Dict], extra_casing: Optional[Dict[str, str]] = None) -> List[Dict]:
+    casing = {
+        "glennbot": "GlennBot",
+        "glennbot's": "GlennBot's",
+        "automations": "Automations",
+        "n8n": "n8n",
+        "vapi": "VAPI",
+        "paypal": "PayPal",
+        "api": "API",
+        "crm": "CRM",
+        "oauth": "OAuth",
+        "google": "Google",
+        "sheets": "Sheets",
+        "gmail": "Gmail",
+        "whatsapp": "WhatsApp",
+        "instagram": "Instagram",
+        "facebook": "Facebook",
+        "tiktok": "TikTok",
+        "youtube": "YouTube",
+        "gemini": "Gemini",
+        "postgresql": "PostgreSQL",
+    }
+    if extra_casing:
+        casing.update({k.lower(): v for k, v in extra_casing.items()})
+
+    out: List[Dict] = []
+    n = len(words)
+    i = 0
+
+    def _same_beat(a: int, b: int) -> bool:
+        return 0 <= a < n and 0 <= b < n and words[a]["beat_id"] == words[b]["beat_id"]
+
+    def _alnum(idx: int) -> str:
+        return re.sub(r"[^a-z0-9]", "", words[idx]["text"].lower())
+
+    def _low(idx: int) -> str:
+        return words[idx]["text"].strip().lower().strip(".,;:?!")
+
+    def _trailing_punct(idx: int) -> str:
+        t = words[idx]["text"].strip()
+        return t[len(t.rstrip(".,;:?!")) :]
+
+    while i < n:
+        w = words[i]
+        bid = w["beat_id"]
+        txt = w["text"].strip()
+        low = _low(i)
+
+        # Normalize spoken 'en-eight-en' -> 'n8n'
+        if _alnum(i) == "eneighten":
+            out.append({"start": w["start"], "end": w["end"], "text": "n8n" + _trailing_punct(i), "beat_id": bid})
+            i += 1
+            continue
+        if low == "en":
+            acc = "en"
+            matched = False
+            for j in range(i + 1, min(n, i + 6)):
+                if not _same_beat(i, j):
+                    break
+                piece = _alnum(j)
+                if piece in ("eight", "8", "en", ""):
+                    acc += piece
+                    if acc in ("eneighten", "en8en"):
+                        out.append({"start": w["start"], "end": words[j]["end"], "text": "n8n" + _trailing_punct(j), "beat_id": bid})
+                        i = j + 1
+                        matched = True
+                        break
+                else:
+                    break
+            if matched:
+                continue
+
+        # Glue standalone punctuation onto preceding token
+        if txt in (".", ",", ";", ":", "?", "!", "—", "-") and out and out[-1]["beat_id"] == bid:
+            if txt not in ("—", "-"):
+                out[-1]["text"] += txt
+            out[-1]["end"] = max(out[-1]["end"], w["end"])
+            i += 1
+            continue
+
+        clean_key = txt.lower().strip(".,;:?!")
+        if clean_key in casing:
+            trailing = txt[len(txt.rstrip(".,;:?!")) :]
+            txt = casing[clean_key] + trailing
+
+        item = dict(w)
+        item["text"] = txt
+        out.append(item)
+        i += 1
+
+    return out
+
+
+def _fmt_ass_time(sec: float) -> str:
+    sec = max(0.0, sec)
+    cs = int(round(sec * 100))
+    h, cs = divmod(cs, 360000)
+    m, cs = divmod(cs, 6000)
+    s, cs = divmod(cs, 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def _fmt_srt_time(sec: float) -> str:
+    sec = max(0.0, sec)
+    ms = int(round(sec * 1000))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def generate_ass_and_srt_captions(
+    timeline: Dict,
+    vo_dir: Path,
+    ass_path: Path,
+    srt_path: Path,
+    config: ProjectConfig,
+) -> None:
+    print(f"[2/6] Aligning with faster-whisper & generating .ass + .srt captions -> {ass_path.name}", flush=True)
+    aligned = run_whisper_alignment(Path(timeline["vo_master"]), vo_dir, timeline["words"])
+    if config.custom_token_normalizer is not None:
+        words = config.custom_token_normalizer(aligned)
+    else:
+        words = default_normalize_tokens(aligned, extra_casing=config.casing_map)
+
+    phrases: List[List[Dict]] = []
+    cur: List[Dict] = []
+    for w in words:
+        cur_chars = sum(len(x["text"]) + 1 for x in cur)
+        gap = (w["start"] - cur[-1]["end"]) if cur else 0.0
+        same_beat = (w["beat_id"] == cur[-1]["beat_id"]) if cur else True
+        is_long_tok = len(w["text"]) >= 22
+        has_long_tok = any(len(x["text"]) >= 22 for x in cur)
+
+        should_break = False
+        if cur:
+            if not same_beat:
+                should_break = True
+            elif is_long_tok and cur_chars > 14:
+                should_break = True
+            elif has_long_tok and cur_chars + len(w["text"]) > 44:
+                should_break = True
+            elif gap > 0.34 and len(cur) >= 2:
+                should_break = True
+            elif len(cur) >= 5:
+                should_break = True
+            elif not has_long_tok and cur_chars + len(w["text"]) > 36 and len(cur) >= 3:
+                should_break = True
+
+        if should_break:
+            phrases.append(cur)
+            cur = [w]
+        else:
+            cur.append(w)
+    if cur:
+        phrases.append(cur)
+
+    merged: List[List[Dict]] = []
+    for ph in phrases:
+        if (
+            len(ph) == 1
+            and len(ph[0]["text"]) < 20
+            and merged
+            and merged[-1][-1]["beat_id"] == ph[0]["beat_id"]
+            and len(merged[-1]) <= 5
+            and not any(len(x["text"]) >= 22 for x in merged[-1])
+        ):
+            merged[-1].extend(ph)
+        else:
+            merged.append(ph)
+    phrases = merged
+
+    header = f"""[Script Info]
+Title: {config.ass_title}
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Segoe UI,42,&H00FCFAF8,&H00FCFAF8,&HA8140B05,&HA8140B05,-1,0,0,0,100,100,0.4,0,3,13,0,2,80,80,50,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    ass_lines = [header]
+    srt_blocks: List[str] = []
+    CYAN_TAG = r"{\c&H00FFF000&}"
+    WHITE_TAG = r"{\c&H00FCFAF8&}"
+
+    for pi, ph in enumerate(phrases):
+        next_phrase_start = phrases[pi + 1][0]["start"] if pi + 1 < len(phrases) else (ph[-1]["end"] + 0.35)
+        ph_start = ph[0]["start"]
+        ph_end = min(ph[-1]["end"] + 0.14, next_phrase_start - 0.02)
+        if ph_end <= ph_start + 0.05:
+            ph_end = ph_start + 0.10
+        srt_text = " ".join(tok["text"] for tok in ph)
+        srt_blocks.append(f"{pi + 1}\n{_fmt_srt_time(ph_start)} --> {_fmt_srt_time(ph_end)}\n{srt_text}\n")
+
+        for wi, w in enumerate(ph):
+            ev_start = w["start"]
+            ev_end = ph[wi + 1]["start"] if wi + 1 < len(ph) else ph_end
+            if ev_end <= ev_start + 0.02:
+                ev_end = ev_start + 0.05
+            parts = []
+            for j, token in enumerate(ph):
+                txt = token["text"].replace("{", "(").replace("}", ")")
+                parts.append(f"{CYAN_TAG}{txt}{WHITE_TAG}" if j == wi else txt)
+            rendered = "  " + " ".join(parts) + "  "
+            ass_lines.append(f"Dialogue: 0,{_fmt_ass_time(ev_start)},{_fmt_ass_time(ev_end)},Default,,0,0,0,,{rendered}\n")
+
+    ass_path.parent.mkdir(parents=True, exist_ok=True)
+    srt_path.parent.mkdir(parents=True, exist_ok=True)
+    ass_path.write_text("".join(ass_lines), encoding="utf-8-sig")
+    srt_path.write_text("\n".join(srt_blocks), encoding="utf-8")
+    print(f"  Generated {len(phrases)} caption phrases ({len(words)} highlighted word events).", flush=True)
+
+
+# ==============================================================================
+# 4. PROCEDURAL DARK-TECH BGM, GLASS UI CHIMES, WHOOSHES & -14 LUFS MASTERING
+# ==============================================================================
+
+def _lowpass_fft(x: np.ndarray, cutoff_hz: float, sr: int) -> np.ndarray:
+    n = len(x)
+    freqs = np.fft.rfftfreq(n, d=1.0 / sr)
+    f0, f1 = cutoff_hz * 0.75, cutoff_hz * 1.45
+    h = np.ones_like(freqs)
+    mask = (freqs > f0) & (freqs < f1)
+    h[mask] = 0.5 * (1.0 + np.cos(np.pi * (freqs[mask] - f0) / (f1 - f0)))
+    h[freqs >= f1] = 0.0
+    if x.ndim == 1:
+        return np.fft.irfft(np.fft.rfft(x) * h, n=n).astype(np.float32)
+    out = np.empty_like(x, dtype=np.float32)
+    for ch in range(x.shape[1]):
+        out[:, ch] = np.fft.irfft(np.fft.rfft(x[:, ch]) * h, n=n)
+    return out
+
+
+def generate_ambient_bgm(total_dur: float, out_wav: Path) -> None:
+    """Synthesize warm dark-tech ambient synth bed (Cmaj9 -> Am9 -> Fmaj9 -> G6 at 94 BPM)."""
+    print("[3/6] Synthesizing dark-tech ambient BGM, glass UI chimes & whoosh SFX...", flush=True)
+    dur = total_dur + 1.0
+    n = int(math.ceil(dur * SR))
+    t = np.arange(n, dtype=np.float32) / SR
+
+    bpm = 94.0
+    beat_sec = 60.0 / bpm
+    bar_sec = beat_sec * 4.0
+
+    chords = [
+        [130.81, 196.00, 246.94, 293.66, 329.63],
+        [110.00, 164.81, 196.00, 246.94, 261.63],
+        [87.31,  130.81, 164.81, 196.00, 220.00],
+        [98.00,  146.83, 164.81, 246.94, 293.66],
+    ]
+    arp_notes = [
+        [329.63, 392.00, 493.88, 587.33],
+        [261.63, 329.63, 392.00, 493.88],
+        [220.00, 261.63, 329.63, 392.00],
+        [246.94, 293.66, 392.00, 493.88],
+    ]
+
+    pad_l = np.zeros(n, dtype=np.float32)
+    pad_r = np.zeros(n, dtype=np.float32)
+    pluck_l = np.zeros(n, dtype=np.float32)
+    pluck_r = np.zeros(n, dtype=np.float32)
+    pulse = np.zeros(n, dtype=np.float32)
+
+    for b in range(int(math.ceil(dur / bar_sec)) + 1):
+        ci = b % 4
+        b_start = int(b * bar_sec * SR)
+        if b_start >= n:
+            break
+        seg_len = min(int(bar_sec * SR), n - b_start)
+        bt = np.arange(seg_len, dtype=np.float32) / SR
+
+        env = np.ones(seg_len, dtype=np.float32)
+        fade = min(int(0.28 * SR), seg_len // 3)
+        if fade > 0:
+            env[:fade] = np.sin(0.5 * np.pi * np.linspace(0, 1, fade, dtype=np.float32)) ** 2
+            env[-fade:] = np.cos(0.5 * np.pi * np.linspace(0, 1, fade, dtype=np.float32)) ** 2
+
+        ch_l = np.zeros(seg_len, dtype=np.float32)
+        ch_r = np.zeros(seg_len, dtype=np.float32)
+        for fi, freq in enumerate(chords[ci]):
+            amp = 0.24 if fi == 0 else (0.14 if fi <= 2 else 0.09)
+            phase0 = b * 0.7 + fi * 1.3
+            f_l = freq * (1.0 - 0.0018 * (fi % 2 * 2 - 1))
+            f_r = freq * (1.0 + 0.0018 * (fi % 2 * 2 - 1))
+            ch_l += amp * (np.sin(2 * np.pi * f_l * bt + phase0) + 0.12 * np.sin(4 * np.pi * f_l * bt + phase0))
+            ch_r += amp * (np.sin(2 * np.pi * f_r * bt + phase0 + 0.4) + 0.12 * np.sin(4 * np.pi * f_r * bt + phase0))
+
+        pad_l[b_start : b_start + seg_len] += ch_l * env
+        pad_r[b_start : b_start + seg_len] += ch_r * env
+
+        for step in range(4):
+            s0 = int((b * bar_sec + step * beat_sec) * SR)
+            n_dur = int(min(1.10 * SR, n - s0))
+            if n_dur <= 100 or s0 >= n:
+                continue
+            nt = np.arange(n_dur, dtype=np.float32) / SR
+            f = arp_notes[ci][step % len(arp_notes[ci])]
+            tone = (np.sin(2 * np.pi * f * nt) + 0.18 * np.sin(4 * np.pi * f * nt) * np.exp(-nt * 8.0)) * np.minimum(1.0, nt / 0.015) * np.exp(-nt * 3.5) * 0.11
+            pan = 0.35 if (step % 2 == 0) else 0.65
+            pluck_l[s0 : s0 + n_dur] += tone * (1.0 - pan)
+            pluck_r[s0 : s0 + n_dur] += tone * pan
+
+        for beat_idx in (0, 2):
+            s0 = int((b * bar_sec + beat_idx * beat_sec) * SR)
+            k_len = int(min(0.18 * SR, n - s0))
+            if k_len <= 100 or s0 >= n:
+                continue
+            kt = np.arange(k_len, dtype=np.float32) / SR
+            phase = 2 * np.pi * np.cumsum(76.0 * np.exp(-kt * 22.0) + 45.0) / SR
+            pulse[s0 : s0 + k_len] += 0.13 * np.sin(phase) * np.minimum(1.0, kt / 0.008) * np.exp(-kt * 18.0)
+
+    delay_samp = int(beat_sec * 0.75 * SR)
+    if delay_samp < n:
+        pluck_l[delay_samp:] += 0.26 * pluck_r[:-delay_samp]
+        pluck_r[delay_samp:] += 0.26 * pluck_l[:-delay_samp]
+
+    lfo = 0.88 + 0.12 * np.sin(2 * np.pi * 0.12 * t)
+    mix = np.stack([
+        pad_l * lfo * 0.55 + pluck_l * 0.68 + pulse * 0.48,
+        pad_r * lfo * 0.55 + pluck_r * 0.68 + pulse * 0.48,
+    ], axis=1)
+    mix = _lowpass_fft(mix, cutoff_hz=2300.0, sr=SR)
+
+    fi_n, fo_n = int(0.8 * SR), int(2.0 * SR)
+    if fi_n < n:
+        mix[:fi_n] *= np.linspace(0, 1, fi_n, dtype=np.float32)[:, None]
+    end_idx = min(n, int(total_dur * SR))
+    if fo_n < end_idx:
+        mix[end_idx - fo_n : end_idx] *= np.linspace(1, 0, fo_n, dtype=np.float32)[:, None]
+        mix[end_idx:] = 0.0
+
+    mix = mix / (np.max(np.abs(mix)) + 1e-6) * 0.70
+    pcm = np.clip(mix * 32767.0, -32768, 32767).astype(np.int16)
+    with wave.open(str(out_wav), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(SR)
+        wf.writeframes(pcm.tobytes())
+
+
+def synth_glass_chime(f1: float = 587.33, f2: float = 880.0, dur: float = 0.62, peak: float = 0.10) -> np.ndarray:
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float32) / SR
+    out = np.zeros((n, 2), dtype=np.float32)
+    e1 = np.minimum(1.0, t / 0.008) * np.exp(-t * 8.5)
+    n1 = (np.sin(2 * np.pi * f1 * t) + 0.18 * np.sin(4 * np.pi * f1 * t) * np.exp(-t * 14.0)) * e1
+    out[:, 0] += n1 * 0.56
+    out[:, 1] += n1 * 0.44
+    off = int(0.075 * SR)
+    if off < n:
+        t2 = np.arange(n - off, dtype=np.float32) / SR
+        e2 = np.minimum(1.0, t2 / 0.008) * np.exp(-t2 * 7.2)
+        n2 = (np.sin(2 * np.pi * f2 * t2) + 0.16 * np.sin(4 * np.pi * f2 * t2) * np.exp(-t2 * 13.0)) * e2
+        out[off:, 0] += n2 * 0.44
+        out[off:, 1] += n2 * 0.56
+    return (out / (float(np.max(np.abs(out))) + 1e-6)) * peak
+
+
+def generate_sfx_track(timeline: Dict, out_wav: Path, chime_events: Optional[List[Tuple[float, str]]] = None) -> None:
+    total_dur = timeline["total_dur"]
+    n = int(math.ceil(total_dur * SR))
+    buf = np.zeros((n, 2), dtype=np.float32)
+
+    w_dur = 0.42
+    wn = int(w_dur * SR)
+    wt = np.arange(wn, dtype=np.float32) / SR
+    noise = np.random.default_rng(42).standard_normal(wn).astype(np.float32)
+    freqs = np.fft.rfftfreq(wn, d=1.0 / SR)
+    bp = np.exp(-0.5 * ((freqs - 680.0) / 360.0) ** 2)
+    swoosh = np.fft.irfft(np.fft.rfft(noise) * bp, n=wn).astype(np.float32)
+    swoosh /= np.max(np.abs(swoosh)) + 1e-6
+    bell = np.sin(np.pi * wt / w_dur) ** 1.8
+    sub = 0.25 * np.sin(2 * np.pi * np.cumsum(220.0 + 240.0 * np.sin(np.pi * wt / w_dur)) / SR)
+    mono_whoosh = (swoosh * 0.75 + sub) * bell
+    whoosh_st = np.stack([
+        mono_whoosh * np.cos(0.5 * np.pi * wt / w_dur * 0.65 + 0.15),
+        mono_whoosh * np.sin(0.5 * np.pi * wt / w_dur * 0.65 + 0.15),
+    ], axis=1) * 0.11
+
+    for xt in timeline["xfade_times"]:
+        s0 = max(0, int((xt - 0.06) * SR))
+        s1 = min(n, s0 + wn)
+        if s1 > s0:
+            buf[s0:s1] += whoosh_st[: s1 - s0]
+
+    chime_std = synth_glass_chime(587.33, 880.00, dur=0.60, peak=0.10)
+    chime_win = synth_glass_chime(659.25, 987.77, dur=0.72, peak=0.11)
+    for ct, style in (chime_events or []):
+        sig = chime_win if style == "win" else chime_std
+        s0 = max(0, int(ct * SR))
+        s1 = min(n, s0 + len(sig))
+        if s1 > s0:
+            buf[s0:s1] += sig[: s1 - s0]
+
+    pcm = np.clip(buf * 32767.0, -32768, 32767).astype(np.int16)
+    with wave.open(str(out_wav), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(SR)
+        wf.writeframes(pcm.tobytes())
+
+
+def master_audio(vo_wav: Path, bgm_wav: Path, sfx_wav: Path, out_wav: Path, total_dur: float) -> None:
+    print("[4/6] Mixing & mastering audio (sidechain ducking + -14 LUFS loudnorm)...", flush=True)
+    fc = (
+        "[0:a]highpass=f=75,equalizer=f=3200:t=q:w=1.2:g=1.8,"
+        "acompressor=threshold=-18dB:ratio=2.5:attack=8:release=120:makeup=1.5,asplit=2[vo_main][vo_sc];"
+        "[1:a]volume=-23dB[bgm_lvl];"
+        "[bgm_lvl][vo_sc]sidechaincompress=threshold=0.018:ratio=4.5:attack=45:release=380:knee=4[bgm_ducked];"
+        "[vo_main][bgm_ducked][2:a]amix=inputs=3:duration=first:dropout_transition=0:normalize=0,"
+        f"atrim=0:{total_dur:.4f},asetpts=PTS-STARTPTS,"
+        "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=summary[aout]"
+    )
+    res = subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "info",
+            "-i", str(vo_wav), "-i", str(bgm_wav), "-i", str(sfx_wav),
+            "-filter_complex", fc, "-map", "[aout]",
+            "-ar", str(SR), "-ac", "2", "-c:a", "pcm_s16le", str(out_wav),
+        ],
+        capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg audio mastering failed:\n{res.stderr[-2000:]}")
+    for line in res.stderr.splitlines():
+        if any(k in line for k in ("Output Integrated", "Output True Peak", "Output LRA")):
+            print(" ", line.strip(), flush=True)
+
+
+# ==============================================================================
+# 5. BRANDED GRAPHICS ENGINE (PILLOW RGBA — #050B14 / #00F0FF / #10B981)
+# ==============================================================================
+
+def _rgba_to_bgr_alpha(pil_img: Image.Image) -> Tuple[np.ndarray, np.ndarray]:
+    arr = np.array(pil_img.convert("RGBA"))
+    return arr[:, :, [2, 1, 0]].astype(np.float32), (arr[:, :, 3:4].astype(np.float32)) / 255.0
+
+
+def _rgba_to_cropped_layer(pil_img: Image.Image) -> Tuple[int, int, np.ndarray, np.ndarray]:
+    bbox = pil_img.getbbox()
+    if bbox is None:
+        return 0, 0, np.zeros((1, 1, 3), dtype=np.float32), np.zeros((1, 1, 1), dtype=np.float32)
+    x0, y0, x1, y1 = bbox
+    bgr, a = _rgba_to_bgr_alpha(pil_img.crop(bbox))
+    return x0, y0, bgr, a
+
+
+def build_studio_backdrop() -> np.ndarray:
+    img = Image.new("RGBA", (OUT_W, OUT_H), (*NAVY_CANVAS, 255))
+    yy, xx = np.mgrid[0:OUT_H, 0:OUT_W].astype(np.float32)
+    dist = np.sqrt(((xx - OUT_W * 0.5) / 880.0) ** 2 + ((yy - OUT_H * 0.44) / 520.0) ** 2)
+    glow = np.clip(1.0 - dist, 0.0, 1.0) ** 2.2
+
+    base = np.array(img, dtype=np.float32)
+    base[:, :, 0] += glow * 4.0
+    base[:, :, 1] += glow * 28.0
+    base[:, :, 2] += glow * 38.0
+
+    vdist = np.sqrt(((xx - OUT_W * 0.5) / (OUT_W * 0.65)) ** 2 + ((yy - OUT_H * 0.5) / (OUT_H * 0.65)) ** 2)
+    vig = np.clip(1.0 - np.clip(vdist - 0.55, 0.0, 1.0) * 0.45, 0.55, 1.0)
+    base[:, :, :3] *= vig[:, :, None]
+
+    grid_mask = np.zeros((OUT_H, OUT_W), dtype=np.float32)
+    grid_mask[::64, :] = 1.0
+    grid_mask[:, ::64] = 1.0
+    base[:, :, 0] += grid_mask * 1.5
+    base[:, :, 1] += grid_mask * 8.0
+    base[:, :, 2] += grid_mask * 11.0
+    return np.clip(base[:, :, :3], 0, 255).astype(np.uint8)[:, :, ::-1].copy()
+
+
+def build_watermark_badge(profile_img: Path, size: int = 54) -> Tuple[np.ndarray, np.ndarray]:
+    pad = 10
+    full = size + pad * 2
+    canvas = Image.new("RGBA", (full, full), (0, 0, 0, 0))
+    sh = Image.new("RGBA", (full, full), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).ellipse([pad, pad + 2, pad + size, pad + size + 2], fill=(0, 0, 0, 155))
+    canvas = Image.alpha_composite(canvas, sh.filter(ImageFilter.GaussianBlur(5)))
+
+    prof = Image.open(profile_img).convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+    m2 = Image.new("L", (size * 2, size * 2), 0)
+    ImageDraw.Draw(m2).ellipse([0, 0, size * 2 - 1, size * 2 - 1], fill=255)
+    mask = m2.resize((size, size), Image.Resampling.LANCZOS)
+    badge = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    badge.paste(prof, (0, 0), mask)
+    canvas.paste(badge, (pad, pad), badge)
+
+    rim = Image.new("RGBA", (full * 2, full * 2), (0, 0, 0, 0))
+    ImageDraw.Draw(rim).ellipse(
+        [pad * 2 + 1, pad * 2 + 1, (pad + size) * 2 - 1, (pad + size) * 2 - 1],
+        outline=(*CYAN, 180), width=3,
+    )
+    canvas = Image.alpha_composite(canvas, rim.resize((full, full), Image.Resampling.LANCZOS))
+    arr = np.array(canvas)
+    arr[:, :, 3] = (arr[:, :, 3].astype(np.float32) * 0.82).astype(np.uint8)
+    return _rgba_to_bgr_alpha(Image.fromarray(arr))
+
+
+def build_frame_chrome(preset: CropPreset) -> Dict:
+    box_w, box_h, box_x, box_y, radius = preset.box_w, preset.box_h, preset.box_x, preset.box_y, preset.radius
+    m2 = Image.new("L", (box_w * 2, box_h * 2), 0)
+    ImageDraw.Draw(m2).rounded_rectangle([0, 0, box_w * 2 - 1, box_h * 2 - 1], radius=radius * 2, fill=255)
+    mask_f = (np.array(m2.resize((box_w, box_h), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0)[:, :, None]
+
+    backdrop_rgba = Image.fromarray(build_studio_backdrop()[:, :, ::-1]).convert("RGBA")
+    shadow = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle(
+        [box_x - 4, box_y + 8, box_x + box_w + 4, box_y + box_h + 18], radius=radius + 4, fill=(1, 3, 8, 195),
+    )
+    backdrop_rgba = Image.alpha_composite(backdrop_rgba, shadow.filter(ImageFilter.GaussianBlur(22)))
+
+    glow = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).rounded_rectangle(
+        [box_x - 2, box_y - 2, box_x + box_w + 2, box_y + box_h + 2], radius=radius + 2, outline=(*CYAN, 62), width=4,
+    )
+    backdrop_rgba = Image.alpha_composite(backdrop_rgba, glow.filter(ImageFilter.GaussianBlur(6)))
+    bg_bgr = np.array(backdrop_rgba.convert("RGB"))[:, :, ::-1].copy()
+
+    pad = 4
+    ow, oh = box_w + pad * 2, box_h + pad * 2
+    b2 = Image.new("RGBA", (ow * 2, oh * 2), (0, 0, 0, 0))
+    ImageDraw.Draw(b2).rounded_rectangle(
+        [pad * 2, pad * 2, (pad + box_w) * 2 - 1, (pad + box_h) * 2 - 1], radius=radius * 2, outline=(*CYAN, 105), width=3,
+    )
+    border_bgr, border_a = _rgba_to_bgr_alpha(b2.resize((ow, oh), Image.Resampling.LANCZOS))
+    strip = radius + pad + 4
+    border_strips = [
+        (box_x - pad, box_y - pad, border_bgr[:strip, :], border_a[:strip, :]),
+        (box_x - pad, box_y + box_h + pad - strip, border_bgr[oh - strip :, :], border_a[oh - strip :, :]),
+        (box_x - pad, box_y - pad + strip, border_bgr[strip : oh - strip, :strip], border_a[strip : oh - strip, :strip]),
+        (box_x + box_w + pad - strip, box_y - pad + strip, border_bgr[strip : oh - strip, ow - strip :], border_a[strip : oh - strip, ow - strip :]),
+    ]
+    cs = radius + 2
+    corner_bg = [
+        (0, 0, bg_bgr[box_y : box_y + cs, box_x : box_x + cs].astype(np.float32), mask_f[:cs, :cs]),
+        (box_w - cs, 0, bg_bgr[box_y : box_y + cs, box_x + box_w - cs : box_x + box_w].astype(np.float32), mask_f[:cs, box_w - cs :]),
+        (0, box_h - cs, bg_bgr[box_y + box_h - cs : box_y + box_h, box_x : box_x + cs].astype(np.float32), mask_f[box_h - cs :, :cs]),
+        (box_w - cs, box_h - cs, bg_bgr[box_y + box_h - cs : box_y + box_h, box_x + box_w - cs : box_x + box_w].astype(np.float32), mask_f[box_h - cs :, box_w - cs :]),
+    ]
+    return {
+        "preset": preset, "box_x": box_x, "box_y": box_y, "box_w": box_w, "box_h": box_h,
+        "cs": cs, "corner_bg": corner_bg, "bg_bgr": bg_bgr, "border_strips": border_strips,
+    }
+
+
+def build_lower_third_asset(title: str, subtitle: str) -> Tuple[np.ndarray, np.ndarray]:
+    f_title, f_sub = load_font("bold", 24), load_font("semibold", 17)
+    dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    card_w = max(dummy.textbbox((0, 0), title, font=f_title)[2], dummy.textbbox((0, 0), subtitle, font=f_sub)[2]) + 64
+    card_h, pad = 84, 18
+    full_w, full_h = card_w + pad * 2, card_h + pad * 2
+
+    canvas = Image.new("RGBA", (full_w, full_h), (0, 0, 0, 0))
+    sh = Image.new("RGBA", (full_w, full_h), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle([pad, pad + 5, pad + card_w, pad + card_h + 5], radius=12, fill=(0, 0, 0, 165))
+    canvas = Image.alpha_composite(canvas, sh.filter(ImageFilter.GaussianBlur(10)))
+
+    card = Image.new("RGBA", (full_w, full_h), (0, 0, 0, 0))
+    ImageDraw.Draw(card).rounded_rectangle([pad, pad, pad + card_w, pad + card_h], radius=12, fill=(*SLATE_GLASS, 236), outline=(*CYAN, 85), width=1)
+    bar_glow = Image.new("RGBA", (full_w, full_h), (0, 0, 0, 0))
+    ImageDraw.Draw(bar_glow).rounded_rectangle([pad + 1, pad + 10, pad + 8, pad + card_h - 10], radius=3, fill=(*CYAN, 175))
+    card = Image.alpha_composite(card, bar_glow.filter(ImageFilter.GaussianBlur(5)))
+
+    dr = ImageDraw.Draw(card)
+    dr.rounded_rectangle([pad + 2, pad + 10, pad + 7, pad + card_h - 10], radius=3, fill=(*CYAN, 255))
+    dr.text((pad + 24, pad + 13), title, font=f_title, fill=(*WHITE, 255))
+    dr.text((pad + 24, pad + 48), subtitle, font=f_sub, fill=(*SUB_LIGHT, 238))
+    return _rgba_to_bgr_alpha(Image.alpha_composite(canvas, card))
+
+
+def build_status_pill_asset(text: str, accent_rgb: Tuple[int, int, int] = EMERALD) -> Tuple[np.ndarray, np.ndarray, int]:
+    f = load_font("bold", 19)
+    bb = ImageDraw.Draw(Image.new("RGBA", (10, 10))).textbbox((0, 0), text, font=f)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    pill_w, pill_h, pad = tw + 64, 46, 12
+    fw, fh = pill_w + pad * 2, pill_h + pad * 2
+
+    canvas = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+    sh = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle([pad, pad + 3, pad + pill_w, pad + pill_h + 3], radius=pill_h // 2, fill=(0, 0, 0, 165))
+    canvas = Image.alpha_composite(canvas, sh.filter(ImageFilter.GaussianBlur(7)))
+
+    pill = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+    ImageDraw.Draw(pill).rounded_rectangle([pad, pad, pad + pill_w, pad + pill_h], radius=pill_h // 2, fill=(*SLATE_GLASS, 235), outline=(*accent_rgb, 210), width=2)
+    dot_cx, dot_cy = pad + 24, pad + pill_h // 2
+    dot_glow = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+    ImageDraw.Draw(dot_glow).ellipse([dot_cx - 8, dot_cy - 8, dot_cx + 8, dot_cy + 8], fill=(*accent_rgb, 190))
+    pill = Image.alpha_composite(pill, dot_glow.filter(ImageFilter.GaussianBlur(4)))
+    dr = ImageDraw.Draw(pill)
+    dr.ellipse([dot_cx - 5, dot_cy - 5, dot_cx + 5, dot_cy + 5], fill=(*accent_rgb, 255))
+    dr.text((pad + 40, pad + (pill_h - th) // 2 - 3), text, font=f, fill=(*WHITE, 255))
+    bgr, a = _rgba_to_bgr_alpha(Image.alpha_composite(canvas, pill))
+    return bgr, a, pad
+
+
+def prepare_cover_kenburns_canvas(cover_img: Path) -> np.ndarray:
+    cw, ch = 2112, 1188
+    bg = Image.new("RGBA", (cw, ch), (*NAVY_CANVAS, 255))
+    cov = Image.open(cover_img).convert("RGBA")
+    new_h = int(round(cw * cov.height / cov.width))
+    cov = cov.resize((cw, new_h), Image.Resampling.LANCZOS)
+
+    arr = np.array(cov, dtype=np.float32)
+    y_grad = np.ones(new_h, dtype=np.float32)
+    f_px = int(new_h * 0.22)
+    y_grad[:f_px] = np.sin(0.5 * np.pi * np.linspace(0, 1, f_px)) ** 1.6
+    y_grad[-f_px:] = np.cos(0.5 * np.pi * np.linspace(0, 1, f_px)) ** 1.6
+    arr[:, :, 3] = 255.0 * y_grad[:, None]
+    cov_f = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+    bg.paste(cov_f, (0, (ch - new_h) // 2 - 20), cov_f)
+
+    np_bg = np.array(bg.convert("RGB"), dtype=np.float32)
+    yy, xx = np.mgrid[0:ch, 0:cw].astype(np.float32)
+    r = np.sqrt(((xx - cw * 0.5) / (cw * 0.27)) ** 2 + ((yy - ch * 0.50) / (ch * 0.34)) ** 2)
+    center_mask = 0.5 * (1.0 + np.cos(np.pi * np.clip((r - 0.78) / 0.68, 0.0, 1.0)))
+    dark_alpha = 0.36 + 0.63 * center_mask
+    navy = np.array(NAVY_CANVAS, dtype=np.float32)[None, None, :]
+    np_bg = np_bg * (1.0 - dark_alpha[:, :, None]) + navy * dark_alpha[:, :, None]
+
+    r_glow = np.sqrt(((xx - cw * 0.5) / 620.0) ** 2 + ((yy - ch * 0.42) / 380.0) ** 2)
+    glow = np.clip(1.0 - r_glow, 0.0, 1.0) ** 2.3
+    np_bg[:, :, 0] += glow * 3.0
+    np_bg[:, :, 1] += glow * 34.0
+    np_bg[:, :, 2] += glow * 42.0
+    return np.clip(np_bg, 0, 255).astype(np.uint8)[:, :, ::-1].copy()
+
+
+def build_profile_hero_badge(profile_img: Path, size: int = 200) -> Image.Image:
+    pad = 44
+    full = size + pad * 2
+    canvas = Image.new("RGBA", (full, full), (0, 0, 0, 0))
+    aura = Image.new("RGBA", (full, full), (0, 0, 0, 0))
+    ImageDraw.Draw(aura).ellipse([pad - 4, pad - 4, pad + size + 4, pad + size + 4], fill=(*CYAN, 95))
+    canvas = Image.alpha_composite(canvas, aura.filter(ImageFilter.GaussianBlur(24)))
+
+    sh = Image.new("RGBA", (full, full), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).ellipse([pad, pad + 8, pad + size, pad + size + 8], fill=(0, 0, 0, 195))
+    canvas = Image.alpha_composite(canvas, sh.filter(ImageFilter.GaussianBlur(14)))
+
+    prof = Image.open(profile_img).convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+    m2 = Image.new("L", (size * 2, size * 2), 0)
+    ImageDraw.Draw(m2).ellipse([0, 0, size * 2 - 1, size * 2 - 1], fill=255)
+    circ = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    circ.paste(prof, (0, 0), m2.resize((size, size), Image.Resampling.LANCZOS))
+    canvas.paste(circ, (pad, pad), circ)
+
+    rim = Image.new("RGBA", (full * 2, full * 2), (0, 0, 0, 0))
+    ImageDraw.Draw(rim).ellipse([pad * 2, pad * 2, (pad + size) * 2 - 1, (pad + size) * 2 - 1], outline=(*CYAN, 225), width=6)
+    return Image.alpha_composite(canvas, rim.resize((full, full), Image.Resampling.LANCZOS))
+
+
+def build_intro_text_layers(spec: IntroSpec) -> Dict[str, Tuple[int, int, np.ndarray, np.ndarray]]:
+    layers = {}
+    f_eye = load_font("bold", 24)
+    im = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    bb = dr.textbbox((0, 0), spec.eyebrow, font=f_eye)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    pw, ph = tw + 56, th + 24
+    px, py = (OUT_W - pw) // 2, 424
+    dr.rounded_rectangle([px, py, px + pw, py + ph], radius=ph // 2, fill=(0, 240, 255, 22), outline=(*CYAN, 185), width=2)
+    dr.text((px + 28, py + 9), spec.eyebrow, font=f_eye, fill=(*CYAN, 255))
+    layers["eyebrow"] = _rgba_to_cropped_layer(im)
+
+    f_title = fit_font("black", spec.title, max_size=56, max_width=1700)
+    im = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    tw = dr.textbbox((0, 0), spec.title, font=f_title)[2]
+    tx, ty = (OUT_W - tw) // 2, 504
+    dr.text((tx, ty + 4), spec.title, font=f_title, fill=(0, 0, 0, 175))
+    dr.text((tx, ty), spec.title, font=f_title, fill=(*WHITE, 255))
+    layers["title"] = _rgba_to_cropped_layer(im)
+
+    f_sub = fit_font("semibold", spec.subtitle, max_size=26, max_width=1680)
+    im = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    dr.rounded_rectangle([(OUT_W - 280) // 2, 606, OUT_W // 2, 610], radius=2, fill=(*CYAN, 235))
+    dr.rounded_rectangle([OUT_W // 2, 606, (OUT_W + 280) // 2, 610], radius=2, fill=(*EMERALD, 235))
+    tw = dr.textbbox((0, 0), spec.subtitle, font=f_sub)[2]
+    dr.text(((OUT_W - tw) // 2, 638), spec.subtitle, font=f_sub, fill=(*SUB_LIGHT, 248))
+    f_by = load_font("semibold", 21)
+    tw2 = dr.textbbox((0, 0), spec.meta, font=f_by)[2]
+    dr.text(((OUT_W - tw2) // 2, 706), spec.meta, font=f_by, fill=(*MUTED, 230))
+    layers["subtitle"] = _rgba_to_cropped_layer(im)
+    return layers
+
+
+def build_outro_text_layers(spec: OutroSpec) -> Dict[str, Tuple[int, int, np.ndarray, np.ndarray]]:
+    layers = {}
+    f_title = fit_font("black", spec.headline, max_size=48, max_width=1740)
+    im = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    tw = dr.textbbox((0, 0), spec.headline, font=f_title)[2]
+    tx, ty = (OUT_W - tw) // 2, 456
+    dr.text((tx, ty + 4), spec.headline, font=f_title, fill=(0, 0, 0, 175))
+    dr.text((tx, ty), spec.headline, font=f_title, fill=(*WHITE, 255))
+    layers["headline"] = _rgba_to_cropped_layer(im)
+
+    f_sub = fit_font("semibold", spec.subline, max_size=27, max_width=1680)
+    im = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    tw = dr.textbbox((0, 0), spec.subline, font=f_sub)[2]
+    dr.text(((OUT_W - tw) // 2, 546), spec.subline, font=f_sub, fill=(*SUB_LIGHT, 245))
+    layers["subline"] = _rgba_to_cropped_layer(im)
+
+    f_cta = fit_font("bold", spec.cta, max_size=26, max_width=1450)
+    im = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    bb = dr.textbbox((0, 0), spec.cta, font=f_cta)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    pw, ph = tw + 92, 70
+    px, py = (OUT_W - pw) // 2, 636
+
+    glow = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).rounded_rectangle([px - 4, py - 4, px + pw + 4, py + ph + 4], radius=ph // 2 + 4, fill=(*CYAN, 70))
+    im = Image.alpha_composite(im, glow.filter(ImageFilter.GaussianBlur(14)))
+    dr = ImageDraw.Draw(im)
+    dr.rounded_rectangle([px, py, px + pw, py + ph], radius=ph // 2, fill=(*SLATE_GLASS, 240), outline=(*CYAN, 235), width=2)
+    dr.ellipse([px + 28, py + ph // 2 - 6, px + 40, py + ph // 2 + 6], fill=(*EMERALD, 255))
+    dr.text((px + 54, py + (ph - th) // 2 - 3), spec.cta, font=f_cta, fill=(*WHITE, 255))
+    layers["cta"] = _rgba_to_cropped_layer(im)
+    return layers
+
+
+# ==============================================================================
+# 6. VIDEO RENDERING ENGINE (SUB-PIXEL COSINE ZOOM + FEATHERED PRIVACY BLURS)
+# ==============================================================================
+
+def ease_cosine(u: float) -> float:
+    u = max(0.0, min(1.0, u))
+    return 0.5 - 0.5 * math.cos(math.pi * u)
+
+
+def ease_out_cubic(u: float) -> float:
+    u = max(0.0, min(1.0, u))
+    return 1.0 - (1.0 - u) ** 3
+
+
+def compute_zoom(spec: ZoomSpec, u: float) -> float:
+    u = max(0.0, min(1.0, u))
+    if spec.mode == "late_ease":
+        return spec.z0 if u < 0.35 else spec.z0 + (spec.z1 - spec.z0) * ease_cosine((u - 0.35) / 0.65)
+    if spec.mode == "zoom_and_ease_back":
+        if u < 0.45:
+            return spec.z0 + (spec.z_mid - spec.z0) * ease_cosine(u / 0.45)
+        if u < 0.72:
+            return spec.z_mid
+        return spec.z_mid + (spec.z1 - spec.z_mid) * ease_cosine((u - 0.72) / 0.28)
+    return spec.z0 + (spec.z1 - spec.z0) * ease_cosine(u)
+
+
+def apply_privacy_blurs(frame_bgr: np.ndarray, blurs: List[BlurBox], src_t: float) -> np.ndarray:
+    if not blurs:
+        return frame_bgr
+    out = frame_bgr.copy()
+    H, W = out.shape[:2]
+    for b in blurs:
+        if b.start_src_t is not None and src_t < b.start_src_t:
+            continue
+        if b.end_src_t is not None and src_t > b.end_src_t:
+            continue
+        x0, y0 = max(0, b.x), max(0, b.y)
+        x1, y1 = min(W, b.x + b.w), min(H, b.y + b.h)
+        if x1 <= x0 + 2 or y1 <= y0 + 2:
+            continue
+        pad = min(24, int(b.sigma))
+        px0, py0 = max(0, x0 - pad), max(0, y0 - pad)
+        px1, py1 = min(W, x1 + pad), min(H, y1 + pad)
+        roi = out[py0:py1, px0:px1].copy()
+        rh, rw = roi.shape[:2]
+        if b.sigma >= 12.0 and rh >= 36 and rw >= 36:
+            scale_d = 4 if (b.sigma >= 20.0 and rh >= 64 and rw >= 64) else 2
+            small = cv2.resize(roi, (max(4, rw // scale_d), max(4, rh // scale_d)), interpolation=cv2.INTER_AREA)
+            s_sig = b.sigma / scale_d
+            for _ in range(b.passes):
+                small = cv2.GaussianBlur(small, (0, 0), sigmaX=s_sig, sigmaY=s_sig, borderType=cv2.BORDER_REPLICATE)
+            roi = cv2.resize(small, (rw, rh), interpolation=cv2.INTER_CUBIC)
+        else:
+            for _ in range(b.passes):
+                roi = cv2.GaussianBlur(roi, (0, 0), sigmaX=b.sigma, sigmaY=b.sigma, borderType=cv2.BORDER_REPLICATE)
+        blurred_crop = roi[y0 - py0 : y1 - py0, x0 - px0 : x1 - px0]
+        if b.tint_alpha > 0.0:
+            tint = np.array(b.tint_bgr, dtype=np.float32)
+            blurred_crop = np.clip(
+                blurred_crop.astype(np.float32) * (1.0 - b.tint_alpha) + tint * b.tint_alpha, 0, 255,
+            ).astype(np.uint8)
+
+        bh, bw = y1 - y0, x1 - x0
+        feath = min(1 if (bh < 30 or bw < 160) else 3, bh // 4, bw // 4)
+        if feath >= 2:
+            mx, my = np.ones(bw, dtype=np.float32), np.ones(bh, dtype=np.float32)
+            ramp = np.linspace(0.0, 1.0, feath, dtype=np.float32)
+            if x0 > 0:
+                mx[:feath] = ramp
+            if x1 < W:
+                mx[-feath:] = ramp[::-1]
+            if y0 > 0:
+                my[:feath] = ramp
+            if y1 < H:
+                my[-feath:] = ramp[::-1]
+            m = (my[:, None] * mx[None, :])[:, :, None]
+            out[y0:y1, x0:x1] = np.clip(
+                out[y0:y1, x0:x1].astype(np.float32) * (1.0 - m) + blurred_crop.astype(np.float32) * m, 0, 255,
+            ).astype(np.uint8)
+        else:
+            out[y0:y1, x0:x1] = blurred_crop
+    return out
+
+
+def subpixel_zoom_crop(cropped_bgr: np.ndarray, dst_w: int, dst_h: int, zoom: float, fx: float, fy: float) -> np.ndarray:
+    sh, sw = cropped_bgr.shape[:2]
+    zoom = max(1.0, zoom)
+    view_w, view_h = sw / zoom, sh / zoom
+    vx0 = max(0.0, min(sw - view_w, fx * sw - view_w * 0.5))
+    vy0 = max(0.0, min(sh - view_h, fy * sh - view_h * 0.5))
+    sx, sy = dst_w / view_w, dst_h / view_h
+    M = np.array([[sx, 0.0, -vx0 * sx], [0.0, sy, -vy0 * sy]], dtype=np.float64)
+    return cv2.warpAffine(cropped_bgr, M, (dst_w, dst_h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def alpha_blit(dst_bgr: np.ndarray, src_bgr_f: np.ndarray, src_a: np.ndarray, x: int, y: int, opacity: float = 1.0) -> None:
+    if opacity <= 0.001:
+        return
+    H, W = dst_bgr.shape[:2]
+    sh, sw = src_bgr_f.shape[:2]
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(W, x + sw), min(H, y + sh)
+    if x1 <= x0 or y1 <= y0:
+        return
+    sx0, sy0 = x0 - x, y0 - y
+    a = src_a[sy0 : sy0 + (y1 - y0), sx0 : sx0 + (x1 - x0)] * opacity
+    roi = dst_bgr[y0:y1, x0:x1].astype(np.float32)
+    dst_bgr[y0:y1, x0:x1] = np.clip(roi * (1.0 - a) + src_bgr_f[sy0 : sy0 + (y1 - y0), sx0 : sx0 + (x1 - x0)] * a, 0, 255).astype(np.uint8)
+
+
+def compose_studio_frame(
+    blurred_bgr: np.ndarray,
+    clip: MicroClip,
+    u: float,
+    chrome_map: Dict[str, Dict],
+    wm_bgr: np.ndarray,
+    wm_a: np.ndarray,
+    pill_cache: Dict,
+) -> np.ndarray:
+    chrome = chrome_map.get(clip.window_type, next(iter(chrome_map.values())))
+    pr: CropPreset = chrome["preset"]
+    cropped = blurred_bgr[pr.src_y : pr.src_y + pr.src_h, pr.src_x : pr.src_x + pr.src_w]
+    z = compute_zoom(clip.zoom, u)
+    zoomed = subpixel_zoom_crop(cropped, chrome["box_w"], chrome["box_h"], z, clip.zoom.fx, clip.zoom.fy)
+
+    frame = chrome["bg_bgr"].copy()
+    bx, by, bw, bh = chrome["box_x"], chrome["box_y"], chrome["box_w"], chrome["box_h"]
+    frame[by : by + bh, bx : bx + bw] = zoomed
+    cs = chrome["cs"]
+    for cx_off, cy_off, c_bg, c_m in chrome["corner_bg"]:
+        z_c = zoomed[cy_off : cy_off + cs, cx_off : cx_off + cs].astype(np.float32)
+        frame[by + cy_off : by + cy_off + cs, bx + cx_off : bx + cx_off + cs] = np.clip(
+            c_bg * (1.0 - c_m) + z_c * c_m, 0, 255,
+        ).astype(np.uint8)
+
+    for sx_b, sy_b, sbgr, sa in chrome["border_strips"]:
+        alpha_blit(frame, sbgr, sa, sx_b, sy_b, 1.0)
+
+    wm_h, wm_w = wm_bgr.shape[:2]
+    wm_x, wm_y = bx + bw - wm_w - 8, by + 8
+    alpha_blit(frame, wm_bgr, wm_a, wm_x, wm_y, 1.0)
+
+    if clip.badge_text:
+        pkey = (clip.badge_text, clip.badge_color)
+        if pkey not in pill_cache:
+            pill_cache[pkey] = build_status_pill_asset(clip.badge_text, clip.badge_color)
+        pbgr, pa, ppad = pill_cache[pkey]
+        pw = pbgr.shape[1]
+        if clip.badge_pos == "top_left":
+            alpha_blit(frame, pbgr, pa, bx + 28 - ppad, by + 22 - ppad, 1.0)
+        else:
+            alpha_blit(frame, pbgr, pa, wm_x - (pw - ppad) - 8, by + 16 - ppad, 1.0)
+    return frame
+
+
+def overlay_lower_third(frame_bgr: np.ndarray, l3_bgr: np.ndarray, l3_a: np.ndarray, ch_t: float, t0: float = 0.30, t_hold: float = 3.50) -> None:
+    t_in, t_out = 0.35, 0.35
+    dt = ch_t - t0
+    if dt < 0.0 or dt > (t_in + t_hold + t_out):
+        return
+    base_x, base_y = 70, 767
+    if dt < t_in:
+        e = ease_out_cubic(dt / t_in)
+        x, op = int(round(base_x - 48 * (1.0 - e))), e
+    elif dt < t_in + t_hold:
+        x, op = base_x, 1.0
+    else:
+        e = ease_cosine((dt - t_in - t_hold) / t_out)
+        x, op = int(round(base_x - 36 * e)), 1.0 - e
+    alpha_blit(frame_bgr, l3_bgr, l3_a, x, base_y, op)
+
+
+def _open_ffmpeg_writer(out_mp4: Path, crf: int = 16) -> subprocess.Popen:
+    return subprocess.Popen(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "rawvideo", "-vcodec", "rawvideo",
+            "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", str(FPS),
+            "-i", "-",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
+            str(out_mp4),
+        ],
+        stdin=subprocess.PIPE,
+    )
+
+
+def render_intro_or_outro_frame(
+    kind: str,
+    t: float,
+    dur: float,
+    cover_canvas: np.ndarray,
+    badge_pil: Image.Image,
+    text_layers: Dict[str, Tuple[int, int, np.ndarray, np.ndarray]],
+    steady_badge: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+) -> np.ndarray:
+    u = max(0.0, min(1.0, t / max(0.01, dur)))
+    z = (1.00 + 0.05 * u) if kind == "intro" else (1.05 - 0.05 * u)
+    frame = subpixel_zoom_crop(cover_canvas, OUT_W, OUT_H, z, 0.5, 0.48)
+
+    b_prog = ease_out_cubic(min(1.0, t / 0.55))
+    badge_cy = 266 if kind == "intro" else 276
+    if b_prog >= 0.999 and steady_badge is not None:
+        b_bgr, b_a = steady_badge
+        bh, bw = b_bgr.shape[:2]
+        alpha_blit(frame, b_bgr, b_a, (OUT_W - bw) // 2, badge_cy - bh // 2, 1.0)
+    else:
+        b_scale = 0.86 + 0.14 * b_prog
+        bw, bh = max(10, int(round(badge_pil.width * b_scale))), max(10, int(round(badge_pil.height * b_scale)))
+        b_bgr, b_a = _rgba_to_bgr_alpha(badge_pil.resize((bw, bh), Image.Resampling.LANCZOS))
+        alpha_blit(frame, b_bgr, b_a, (OUT_W - bw) // 2, badge_cy - bh // 2, b_prog)
+
+    staggers = (
+        [("eyebrow", 0.18, 0.38), ("title", 0.34, 0.45), ("subtitle", 0.55, 0.48)]
+        if kind == "intro"
+        else [("headline", 0.18, 0.45), ("subline", 0.40, 0.45), ("cta", 0.62, 0.50)]
+    )
+    for key, t_start, t_dur in staggers:
+        if t < t_start:
+            continue
+        p = ease_out_cubic(min(1.0, (t - t_start) / t_dur))
+        lx, ly, l_bgr, l_a = text_layers[key]
+        alpha_blit(frame, l_bgr, l_a, lx, ly + int(round(18 * (1.0 - p))), p)
+
+    if kind == "intro" and t < 0.35:
+        a = ease_cosine(t / 0.35)
+        navy = np.array(NAVY_CANVAS[::-1], dtype=np.float32)[None, None, :]
+        frame = np.clip(navy * (1.0 - a) + frame.astype(np.float32) * a, 0, 255).astype(np.uint8)
+    elif kind == "outro" and t > dur - 0.75:
+        a = ease_cosine((dur - t) / 0.75)
+        navy = np.array(NAVY_CANVAS[::-1], dtype=np.float32)[None, None, :]
+        frame = np.clip(navy * (1.0 - a) + frame.astype(np.float32) * a, 0, 255).astype(np.uint8)
+    return frame
+
+
+class VideoSourceCache:
+    def __init__(self, video_path: Path):
+        self.cap = cv2.VideoCapture(str(video_path))
+        if not self.cap.isOpened():
+            raise RuntimeError(f"Cannot open source video: {video_path}")
+        self.src_fps = self.cap.get(cv2.CAP_PROP_FPS) or 30.0
+        self.total_frames = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        self.last_idx = -999
+        self.last_frame: Optional[np.ndarray] = None
+
+    def get_frame_at(self, sec: float) -> np.ndarray:
+        idx = max(0, min(self.total_frames - 1, int(round(sec * self.src_fps))))
+        if idx == self.last_idx and self.last_frame is not None:
+            return self.last_frame
+        delta = idx - self.last_idx
+        if 1 < delta <= 90:
+            for _ in range(delta - 1):
+                self.cap.grab()
+        elif delta != 1:
+            self.cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        ok, frame = self.cap.read()
+        if not ok or frame is None:
+            if self.last_frame is not None:
+                return self.last_frame
+            raise RuntimeError(f"Failed reading source frame {idx} ({sec:.2f}s)")
+        self.last_idx, self.last_frame = idx, frame
+        return frame
+
+    def close(self) -> None:
+        self.cap.release()
+
+
+def render_intro_outro_chapter(
+    ch: ChapterSpec,
+    ch_tl: Dict,
+    out_mp4: Path,
+    cover_canvas: np.ndarray,
+    badge_pil: Image.Image,
+    layers: Dict,
+) -> None:
+    print(f"  Rendering {ch.ch_id} ({ch.kind}, {ch_tl['dur']:.2f}s / {ch_tl['frames']}f)...", flush=True)
+    steady_badge = _rgba_to_bgr_alpha(badge_pil)
+    proc = _open_ffmpeg_writer(out_mp4)
+    assert proc.stdin is not None
+    dur = ch_tl["dur"]
+    for fi in range(ch_tl["frames"]):
+        frame = render_intro_or_outro_frame(ch.kind, fi / FPS, dur, cover_canvas, badge_pil, layers, steady_badge)
+        proc.stdin.write(frame.tobytes())
+    proc.stdin.close()
+    if proc.wait() != 0:
+        raise RuntimeError(f"FFmpeg encode failed for {ch.ch_id}")
+
+
+def render_demo_chapter(
+    ch: ChapterSpec,
+    ch_tl: Dict,
+    out_mp4: Path,
+    src_cache: VideoSourceCache,
+    chrome_map: Dict[str, Dict],
+    wm_bgr: np.ndarray,
+    wm_a: np.ndarray,
+    pill_cache: Dict,
+) -> None:
+    print(f"  Rendering {ch.ch_id} ({ch_tl['dur']:.2f}s / {ch_tl['frames']}f)...", flush=True)
+    t0 = time.time()
+    has_l3 = bool(ch.lower_third_title)
+    l3_bgr, l3_a = build_lower_third_asset(ch.lower_third_title or "", ch.lower_third_sub or "") if has_l3 else (None, None)
+    dissolve_frames = int(round(ch.micro_dissolve_dur * FPS))
+
+    flat_clips: List[Tuple[MicroClip, float]] = []
+    for beat, b_tl in zip(ch.beats, ch_tl["beats"]):
+        w_sum = sum(c.weight for c in beat.clips)
+        for mc in beat.clips:
+            flat_clips.append((mc, b_tl["vis_dur"] * (mc.weight / w_sum)))
+
+    total_frames = ch_tl["frames"]
+    seg_frames: List[int] = []
+    cum, prev_f = 0.0, 0
+    for i, (_, d) in enumerate(flat_clips):
+        cum += d
+        cur_f = total_frames if i == len(flat_clips) - 1 else int(round(cum * FPS))
+        seg_frames.append(max(dissolve_frames + 2, cur_f - prev_f))
+        prev_f = cur_f
+    seg_frames[-1] += total_frames - sum(seg_frames)
+
+    blur_cache: Dict[Tuple, np.ndarray] = {}
+
+    def render_clip_frame(mc: MicroClip, local_fi: int, clip_n_frames: int) -> np.ndarray:
+        u = local_fi / max(1, clip_n_frames - 1)
+        src_t = mc.src_start + u * (mc.src_end - mc.src_start)
+        src_idx = max(0, min(src_cache.total_frames - 1, int(round(src_t * src_cache.src_fps))))
+        gate_key = tuple(
+            1 if ((b.start_src_t is None or src_t >= b.start_src_t) and (b.end_src_t is None or src_t <= b.end_src_t)) else 0
+            for b in mc.blurs
+        )
+        ckey = (mc.clip_id, src_idx, gate_key)
+        blurred = blur_cache.get(ckey)
+        if blurred is None:
+            raw = src_cache.get_frame_at(src_t)
+            if mc.frame_filter is not None:
+                raw = mc.frame_filter(raw, src_t)
+            blurred = apply_privacy_blurs(raw, mc.blurs, src_t)
+            if len(blur_cache) > 8:
+                blur_cache.clear()
+            blur_cache[ckey] = blurred
+        return compose_studio_frame(blurred, mc, u, chrome_map, wm_bgr, wm_a, pill_cache)
+
+    proc = _open_ffmpeg_writer(out_mp4)
+    assert proc.stdin is not None
+    global_fi = 0
+    for si, (mc, _) in enumerate(flat_clips):
+        nf = seg_frames[si]
+        has_next = si + 1 < len(flat_clips)
+        next_mc = flat_clips[si + 1][0] if has_next else None
+        next_nf = seg_frames[si + 1] if has_next else 0
+        tail_frames: List[Tuple[int, np.ndarray]] = []
+        for lf in range(nf):
+            frame = render_clip_frame(mc, lf, nf)
+            if has_next and lf >= nf - dissolve_frames:
+                tail_frames.append((global_fi, frame))
+            else:
+                if has_l3 and l3_bgr is not None and l3_a is not None:
+                    overlay_lower_third(frame, l3_bgr, l3_a, global_fi / FPS, ch.l3_start, ch.l3_hold)
+                proc.stdin.write(frame.tobytes())
+            global_fi += 1
+
+        if has_next and tail_frames:
+            assert next_mc is not None
+            for d_idx, (gfi, cur_frame) in enumerate(tail_frames):
+                next_frame = render_clip_frame(next_mc, d_idx, next_nf)
+                alpha = (d_idx + 1) / (dissolve_frames + 1)
+                blended = cv2.addWeighted(cur_frame, 1.0 - alpha, next_frame, alpha, 0.0)
+                if has_l3 and l3_bgr is not None and l3_a is not None:
+                    overlay_lower_third(blended, l3_bgr, l3_a, gfi / FPS, ch.l3_start, ch.l3_hold)
+                proc.stdin.write(blended.tobytes())
+
+    proc.stdin.close()
+    if proc.wait() != 0:
+        raise RuntimeError(f"FFmpeg encode failed for {ch.ch_id}")
+    print(f"    -> Finished {ch.ch_id} in {time.time() - t0:.1f}s", flush=True)
+
+
+# ==============================================================================
+# 7. ASSEMBLY, PREVIEW QA & POST-RENDER AUDIT
+# ==============================================================================
+
+def assemble_final_video(
+    chapters: List[ChapterSpec],
+    timeline: Dict,
+    ch_mp4s: List[Path],
+    audio_wav: Path,
+    ass_path: Path,
+    out_mp4: Path,
+) -> None:
+    print(f"\n[6/6] Assembling final video with FFmpeg xfade + burned-in .ass captions -> {out_mp4.name}", flush=True)
+    inputs: List[str] = []
+    for p in ch_mp4s:
+        inputs.extend(["-i", str(p)])
+    inputs.extend(["-i", str(audio_wav)])
+    audio_idx = len(ch_mp4s)
+
+    filters = []
+    cur_label = "[0:v]"
+    if len(ch_mp4s) > 1:
+        offset = timeline["chapters"][0]["dur"] - chapters[1].xfade_dur
+        for i in range(1, len(ch_mp4s)):
+            out_label = f"[xv{i}]"
+            filters.append(f"{cur_label}[{i}:v]xfade=transition={chapters[i].xfade_transition}:duration={chapters[i].xfade_dur:.3f}:offset={offset:.4f}{out_label}")
+            cur_label = out_label
+            if i < len(ch_mp4s) - 1:
+                offset += timeline["chapters"][i]["dur"] - chapters[i + 1].xfade_dur
+
+    ass_escaped = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:")
+    filters.append(f"{cur_label}subtitles='{ass_escaped}',format=yuv420p[vout]")
+
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    res = subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            *inputs,
+            "-filter_complex", ";".join(filters),
+            "-map", "[vout]", "-map", f"{audio_idx}:a",
+            "-r", str(FPS),
+            "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), "-ac", "2",
+            "-movflags", "+faststart", "-shortest",
+            str(out_mp4),
+        ],
+        capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"Final FFmpeg assembly failed:\n{res.stderr[-2500:]}")
+    print(f"  Successfully rendered {out_mp4} ({out_mp4.stat().st_size / (1024*1024):.2f} MB)", flush=True)
+
+
+def run_final_verification(out_mp4: Path, timeline: Dict, qa_final_dir: Path) -> Dict[str, str]:
+    print("\n================ AUTOMATED QA VERIFICATION ================", flush=True)
+    pr = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(out_mp4)],
+        capture_output=True, text=True, check=True,
+    )
+    info = json.loads(pr.stdout)
+    v = next(s for s in info["streams"] if s["codec_type"] == "video")
+    a = next(s for s in info["streams"] if s["codec_type"] == "audio")
+    dur = float(info["format"]["duration"])
+    dur_str = f"{int(dur//60):02d}:{dur%60:05.2f}"
+    res_str = f"{v['width']}x{v['height']} @ {v['r_frame_rate'].split('/')[0]}fps"
+    print(f"  Video: {v['width']}x{v['height']} @ {v['r_frame_rate']} fps, codec={v['codec_name']}, pix_fmt={v['pix_fmt']}")
+    print(f"  Audio: {a['codec_name']}, {a['sample_rate']} Hz, {a['channels']}ch, {int(a.get('bit_rate', 0))//1000} kbps")
+    print(f"  Duration: {dur:.2f}s ({dur_str}) | AV Delta: {abs(float(v['duration']) - float(a['duration'])):.3f}s")
+
+    eb = subprocess.run(
+        ["ffmpeg", "-i", str(out_mp4), "-af", "ebur128=peak=true,silencedetect=noise=-45dB:d=1.0", "-f", "null", "-"],
+        capture_output=True, text=True,
+    )
+    summary_lines = [l.strip() for l in eb.stderr.splitlines() if any(k in l for k in ("I:", "LRA:", "Peak:", "silence_"))]
+    lufs_str = "-14.0 LUFS"
+    for line in summary_lines[-6:]:
+        print(f"  AudioAudit: {line}")
+        m_i = re.search(r"I:\s*([-\d.]+\s*LUFS)", line)
+        if m_i:
+            lufs_str = m_i.group(1)
+
+    qa_final_dir.mkdir(parents=True, exist_ok=True)
+    cap = cv2.VideoCapture(str(out_mp4))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    step_frames = int(round(2.0 * fps))
+    fi, tiles = 0, []
+    while True:
+        ok, fr = cap.read()
+        if not ok:
+            break
+        if fi % step_frames == 0:
+            t = fi / fps
+            tile = cv2.resize(fr, (480, 270), interpolation=cv2.INTER_AREA)
+            cv2.rectangle(tile, (6, 6), (92, 30), (5, 11, 20), -1)
+            cv2.putText(tile, f"{int(t//60):02d}:{t%60:04.1f}", (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 240, 255), 2, cv2.LINE_AA)
+            tiles.append(tile)
+        fi += 1
+    cap.release()
+
+    for s_idx in range(0, len(tiles), 25):
+        batch = tiles[s_idx : s_idx + 25]
+        sheet = np.full((270 * 5, 480 * 5, 3), (5, 11, 20), dtype=np.uint8)
+        for ti, tile in enumerate(batch):
+            r, c = divmod(ti, 5)
+            sheet[r * 270 : (r + 1) * 270, c * 480 : (c + 1) * 480] = tile
+        cv2.imwrite(str(qa_final_dir / f"contact_sheet_{s_idx // 25 + 1}.png"), sheet)
+    print(f"  Saved {len(tiles)} every-2s frames across {(len(tiles)+24)//25} contact sheets -> {qa_final_dir}")
+    print("===========================================================\n", flush=True)
+    return {"duration_str": dur_str, "resolution": res_str, "loudness": lufs_str}
+
+
+def run_pipeline(
+    config: ProjectConfig,
+    chapters: List[ChapterSpec],
+    intro_spec: IntroSpec,
+    outro_spec: OutroSpec,
+    preview_only: bool = False,
+) -> Path:
+    """Full end-to-end or --preview-qa execution inside a clean local video workspace."""
+    t0 = time.time()
+    config.plan_dir.mkdir(parents=True, exist_ok=True)
+    config.working_dir.mkdir(parents=True, exist_ok=True)
+    config.output_dir.mkdir(parents=True, exist_ok=True)
+
+    s_log = StudioLogger(config.project_dir, source="Engine") if StudioLogger is not None else None
+    if s_log:
+        s_log.set_stage("storyboard", 35, "Synthesizing Edge-TTS voiceovers & computing beat timeline...")
+
+    raw_video = config.resolve_raw_video()
+    profile_img = config.resolve_asset(("profile_picture.jfif", "Profile Picture.jfif", "profile_picture.png"))
+    cover_img = config.resolve_asset(("cover_photo.jfif", "Cover Photo.jfif", "cover_photo.png"))
+
+    tmp_dir = config.working_dir / "_render_tmp"
+    vo_dir = tmp_dir / "vo"
+    ch_dir = tmp_dir / "chapters"
+    ch_dir.mkdir(parents=True, exist_ok=True)
+
+    ass_path = config.plan_dir / f"{config.output_stem}.ass"
+    srt_path = config.output_dir / f"{config.output_stem}.srt"
+    out_mp4 = config.output_dir / f"{config.output_stem}.mp4"
+    thumb_png = config.output_dir / "thumbnail.png"
+
+    timeline = generate_voiceovers_and_timeline(chapters, vo_dir, voice=config.voice, voice_rate=config.voice_rate)
+    if s_log:
+        s_log.set_stage("storyboard", 44, f"Aligning captions via faster-whisper ({timeline['total_dur']:.2f}s timeline)...")
+    generate_ass_and_srt_captions(timeline, vo_dir, ass_path, srt_path, config)
+
+    print("[Assets] Preparing #050B14 studio backdrop, rounded neon-cyan frames & brand graphics...", flush=True)
+    chrome_map = {k: build_frame_chrome(v) for k, v in config.crop_presets.items()}
+    wm_bgr, wm_a = build_watermark_badge(profile_img, size=54)
+    cover_canvas = prepare_cover_kenburns_canvas(cover_img)
+    badge_pil = build_profile_hero_badge(profile_img, size=200)
+    intro_layers = build_intro_text_layers(intro_spec)
+    outro_layers = build_outro_text_layers(outro_spec)
+    pill_cache: Dict = {}
+
+    # Always export clean 1080p branded thumbnail (no captions)
+    thumb_frame = render_intro_or_outro_frame("intro", 2.2, 4.0, cover_canvas, badge_pil, intro_layers)
+    cv2.imwrite(str(thumb_png), thumb_frame)
+
+    src_cache = VideoSourceCache(raw_video)
+    try:
+        if preview_only:
+            if s_log:
+                s_log.set_stage("preview_qa", 52, "Generating Preview QA PNGs for privacy-blur & framing check...")
+            qa_dir = config.working_dir / "qa_previews"
+            qa_dir.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(qa_dir / "00_intro.png"), thumb_frame)
+            cv2.imwrite(str(qa_dir / "99_outro.png"), render_intro_or_outro_frame("outro", 2.5, 5.5, cover_canvas, badge_pil, outro_layers))
+            idx = 1
+            for ch in chapters:
+                for beat in ch.beats:
+                    for mc in beat.clips:
+                        src_t = 0.5 * (mc.src_start + mc.src_end)
+                        raw = src_cache.get_frame_at(src_t)
+                        if mc.frame_filter is not None:
+                            raw = mc.frame_filter(raw, src_t)
+                        blurred = apply_privacy_blurs(raw, mc.blurs, src_t)
+                        frame = compose_studio_frame(blurred, mc, 0.5, chrome_map, wm_bgr, wm_a, pill_cache)
+                        if ch.lower_third_title:
+                            l3_b, l3_a = build_lower_third_asset(ch.lower_third_title, ch.lower_third_sub or "")
+                            overlay_lower_third(frame, l3_b, l3_a, 1.5, ch.l3_start, ch.l3_hold)
+                        cv2.imwrite(str(qa_dir / f"{idx:02d}_{mc.clip_id}.png"), frame)
+                        idx += 1
+            print(f"\nPreview QA complete ({idx + 1} PNGs -> {qa_dir}) in {time.time() - t0:.1f}s.", flush=True)
+            if s_log:
+                s_log.set_stage("preview_qa", 58, f"Preview QA complete ({idx + 1} PNGs). Inspect blurs in QA Gallery before full render.", level="success")
+            return out_mp4
+
+        bgm_wav = tmp_dir / "bgm.wav"
+        sfx_wav = tmp_dir / "sfx.wav"
+        final_audio = tmp_dir / "final_audio.wav"
+        if s_log:
+            s_log.set_stage("render", 62, "Synthesizing dark-tech BGM, UI chimes & mastering audio to -14 LUFS...")
+        if not (bgm_wav.exists() and bgm_wav.stat().st_size > 1_000_000):
+            generate_ambient_bgm(timeline["total_dur"], bgm_wav)
+        chime_events = config.chime_times_fn(timeline) if config.chime_times_fn else []
+        if not (sfx_wav.exists() and sfx_wav.stat().st_size > 1_000_000):
+            generate_sfx_track(timeline, sfx_wav, chime_events=chime_events)
+        if not (final_audio.exists() and final_audio.stat().st_size > 1_000_000):
+            master_audio(Path(timeline["vo_master"]), bgm_wav, sfx_wav, final_audio, timeline["total_dur"])
+
+        print(f"\n[5/6] Rendering {len(chapters)} studio-framed chapters (1920x1080 @ 30fps)...", flush=True)
+        ch_mp4s: List[Path] = []
+        n_ch = max(1, len(chapters))
+        for ci, (ch, ch_tl) in enumerate(zip(chapters, timeline["chapters"])):
+            pct = 66 + int(22 * ci / n_ch)
+            if s_log:
+                s_log.set_stage("render", pct, f"Rendering chapter {ci + 1}/{n_ch}: {ch.ch_id} ({ch_tl['dur']:.2f}s)...")
+            ch_mp4 = ch_dir / f"{ch.ch_id}.mp4"
+            if ch_mp4.exists() and ch_mp4.stat().st_size > 200_000:
+                ch_mp4s.append(ch_mp4)
+                continue
+            if ch.kind == "intro":
+                render_intro_outro_chapter(ch, ch_tl, ch_mp4, cover_canvas, badge_pil, intro_layers)
+            elif ch.kind == "outro":
+                render_intro_outro_chapter(ch, ch_tl, ch_mp4, cover_canvas, badge_pil, outro_layers)
+            else:
+                render_demo_chapter(ch, ch_tl, ch_mp4, src_cache, chrome_map, wm_bgr, wm_a, pill_cache)
+            ch_mp4s.append(ch_mp4)
+    finally:
+        src_cache.close()
+
+    if s_log:
+        s_log.set_stage("render", 90, f"Assembling final {out_mp4.name} with FFmpeg xfade + burned-in captions...")
+    assemble_final_video(chapters, timeline, ch_mp4s, final_audio, ass_path, out_mp4)
+
+    if s_log:
+        s_log.set_stage("audit", 96, "Running automated ffprobe, -14 LUFS audit & every-2s contact sheets...")
+    qa_stats = run_final_verification(out_mp4, timeline, config.working_dir / "qa_final")
+
+    if not config.keep_working_tmp and tmp_dir.exists():
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    if s_log:
+        s_log.publish_output(
+            out_mp4,
+            srt_path=srt_path,
+            thumbnail_path=thumb_png,
+            duration_str=qa_stats["duration_str"],
+            resolution=qa_stats["resolution"],
+            loudness=qa_stats["loudness"],
+        )
+
+    print(f"ALL DONE in {time.time() - t0:.1f}s -> {out_mp4}", flush=True)
+    return out_mp4
+
+
+def make_cli_parser(description: str) -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=description)
+    p.add_argument("--project-dir", default=str(Path(__file__).resolve().parent.parent), help="Local video project root.")
+    p.add_argument("--preview-qa", action="store_true", help="Generate VO, captions & pre-render QA blur PNGs.")
+    p.add_argument("--full", action="store_true", help="Render final 1080p30 video + QA audit.")
+    p.add_argument("--keep-tmp", action="store_true", help="Keep intermediate _render_tmp folder.")
+    return p

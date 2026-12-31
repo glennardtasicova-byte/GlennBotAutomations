@@ -173,6 +173,8 @@ def _infer_execution_canonical_slot(exec_rec: Dict[str, Any]) -> str:
   return "glennbot_asmr_magichour_autopost"
  if "kie_kitten" in evt or "kie-kitten" in evt or "kitten" in evt:
   return "glennbot_kie_kitten_autopost"
+ if "loom_studio" in evt or "loom-studio" in evt or "loom" in evt:
+  return "glennbot_loom_studio_video_editor"
  if "vapi" in evt or "appointment" in evt or "calendar" in evt:
   return "glennbot_vapi_calendar_booking"
  if "payment" in evt or "paypal" in evt:
@@ -398,6 +400,15 @@ def _canonical_automation_slot(wf_obj_or_name: Any) -> str:
  or ("kitten" in norm and ("kie" in norm or "veo" in norm or "comedy" in norm))
  ):
   return "glennbot_kie_kitten_autopost"
+ if (
+ raw_id == "auto_wf_glennbot_loom_studio_video_editor"
+ or bool(wf_ev_map.get("trigger.loom_studio", False))
+ or "trigger-loom-studio" in wf_json_str
+ or "trigger.loom_studio" in wf_json_str
+ or "/api/v1/loom-studio/" in wf_json_str
+ or ("loom studio" in norm and ("video" in norm or "editor" in norm or "ai studio" in norm))
+ ):
+  return "glennbot_loom_studio_video_editor"
  if (
  raw_id == "auto_wf_glennbot_voice_default"
  or "auto reply to voice" in norm
@@ -656,6 +667,44 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
         break
   except Exception as seed_exc:
    print(f"[AutomationsCanvas] Kie.ai Kitten bundled workflow seed warning: {seed_exc}")
+  # Auto-seed or upgrade the pure-JSON Loom Studio AI Studio Video Editor workflow from repository root (preserving active/paused state)
+  try:
+   from routers.internal_api_routes import (
+    _auto_inject_credentials_into_workflow_json as _seed_inject_creds,
+    _default_n8n_events_dict as _seed_default_evts,
+   )
+   loom_bundled_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Loom_Studio_AIStudio_Video_Editor_Workflow.json")
+   if os.path.isfile(loom_bundled_path):
+    with open(loom_bundled_path, "r", encoding="utf-8") as lf:
+     loom_wf_json = json.load(lf)
+    if isinstance(loom_wf_json, dict) and isinstance(loom_wf_json.get("nodes"), list):
+     loom_bundled_ver = str((loom_wf_json.get("meta") or {}).get("glennbot_workflow_version") or "").strip()
+     if "glennbot_loom_studio_video_editor" not in seen_slots:
+      loom_wf_json = _seed_inject_creds(loom_wf_json, f"{default_public_base}/api/v1")
+      loom_evts = _seed_default_evts(False)
+      loom_evts["trigger.loom_studio"] = True
+      deduped_wf_list.append({
+       "id": "auto_wf_glennbot_loom_studio_video_editor",
+       "name": str(loom_wf_json.get("name") or "Loom Studio — AI Studio Branded Video Editor (Files Modal)"),
+       "active": True,
+       "events": loom_evts,
+       "workflow_json": loom_wf_json,
+       "updated_at": datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p"),
+      })
+      seen_slots.add("glennbot_loom_studio_video_editor")
+      seeded_or_healed = True
+     elif loom_bundled_ver:
+      for existing_wf in deduped_wf_list:
+       if _canonical_automation_slot(existing_wf) == "glennbot_loom_studio_video_editor":
+        cur_meta = (existing_wf.get("workflow_json") or {}).get("meta") if isinstance(existing_wf.get("workflow_json"), dict) else {}
+        cur_ver = str((cur_meta or {}).get("glennbot_workflow_version") or "").strip()
+        if cur_ver != loom_bundled_ver:
+         existing_wf["workflow_json"] = _seed_inject_creds(loom_wf_json, f"{default_public_base}/api/v1")
+         existing_wf["updated_at"] = datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")
+         seeded_or_healed = True
+        break
+  except Exception as seed_exc:
+   print(f"[AutomationsCanvas] Loom Studio bundled workflow seed warning: {seed_exc}")
   wf_list = deduped_wf_list
   AUTOMATIONS_CANVAS_STATE["workflows"] = wf_list
   AUTOMATIONS_CANVAS_STATE["execution_history"] = exec_hist
@@ -3376,6 +3425,46 @@ workflow_id: str = ""
       err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
       step_detail = f"DELETE {api_route_clean} -> HTTP {200 if step_status == 'success' else 404} (In-Process Files FastPath){err_hint}"
       node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/loom-studio/extract-keyframes":
+      from services.loom_studio import create_or_extract_loom_job_sync
+      out_json = create_or_extract_loom_job_sync(
+       file_id=str(body_dict.get("source_file_id") or body_dict.get("file_id") or "").strip(),
+       mode=str(body_dict.get("mode") or "pause_qa"),
+       voice=str(body_dict.get("voice") or "en-US-AndrewNeural"),
+       guidance=str(body_dict.get("guidance") or ""),
+       interval_sec=float(body_dict.get("interval_sec") or 2.5),
+       save_edit_plan_to_vault=bool(body_dict.get("save_edit_plan_to_vault", True)),
+       public_base_url=str(body_dict.get("public_base_url") or "").strip(),
+       job_id=str(body_dict.get("job_id") or "").strip(),
+      )
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"POST {api_route_clean} (job_id={out_json.get('job_id') or ''}, frames={out_json.get('keyframe_count', 0)}) -> HTTP {200 if step_status == 'success' else 400} (In-Process LoomStudio FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/loom-studio/render-qa":
+      from services.loom_studio import render_loom_qa_previews_sync
+      out_json = render_loom_qa_previews_sync(str(body_dict.get("job_id") or "").strip())
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"POST {api_route_clean} (job_id={body_dict.get('job_id') or ''}, qa_frames={len(out_json.get('qa_previews') or [])}) -> HTTP {200 if step_status == 'success' else 400} (In-Process LoomStudio FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/loom-studio/render-final":
+      from services.loom_studio import render_loom_final_video_sync
+      out_json = render_loom_final_video_sync(str(body_dict.get("job_id") or "").strip())
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"POST {api_route_clean} (job_id={body_dict.get('job_id') or ''}, stem={out_json.get('output_stem') or ''}) -> HTTP {200 if step_status == 'success' else 400} (In-Process LoomStudio FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
+     elif method_str == "POST" and api_route_clean == "/api/v1/loom-studio/save-to-vault":
+      from services.loom_studio import save_loom_outputs_to_vault_sync
+      out_json = save_loom_outputs_to_vault_sync(
+       str(body_dict.get("job_id") or "").strip(),
+       cleanup_temp=bool(body_dict.get("cleanup_temp", True)),
+      )
+      step_status = "success" if out_json.get("status") == "success" else "error"
+      err_hint = f": {str(out_json.get('message') or '')[:180]}" if step_status == "error" and out_json.get("message") else ""
+      step_detail = f"POST {api_route_clean} (job_id={body_dict.get('job_id') or ''}, saved={out_json.get('saved_count', 0)}) -> HTTP {200 if step_status == 'success' else 400} (In-Process LoomStudio FastPath){err_hint}"
+      node_outputs[curr_name] = out_json
      elif method_str == "POST" and api_route_clean in ("/api/v1/posts/publish", "/api/v1/posts/schedule"):
       post_res = _v1_publish_or_schedule_post_sync(body_dict)
       if isinstance(post_res, dict):
@@ -3695,6 +3784,17 @@ wait_for_completion: bool = False
     continue
    if event_type == "trigger.kie_kitten_video" and not is_kie_kitten_trigger_wf and not evts.get("trigger.kie_kitten_video", False):
     continue
+   is_loom_studio_trigger_wf = (
+   wf_slot_now == "glennbot_loom_studio_video_editor"
+   or bool(evts.get("trigger.loom_studio", False))
+   or "trigger-loom-studio" in raw_wf_low
+   or "trigger.loom_studio" in raw_wf_low
+   or "/api/v1/loom-studio/" in raw_wf_low
+   )
+   if is_loom_studio_trigger_wf and event_type not in ("trigger.loom_studio", "n8n.test"):
+    continue
+   if event_type == "trigger.loom_studio" and not is_loom_studio_trigger_wf and not evts.get("trigger.loom_studio", False):
+    continue
    if is_voice_wf and not is_any_vapi_wf and event_type not in ("voice.received", "n8n.test"):
     continue
    if event_type == "voice.received" and (is_any_vapi_wf or (not is_voice_wf and not evts.get("voice.received", False))):
@@ -3704,6 +3804,7 @@ wait_for_completion: bool = False
    and not is_any_vapi_wf
    and not is_asmr_trigger_wf
    and not is_kie_kitten_trigger_wf
+   and not is_loom_studio_trigger_wf
    and event_type == "comment.received"
    and any(k in raw_wf_low for k in ("comment", "author_name", "author_id", "savvy finds"))
    )
@@ -3717,6 +3818,7 @@ wait_for_completion: bool = False
    or (event_type == "vapi.tool_call" and is_vapi_tool_wf)
    or (event_type == "trigger.asmr_video" and is_asmr_trigger_wf)
    or (event_type == "trigger.kie_kitten_video" and is_kie_kitten_trigger_wf)
+   or (event_type == "trigger.loom_studio" and is_loom_studio_trigger_wf)
    or (is_sms_evt and evts.get("message.received", False))
    or is_comment_wf
    ):

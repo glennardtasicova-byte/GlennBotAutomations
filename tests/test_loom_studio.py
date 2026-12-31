@@ -1,0 +1,479 @@
+"""Unit & integration tests for GlennBot Loom Studio (AI Studio Director + Pure JSON Automations)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from starlette.requests import Request as StarletteRequest
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from services.loom_studio.edit_plan_runner import validate_edit_plan_dict
+from services.loom_studio import job_manager as jm
+
+
+def _make_mock_request(path: str, method: str = "GET", body_dict=None, query_string: str = ""):
+    raw_body = json.dumps(body_dict).encode("utf-8") if body_dict is not None else b""
+
+    async def _receive():
+        return {"type": "http.request", "body": raw_body, "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "query_string": query_string.encode("utf-8"),
+        "headers": [(b"content-type", b"application/json"), (b"host", b"localhost:3000")],
+        "scheme": "http",
+        "server": ("localhost", 3000),
+    }
+    return StarletteRequest(scope, _receive)
+
+
+def _make_valid_edit_plan() -> dict:
+    return {
+        "output_stem": "Client Demo: Lead Sync!",
+        "voice": "en-US-AndrewNeural",
+        "voice_rate": "+6%",
+        "intro_spec": {
+            "eyebrow": "GLENNBOT AUTOMATIONS",
+            "title": "Instant Lead Sync",
+            "subtitle": "Zero manual copy-paste",
+        },
+        "outro_spec": {
+            "headline": "Automate Today",
+            "subline": "Built with GlennBot",
+            "cta": "Book a Demo",
+        },
+        "global_blurs": [
+            {"x": 40, "y": 20, "w": 180, "h": 30, "start_src_t": 0.0, "end_src_t": 30.0}
+        ],
+        "chapters": [
+            {
+                "ch_id": "ch01_intro",
+                "kind": "intro",
+                "beats": [{"beat_id": "b1", "text": "Welcome to our automated lead sync demo."}],
+            },
+            {
+                "ch_id": "ch02_demo",
+                "kind": "demo",
+                "lower_third_title": "Live Workflow",
+                "lower_third_sub": "Triggered in real time",
+                "beats": [
+                    {
+                        "beat_id": "b2",
+                        "text": "Watch how incoming leads flow straight into the tracker.",
+                        "clips": [
+                            {
+                                "clip_id": "c1",
+                                "src_start": 1.0,
+                                "src_end": 8.5,
+                                "window_type": "tab",
+                                "zoom": {"z0": 1.0, "z1": 1.15, "fx": 0.5, "fy": 0.45, "mode": "ease_in_out"},
+                                "blurs": [{"x": 500, "y": 100, "w": 220, "h": 40}],
+                                "badge_text": "LIVE",
+                            }
+                        ],
+                    }
+                ],
+            },
+            {
+                "ch_id": "ch03_outro",
+                "kind": "outro",
+                "beats": [{"beat_id": "b3", "text": "Book your live workflow audit today."}],
+            },
+        ],
+    }
+
+
+class TestLoomStudio(unittest.TestCase):
+    def test_workflow_json_structure_and_canonical_slot(self):
+        wf_path = ROOT / "Loom_Studio_AIStudio_Video_Editor_Workflow.json"
+        self.assertTrue(wf_path.is_file(), "Bundled Loom Studio Pure JSON workflow must exist at repo root")
+        wf = json.loads(wf_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(wf.get("meta", {}).get("glennbot_workflow_version"), "1.0.0")
+        nodes = wf.get("nodes") or []
+        self.assertEqual(len(nodes), 11)
+
+        webhook_nodes = [n for n in nodes if n.get("type") == "n8n-nodes-base.webhook"]
+        self.assertEqual(len(webhook_nodes), 1)
+        self.assertEqual(webhook_nodes[0]["parameters"]["path"], "trigger-loom-studio")
+
+        if_nodes = [n for n in nodes if n.get("type") == "n8n-nodes-base.if"]
+        self.assertEqual(len(if_nodes), 2)
+        for n in if_nodes:
+            self.assertEqual(n.get("typeVersion"), 2)
+            self.assertIsInstance(n["parameters"]["conditions"]["conditions"], list)
+
+        http_nodes = [n for n in nodes if n.get("type") == "n8n-nodes-base.httpRequest"]
+        self.assertEqual(len(http_nodes), 4)
+        urls = [n["parameters"]["url"] for n in http_nodes]
+        self.assertTrue(any("/api/v1/loom-studio/extract-keyframes" in u for u in urls))
+        self.assertTrue(any("/api/v1/loom-studio/render-qa" in u for u in urls))
+        self.assertTrue(any("/api/v1/loom-studio/render-final" in u for u in urls))
+        self.assertTrue(any("/api/v1/loom-studio/save-to-vault" in u for u in urls))
+        for n in http_nodes:
+            headers = n["parameters"]["headerParameters"]["parameters"]
+            api_hdr = next((h for h in headers if h.get("name") == "X-API-Key"), None)
+            self.assertIsNotNone(api_hdr)
+            self.assertEqual(api_hdr["value"], "gb_live_YOUR_GLENNBOT_API_KEY")
+
+        from routers.automations_routes import _canonical_automation_slot
+        from routers.internal_api_routes import _analyze_n8n_workflow_json, _auto_inject_credentials_into_workflow_json
+
+        analysis = _analyze_n8n_workflow_json(wf)
+        self.assertTrue(analysis["events"].get("trigger.loom_studio"))
+        self.assertEqual(
+            _canonical_automation_slot({"name": wf["name"], "workflow_json": wf}),
+            "glennbot_loom_studio_video_editor",
+        )
+
+        # Credential injection preserves POST across all 4 atomic Loom Studio endpoints
+        healed = _auto_inject_credentials_into_workflow_json(
+            json.loads(json.dumps(wf)), "https://glennbot.2.29.196.54.sslip.io/api/v1"
+        )
+        for nd in healed["nodes"]:
+            if nd.get("type") == "n8n-nodes-base.httpRequest":
+                self.assertEqual(nd["parameters"]["method"], "POST")
+
+    def test_validate_edit_plan_normalizes_and_merges_blurs(self):
+        plan = _make_valid_edit_plan()
+        norm, errs = validate_edit_plan_dict(
+            plan,
+            video_info={"width": 1280, "height": 720, "duration_sec": 45.0},
+        )
+        self.assertEqual(errs, [])
+        self.assertIsNotNone(norm)
+        self.assertEqual(norm["output_stem"], "Client_Demo_Lead_Sync")
+        self.assertEqual(norm["voice"], "en-US-AndrewNeural")
+        self.assertIn("tab", norm["crop_presets"])
+        self.assertIn("popout", norm["crop_presets"])
+        self.assertIn("full", norm["crop_presets"])
+        demo_clip = norm["chapters"][1]["beats"][0]["clips"][0]
+        self.assertEqual(len(demo_clip["blurs"]), 2)
+
+    def test_validate_edit_plan_rejects_bad_timestamps_and_missing_demo_clips(self):
+        bad_plan = _make_valid_edit_plan()
+        bad_plan["chapters"][1]["beats"][0]["clips"][0]["src_start"] = 12.0
+        bad_plan["chapters"][1]["beats"][0]["clips"][0]["src_end"] = 5.0
+        norm, errs = validate_edit_plan_dict(
+            bad_plan, video_info={"width": 1920, "height": 1080, "duration_sec": 30.0}
+        )
+        self.assertIsNone(norm)
+        self.assertTrue(any("invalid timestamps" in e for e in errs))
+
+        no_demo = {
+            "chapters": [
+                {"ch_id": "ch01", "kind": "intro", "beats": [{"beat_id": "b1", "text": "Only intro"}]}
+            ]
+        }
+        norm2, errs2 = validate_edit_plan_dict(
+            no_demo, video_info={"width": 1920, "height": 1080, "duration_sec": 30.0}
+        )
+        self.assertIsNone(norm2)
+        self.assertTrue(any("demo" in e.lower() for e in errs2))
+
+    def test_handoff_token_verification_and_path_traversal_guard(self):
+        jid = "loom_test_sec_01"
+        good_tok = "lt_super_secret_single_job_token_123"
+        with jm._LOOM_JOBS_LOCK:
+            jm._LOOM_JOBS_LOADED = True
+            jm._LOOM_JOBS[jid] = {
+                "job_id": jid,
+                "handoff_token": good_tok,
+                "token_expires_epoch": time.time() + 600,
+                "token_revoked": False,
+            }
+        try:
+            job, err, code = jm.verify_loom_handoff_token(jid, good_tok)
+            self.assertEqual(code, 200)
+            self.assertIsNone(err)
+            self.assertEqual(job["job_id"], jid)
+
+            _, err_bad, code_bad = jm.verify_loom_handoff_token(jid, "lt_wrong_token")
+            self.assertEqual(code_bad, 401)
+            self.assertTrue(bool(err_bad))
+
+            with jm._LOOM_JOBS_LOCK:
+                jm._LOOM_JOBS[jid]["token_expires_epoch"] = time.time() - 5
+            with patch.object(jm, "_persist_jobs_locked"):
+                _, err_exp, code_exp = jm.verify_loom_handoff_token(jid, good_tok)
+            self.assertEqual(code_exp, 401)
+            self.assertIn("expired", (err_exp or "").lower())
+
+            with tempfile.TemporaryDirectory() as td:
+                tmp_path = Path(td)
+                with patch.object(jm, "_LOOM_TMP_ROOT", tmp_path):
+                    inspect_dir = tmp_path / jid / "05_working_files" / "inspect"
+                    inspect_dir.mkdir(parents=True, exist_ok=True)
+                    valid_img = inspect_dir / "kf_001.png"
+                    valid_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+                    self.assertEqual(
+                        jm.resolve_safe_job_media_path(jid, "keyframes", "kf_001.png"),
+                        valid_img.resolve(),
+                    )
+                    self.assertIsNone(jm.resolve_safe_job_media_path(jid, "keyframes", "../secret.png"))
+                    self.assertIsNone(jm.resolve_safe_job_media_path(jid, "keyframes", "../../etc/passwd"))
+                    self.assertIsNone(jm.resolve_safe_job_media_path(jid, "keyframes", "script.py"))
+                    self.assertIsNone(jm.resolve_safe_job_media_path(jid, "unknown_kind", "kf_001.png"))
+        finally:
+            with jm._LOOM_JOBS_LOCK:
+                jm._LOOM_JOBS.pop(jid, None)
+
+    def test_save_to_vault_writes_admin_scope_revokes_token_and_cleans_temp(self):
+        jid = "loom_test_vault_01"
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            with patch.object(jm, "_LOOM_TMP_ROOT", tmp_path), patch.object(jm, "_persist_jobs_locked"):
+                job_dir = tmp_path / jid
+                out_dir = job_dir / "06_final_output"
+                plan_dir = job_dir / "04_captions_and_plan"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                plan_dir.mkdir(parents=True, exist_ok=True)
+
+                mp4 = out_dir / "Demo_Polished.mp4"
+                srt = out_dir / "Demo_Polished.srt"
+                thumb = out_dir / "thumbnail.png"
+                plan_file = plan_dir / "edit_plan.json"
+                mp4.write_bytes(b"FAKE_MP4")
+                srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nHello\n", encoding="utf-8")
+                thumb.write_bytes(b"FAKE_PNG")
+                plan_file.write_text(json.dumps({"output_stem": "Demo_Polished"}), encoding="utf-8")
+
+                with jm._LOOM_JOBS_LOCK:
+                    jm._LOOM_JOBS_LOADED = True
+                    jm._LOOM_JOBS[jid] = {
+                        "job_id": jid,
+                        "source_filename": "raw_loom.mp4",
+                        "handoff_token": "lt_active_token_abc",
+                        "token_expires_epoch": time.time() + 3600,
+                        "token_revoked": False,
+                        "save_edit_plan_to_vault": True,
+                        "edit_plan": {"output_stem": "Demo_Polished"},
+                        "render_result": {
+                            "output_stem": "Demo_Polished",
+                            "mp4_path": str(mp4),
+                            "srt_path": str(srt),
+                            "thumbnail_path": str(thumb),
+                        },
+                        "logs": [],
+                    }
+
+                saved_calls = []
+
+                def _fake_save(**kwargs):
+                    saved_calls.append(kwargs)
+                    idx = len(saved_calls)
+                    return {
+                        "record": {
+                            "file_id": f"file_mock_{idx}",
+                            "filename": kwargs["filename"],
+                            "size_human": "1.0 KB",
+                        }
+                    }
+
+                try:
+                    with patch("routers.files_routes.save_uploaded_bytes_to_files_vault", side_effect=_fake_save):
+                        res = jm.save_loom_outputs_to_vault_sync(jid, cleanup_temp=True)
+
+                    self.assertEqual(res["status"], "success")
+                    self.assertEqual(res["saved_count"], 4)
+                    self.assertTrue(
+                        all(c["owner_scope"] == "" for c in saved_calls),
+                        "All outputs must be saved to Admin Files Modal (owner_scope='')",
+                    )
+                    self.assertFalse(job_dir.exists(), "Temp job workspace must be auto-cleaned after vault save")
+
+                    _, err, code = jm.verify_loom_handoff_token(jid, "lt_active_token_abc")
+                    self.assertEqual(code, 401)
+                    self.assertIn("revoked", (err or "").lower())
+                finally:
+                    with jm._LOOM_JOBS_LOCK:
+                        jm._LOOM_JOBS.pop(jid, None)
+
+    def test_routes_rbac_and_pure_json_paused_enforcement(self):
+        from routers import loom_studio_routes as lsr
+
+        # 1) Unauthenticated access to Admin Triggers routes must be blocked (401)
+        with patch("routers.settings_rbac_routes._get_authenticated_dashboard_session", return_value=None):
+            r_st = asyncio.run(lsr.api_triggers_loom_studio_status(_make_mock_request("/api/triggers/loom-studio/status")))
+            self.assertEqual(r_st.status_code, 401)
+            r_pr = asyncio.run(lsr.api_triggers_loom_studio_prepare(_make_mock_request("/api/triggers/loom-studio/prepare", "POST", {"source_file_id": "file_1"})))
+            self.assertEqual(r_pr.status_code, 401)
+            r_ap = asyncio.run(lsr.api_triggers_loom_studio_approve_render(_make_mock_request("/api/triggers/loom-studio/approve-render", "POST", {"job_id": "loom_1"})))
+            self.assertEqual(r_ap.status_code, 401)
+
+        # 2) Admin authenticated + paused workflow -> 409 strictly enforced
+        paused_wf = {
+            "found_in_automations": True,
+            "workflow_id": "wf_loom",
+            "workflow_name": "Loom Studio",
+            "active": False,
+            "canvas_active": False,
+            "external_n8n_active": False,
+        }
+        deps_ok = {"ready_for_extract": True, "ready_for_render": True, "missing_extract": [], "missing_render": []}
+
+        with patch.object(lsr, "_require_triggers_admin", return_value=None), \
+             patch.object(lsr, "check_loom_studio_runtime_deps", return_value=deps_ok), \
+             patch.object(lsr, "_find_loom_studio_workflow_status_sync", return_value=paused_wf):
+            r_prep = asyncio.run(
+                lsr.api_triggers_loom_studio_prepare(
+                    _make_mock_request("/api/triggers/loom-studio/prepare", "POST", {"source_file_id": "file_1"})
+                )
+            )
+            self.assertEqual(r_prep.status_code, 409)
+            self.assertTrue(json.loads(r_prep.body).get("workflow_paused"))
+
+            r_appr = asyncio.run(
+                lsr.api_triggers_loom_studio_approve_render(
+                    _make_mock_request("/api/triggers/loom-studio/approve-render", "POST", {"job_id": "loom_1"})
+                )
+            )
+            self.assertEqual(r_appr.status_code, 409)
+            self.assertTrue(json.loads(r_appr.body).get("workflow_paused"))
+
+        # 3) Handoff submit plan: wrong token returns 401 BEFORE revealing paused status; valid token returns 409 when paused
+        jid = "loom_test_route_01"
+        tok = "lt_route_valid_tok_999"
+        with jm._LOOM_JOBS_LOCK:
+            jm._LOOM_JOBS_LOADED = True
+            jm._LOOM_JOBS[jid] = {
+                "job_id": jid,
+                "handoff_token": tok,
+                "token_expires_epoch": time.time() + 600,
+                "token_revoked": False,
+                "video_info": {"width": 1280, "height": 720, "duration_sec": 30.0},
+            }
+        try:
+            with patch.object(lsr, "_find_loom_studio_workflow_status_sync", return_value=paused_wf):
+                r_unauth = asyncio.run(
+                    lsr.api_v1_loom_handoff_submit_plan(
+                        jid,
+                        _make_mock_request(
+                            f"/api/v1/loom-studio/handoff/{jid}/plan",
+                            "POST",
+                            {"edit_plan": _make_valid_edit_plan()},
+                            query_string="token=lt_bad_token",
+                        ),
+                        token="lt_bad_token",
+                    )
+                )
+                self.assertEqual(r_unauth.status_code, 401)
+
+                r_paused = asyncio.run(
+                    lsr.api_v1_loom_handoff_submit_plan(
+                        jid,
+                        _make_mock_request(
+                            f"/api/v1/loom-studio/handoff/{jid}/plan",
+                            "POST",
+                            {"edit_plan": _make_valid_edit_plan()},
+                            query_string=f"token={tok}",
+                        ),
+                        token=tok,
+                    )
+                )
+                self.assertEqual(r_paused.status_code, 409)
+                self.assertTrue(json.loads(r_paused.body).get("workflow_paused"))
+        finally:
+            with jm._LOOM_JOBS_LOCK:
+                jm._LOOM_JOBS.pop(jid, None)
+
+    def test_automations_fastpath_executes_pure_json_branches(self):
+        import main  # noqa: F401 - binds runtime helpers in routers.automations_routes
+        from routers import automations_routes as ar
+
+        wf_path = ROOT / "Loom_Studio_AIStudio_Video_Editor_Workflow.json"
+        raw_wf = json.loads(wf_path.read_text(encoding="utf-8"))
+        wf_record = {
+            "id": "wf_loom_test",
+            "name": raw_wf["name"],
+            "active": True,
+            "workflow_json": raw_wf,
+            "events": {"trigger.loom_studio": True},
+        }
+
+        calls = []
+
+        def _fake_extract(**kwargs):
+            calls.append(("extract", kwargs))
+            return {
+                "status": "success",
+                "job_id": kwargs.get("job_id"),
+                "keyframe_count": 12,
+                "magic_trigger": "LOOM_STUDIO_RUN ...",
+            }
+
+        def _fake_qa(job_id):
+            calls.append(("render_qa", job_id))
+            return {"status": "success", "job_id": job_id, "qa_previews": ["qa_01.png"]}
+
+        def _fake_final(job_id):
+            calls.append(("render_final", job_id))
+            return {"status": "success", "job_id": job_id, "output_stem": "Demo_Polished"}
+
+        def _fake_save(job_id, cleanup_temp=True):
+            calls.append(("save_vault", job_id, cleanup_temp))
+            return {"status": "success", "job_id": job_id, "saved_count": 3, "saved_vault_outputs": []}
+
+        with patch("services.loom_studio.create_or_extract_loom_job_sync", side_effect=_fake_extract), \
+             patch("services.loom_studio.render_loom_qa_previews_sync", side_effect=_fake_qa), \
+             patch("services.loom_studio.render_loom_final_video_sync", side_effect=_fake_final), \
+             patch("services.loom_studio.save_loom_outputs_to_vault_sync", side_effect=_fake_save):
+            # Branch 1: action=prepare
+            res1 = ar._execute_n8n_workflow_json_natively(
+                raw_wf,
+                "trigger.loom_studio",
+                {"action": "prepare", "job_id": "loom_fp_1", "source_file_id": "file_123", "mode": "pause_qa"},
+                is_test_run=False,
+                workflow_id="wf_loom_test",
+            )
+            self.assertEqual(res1.get("status"), "success")
+
+            # Branch 2: action=plan_submitted (pause_qa -> render_qa only)
+            res2 = ar._execute_n8n_workflow_json_natively(
+                raw_wf,
+                "trigger.loom_studio",
+                {"action": "plan_submitted", "job_id": "loom_fp_1", "skip_qa_pause": False},
+                is_test_run=False,
+                workflow_id="wf_loom_test",
+            )
+            self.assertEqual(res2.get("status"), "success")
+
+            # Branch 3: action=approve_render (-> render_final -> save_to_vault)
+            res3 = ar._execute_n8n_workflow_json_natively(
+                raw_wf,
+                "trigger.loom_studio",
+                {"action": "approve_render", "job_id": "loom_fp_1", "skip_qa_pause": True},
+                is_test_run=False,
+                workflow_id="wf_loom_test",
+            )
+            self.assertEqual(res3.get("status"), "success")
+
+            # Branch 4: action=plan_submitted with Full Autopilot (skip_qa_pause=True -> render_final -> save_to_vault)
+            res4 = ar._execute_n8n_workflow_json_natively(
+                raw_wf,
+                "trigger.loom_studio",
+                {"action": "plan_submitted", "job_id": "loom_fp_2", "skip_qa_pause": True},
+                is_test_run=False,
+                workflow_id="wf_loom_test",
+            )
+            self.assertEqual(res4.get("status"), "success")
+
+        stages = [c[0] for c in calls]
+        self.assertEqual(stages, ["extract", "render_qa", "render_final", "save_vault", "render_final", "save_vault"])
+
+
+if __name__ == "__main__":
+    unittest.main()

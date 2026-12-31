@@ -712,8 +712,8 @@ def _get_recent_asmr_executions_sync(limit: int = 12) -> List[Dict[str, Any]]:
     )
     items: List[Dict[str, Any]] = []
     seen_ids = set()
-    _trigger_event_types = ("trigger.asmr_video", KIE_KITTEN_TRIGGER_EVENT)
-    _trigger_slots = (ASMR_WORKFLOW_CANONICAL_SLOT, KIE_KITTEN_WORKFLOW_CANONICAL_SLOT)
+    _trigger_event_types = ("trigger.asmr_video", KIE_KITTEN_TRIGGER_EVENT, "trigger.loom_studio")
+    _trigger_slots = (ASMR_WORKFLOW_CANONICAL_SLOT, KIE_KITTEN_WORKFLOW_CANONICAL_SLOT, "glennbot_loom_studio_video_editor")
     with AUTOMATIONS_CANVAS_LOCK:
         for rec in list(_LIVE_ACTIVE_EXECUTIONS.values()):
             if not isinstance(rec, dict):
@@ -778,6 +778,8 @@ async def api_get_triggers_config(request: Request, check_credits: bool = True):
             }
         wf_status = _find_asmr_workflow_status_sync()
         kie_wf_status = _find_kie_kitten_workflow_status_sync()
+        from routers.loom_studio_routes import _find_loom_studio_workflow_status_sync
+        loom_wf_status = _find_loom_studio_workflow_status_sync()
         social_pages = _list_connected_social_pages_sync(force=bool(check_credits))
         fb_pages = [p for p in social_pages if p.get("platform") == "facebook"]
         recent_execs = _get_recent_asmr_executions_sync(limit=12)
@@ -788,6 +790,7 @@ async def api_get_triggers_config(request: Request, check_credits: bool = True):
             "asmr_workflow": wf_status,
             "kie_ai": kie_account,
             "kie_kitten_workflow": kie_wf_status,
+            "loom_studio_workflow": loom_wf_status,
             "social_pages": social_pages,
             "facebook_pages": fb_pages,
             "supported_platforms": list(SUPPORTED_TRIGGER_SOCIAL_PLATFORMS),
