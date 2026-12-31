@@ -49,7 +49,10 @@ _LOOM_RENDER_SEMAPHORE = threading.Semaphore(1)  # Strictly 1 heavy FFmpeg/OpenC
 _LOOM_JOBS_LOADED = False
 _LOOM_JOBS: Dict[str, Dict[str, Any]] = {}
 
-_LOOM_TMP_ROOT = Path(tempfile.gettempdir()) / "glennbot_loom_jobs"
+_LOOM_TMP_ROOT = Path(
+    os.environ.get("LOOM_STUDIO_WORK_DIR")
+    or (Path(__file__).resolve().parent.parent.parent / "loom_studio_jobs_cache")
+)
 _LOOM_BRAND_ASSETS_DIR = Path(__file__).resolve().parent / "brand_assets"
 
 
@@ -327,6 +330,55 @@ def _stage_brand_assets(job_dir: Path) -> None:
                 dst = assets_dst / item.name
                 if not dst.exists():
                     shutil.copy2(item, dst)
+
+
+def _ensure_job_workspace_ready(job_dir: Path, job_snapshot: Dict[str, Any]) -> Tuple[bool, str]:
+    """Self-healing workspace check: restores raw video from Admin Files Modal if wiped by service restart."""
+    raw_dir = job_dir / "01_raw_video"
+    plan_dir = job_dir / "04_captions_and_plan"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    plan_dir.mkdir(parents=True, exist_ok=True)
+    _stage_brand_assets(job_dir)
+
+    raw_name = Path(str(job_snapshot.get("source_filename") or "")).name
+    if not raw_name:
+        return False, "Missing source_filename on Loom Studio job."
+
+    raw_path = raw_dir / raw_name
+    if not raw_path.is_file() or raw_path.stat().st_size == 0:
+        file_id = str(job_snapshot.get("source_file_id") or "").strip()
+        if not file_id:
+            return False, f"Raw video '{raw_name}' is missing on disk and source_file_id is unavailable."
+        from routers.files_routes import read_vault_file_bytes_by_id, _record_owner_scope
+
+        raw_bytes, file_rec = read_vault_file_bytes_by_id(file_id)
+        if not file_rec or _record_owner_scope(file_rec) != "" or not raw_bytes:
+            return False, (
+                f"Raw video '{raw_name}' was not on disk and could not be restored from Admin Files Modal ({file_id})."
+            )
+        raw_path.write_bytes(raw_bytes)
+        jid = str(job_snapshot.get("job_id") or "").strip()
+        if jid:
+            with _LOOM_JOBS_LOCK:
+                live = _LOOM_JOBS.get(jid)
+                if live:
+                    _append_job_log_locked(
+                        live,
+                        f"Restored raw video '{raw_name}' from Admin Files Modal for render.",
+                    )
+                    _persist_jobs_locked()
+
+    plan_obj = job_snapshot.get("edit_plan")
+    plan_file = plan_dir / "edit_plan.json"
+    if isinstance(plan_obj, dict) and not plan_file.is_file():
+        plan_file.write_text(json.dumps(plan_obj, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    vinfo = job_snapshot.get("video_info")
+    vinfo_file = plan_dir / "video_info.json"
+    if isinstance(vinfo, dict) and vinfo and not vinfo_file.is_file():
+        vinfo_file.write_text(json.dumps(vinfo, indent=2), encoding="utf-8")
+
+    return True, ""
 
 
 def create_or_extract_loom_job_sync(
@@ -611,9 +663,20 @@ def render_loom_qa_previews_sync(job_id: str) -> Dict[str, Any]:
         job["status_text"] = "Generating Privacy Blur QA preview frames..."
         _append_job_log_locked(job, job["status_text"])
         _persist_jobs_locked()
+        job_snapshot = dict(job)
 
     job_dir = _safe_job_dir(job_id)
-    _stage_brand_assets(job_dir)
+    ok_stage, stage_err = _ensure_job_workspace_ready(job_dir, job_snapshot)
+    if not ok_stage:
+        with _LOOM_JOBS_LOCK:
+            live = _LOOM_JOBS.get(job_id)
+            if live:
+                live["status"] = "error"
+                live["error"] = stage_err[:400]
+                live["status_text"] = f"QA Preview render failed: {stage_err[:220]}"
+                _append_job_log_locked(live, live["status_text"], level="error")
+                _persist_jobs_locked()
+        return {"status": "error", "http_status": 500, "job_id": job_id, "message": f"QA Preview failed: {stage_err}"}
 
     acquired = _LOOM_RENDER_SEMAPHORE.acquire(timeout=300)
     if not acquired:
@@ -679,9 +742,20 @@ def render_loom_final_video_sync(job_id: str) -> Dict[str, Any]:
         job["status_text"] = "Rendering 1920x1080 @ 30fps studio video, captions & -14 LUFS audio..."
         _append_job_log_locked(job, job["status_text"])
         _persist_jobs_locked()
+        job_snapshot = dict(job)
 
     job_dir = _safe_job_dir(job_id)
-    _stage_brand_assets(job_dir)
+    ok_stage, stage_err = _ensure_job_workspace_ready(job_dir, job_snapshot)
+    if not ok_stage:
+        with _LOOM_JOBS_LOCK:
+            live = _LOOM_JOBS.get(job_id)
+            if live:
+                live["status"] = "error"
+                live["error"] = stage_err[:400]
+                live["status_text"] = f"1080p render failed: {stage_err[:220]}"
+                _append_job_log_locked(live, live["status_text"], level="error")
+                _persist_jobs_locked()
+        return {"status": "error", "http_status": 500, "job_id": job_id, "message": f"1080p render failed: {stage_err}"}
 
     acquired = _LOOM_RENDER_SEMAPHORE.acquire(timeout=600)
     if not acquired:

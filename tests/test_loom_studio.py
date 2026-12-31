@@ -474,6 +474,52 @@ class TestLoomStudio(unittest.TestCase):
         stages = [c[0] for c in calls]
         self.assertEqual(stages, ["extract", "render_qa", "render_final", "save_vault", "render_final", "save_vault"])
 
+    def test_render_final_auto_rehydrates_missing_raw_video_from_vault(self):
+        jid = "loom_test_rehydrate_01"
+        plan = _make_valid_edit_plan()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            with patch.object(jm, "_LOOM_TMP_ROOT", tmp_path), patch.object(jm, "_persist_jobs_locked"):
+                with jm._LOOM_JOBS_LOCK:
+                    jm._LOOM_JOBS_LOADED = True
+                    jm._LOOM_JOBS[jid] = {
+                        "job_id": jid,
+                        "source_file_id": "file_sys01",
+                        "source_filename": "SYS01.mp4",
+                        "edit_plan": plan,
+                        "video_info": {"width": 1280, "height": 720, "duration_sec": 30.0},
+                        "logs": [],
+                    }
+
+                seen_raw_exists = {}
+
+                def _fake_run_edit_plan(job_dir, raw_name, edit_plan, preview_only=False):
+                    raw_p = job_dir / "01_raw_video" / raw_name
+                    plan_p = job_dir / "04_captions_and_plan" / "edit_plan.json"
+                    seen_raw_exists["raw_bytes"] = raw_p.read_bytes() if raw_p.is_file() else b""
+                    seen_raw_exists["plan_exists"] = plan_p.is_file()
+                    return {
+                        "output_stem": "SYS01_Polished",
+                        "mp4_path": str(job_dir / "06_final_output" / "SYS01_Polished.mp4"),
+                        "srt_path": str(job_dir / "06_final_output" / "SYS01_Polished.srt"),
+                        "thumbnail_path": str(job_dir / "06_final_output" / "thumbnail.png"),
+                        "qa_final": [],
+                    }
+
+                try:
+                    deps_ok = {"ready_for_extract": True, "ready_for_render": True, "missing_extract": [], "missing_render": []}
+                    with patch.object(jm, "check_loom_studio_runtime_deps", return_value=deps_ok), \
+                         patch("routers.files_routes.read_vault_file_bytes_by_id", return_value=(b"REHYDRATED_MP4", {"file_id": "file_sys01", "owner_scope": ""})), \
+                         patch.object(jm, "run_edit_plan", side_effect=_fake_run_edit_plan):
+                        res = jm.render_loom_final_video_sync(jid)
+
+                    self.assertEqual(res["status"], "success")
+                    self.assertEqual(seen_raw_exists.get("raw_bytes"), b"REHYDRATED_MP4")
+                    self.assertTrue(seen_raw_exists.get("plan_exists"))
+                finally:
+                    with jm._LOOM_JOBS_LOCK:
+                        jm._LOOM_JOBS.pop(jid, None)
+
 
 if __name__ == "__main__":
     unittest.main()

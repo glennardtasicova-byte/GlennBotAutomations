@@ -1432,17 +1432,18 @@ def overlay_lower_third(frame_bgr: np.ndarray, l3_bgr: np.ndarray, l3_a: np.ndar
     alpha_blit(frame_bgr, l3_bgr, l3_a, x, base_y, op)
 
 
-def _open_ffmpeg_writer(out_mp4: Path, crf: int = 16, low_ram: bool = False) -> subprocess.Popen:
+def _open_ffmpeg_writer(out_mp4: Path, crf: int = 16, low_ram: bool = False):
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    err_log = out_mp4.parent / f".{out_mp4.stem}_enc_err.log"
     if low_ram:
-        # Ultra-low-RAM single-pass profile (<35MB FFmpeg RAM at 1920x1080) for 1GB VPS
+        # Ultra-low-RAM single-pass profile (<35MB FFmpeg RAM at 1920x1080) compatible with all FFmpeg 4.x-7.x builds
         cmd = [
             "ffmpeg", "-y", "-v", "error",
             "-f", "rawvideo", "-vcodec", "rawvideo",
             "-pix_fmt", "bgr24", "-s", f"{OUT_W}x{OUT_H}", "-r", str(FPS),
             "-i", "-",
             "-threads", "1",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
-            "-profile:v", "main", "-level", "4.1", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p",
             "-x264-params", "rc-lookahead=0:ref=1:bframes=0:sync-lookahead=0",
             str(out_mp4),
         ]
@@ -1457,7 +1458,33 @@ def _open_ffmpeg_writer(out_mp4: Path, crf: int = 16, low_ram: bool = False) -> 
             "-x264-params", "rc-lookahead=10:ref=1:bframes=2:sync-lookahead=0",
             str(out_mp4),
         ]
-    return subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    err_fp = open(err_log, "wb")
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=err_fp)
+    return proc, err_fp, err_log
+
+
+def _finish_ffmpeg_writer(proc: subprocess.Popen, err_fp, err_log: Path, out_mp4: Path, label: str) -> None:
+    try:
+        if proc.stdin is not None:
+            proc.stdin.close()
+    except Exception:
+        pass
+    rc = proc.wait()
+    try:
+        err_fp.close()
+    except Exception:
+        pass
+    err_txt = ""
+    try:
+        err_txt = err_log.read_text(encoding="utf-8", errors="ignore").strip()
+        err_log.unlink(missing_ok=True)
+    except Exception:
+        pass
+    if rc != 0:
+        out_mp4.unlink(missing_ok=True)
+        oom_hint = " (Killed by OOM killer)" if rc in (-9, 137) else ""
+        detail = f": {err_txt[-1200:]}" if err_txt else ""
+        raise RuntimeError(f"FFmpeg encode failed for {label} (exit code {rc}{oom_hint}){detail}")
 
 
 class KaraokeCaptionOverlay:
@@ -1630,22 +1657,22 @@ def render_intro_outro_chapter(
 ) -> None:
     print(f"  Rendering {ch.ch_id} ({ch.kind}, {ch_tl['dur']:.2f}s / {ch_tl['frames']}f)...", flush=True)
     steady_badge = _rgba_to_bgr_alpha(badge_pil)
-    proc = _open_ffmpeg_writer(out_mp4, low_ram=low_ram)
+    proc, err_fp, err_log = _open_ffmpeg_writer(out_mp4, low_ram=low_ram)
     assert proc.stdin is not None
     dur = ch_tl["dur"]
     total_f = ch_tl["frames"]
     g_start = float(ch_tl.get("global_start", 0.0))
-    for fi in range(total_f):
-        frame = render_intro_or_outro_frame(ch.kind, fi / FPS, dur, cover_canvas, badge_pil, layers, steady_badge)
-        if caption_overlay is not None:
-            caption_overlay.blit(frame, g_start + fi / FPS)
-        if fade_in_frames > 0 or fade_out_frames > 0:
-            frame = _apply_chapter_edge_fade(frame, fi, total_f, fade_in_frames, fade_out_frames)
-        proc.stdin.write(frame.tobytes())
-    proc.stdin.close()
-    rc = proc.wait()
-    if rc != 0:
-        raise RuntimeError(f"FFmpeg encode failed for {ch.ch_id} (exit code {rc})")
+    try:
+        for fi in range(total_f):
+            frame = render_intro_or_outro_frame(ch.kind, fi / FPS, dur, cover_canvas, badge_pil, layers, steady_badge)
+            if caption_overlay is not None:
+                caption_overlay.blit(frame, g_start + fi / FPS)
+            if fade_in_frames > 0 or fade_out_frames > 0:
+                frame = _apply_chapter_edge_fade(frame, fi, total_f, fade_in_frames, fade_out_frames)
+            proc.stdin.write(frame.tobytes())
+    except BrokenPipeError:
+        pass
+    _finish_ffmpeg_writer(proc, err_fp, err_log, out_mp4, ch.ch_id)
 
 
 def render_demo_chapter(
@@ -1707,48 +1734,48 @@ def render_demo_chapter(
             blur_cache[ckey] = blurred
         return compose_studio_frame(blurred, mc, u, chrome_map, wm_bgr, wm_a, pill_cache)
 
-    proc = _open_ffmpeg_writer(out_mp4, low_ram=low_ram)
+    proc, err_fp, err_log = _open_ffmpeg_writer(out_mp4, low_ram=low_ram)
     assert proc.stdin is not None
     global_fi = 0
-    for si, (mc, _) in enumerate(flat_clips):
-        nf = seg_frames[si]
-        has_next = si + 1 < len(flat_clips)
-        next_mc = flat_clips[si + 1][0] if has_next else None
-        next_nf = seg_frames[si + 1] if has_next else 0
-        tail_frames: List[Tuple[int, np.ndarray]] = []
-        for lf in range(nf):
-            frame = render_clip_frame(mc, lf, nf)
-            if has_next and lf >= nf - dissolve_frames:
-                tail_frames.append((global_fi, frame))
-            else:
-                if has_l3 and l3_bgr is not None and l3_a is not None:
-                    overlay_lower_third(frame, l3_bgr, l3_a, global_fi / FPS, ch.l3_start, ch.l3_hold)
-                if caption_overlay is not None:
-                    caption_overlay.blit(frame, g_start + global_fi / FPS)
-                if fade_in_frames > 0 or fade_out_frames > 0:
-                    frame = _apply_chapter_edge_fade(frame, global_fi, total_frames, fade_in_frames, fade_out_frames)
-                proc.stdin.write(frame.tobytes())
-            global_fi += 1
+    try:
+        for si, (mc, _) in enumerate(flat_clips):
+            nf = seg_frames[si]
+            has_next = si + 1 < len(flat_clips)
+            next_mc = flat_clips[si + 1][0] if has_next else None
+            next_nf = seg_frames[si + 1] if has_next else 0
+            tail_frames: List[Tuple[int, np.ndarray]] = []
+            for lf in range(nf):
+                frame = render_clip_frame(mc, lf, nf)
+                if has_next and lf >= nf - dissolve_frames:
+                    tail_frames.append((global_fi, frame))
+                else:
+                    if has_l3 and l3_bgr is not None and l3_a is not None:
+                        overlay_lower_third(frame, l3_bgr, l3_a, global_fi / FPS, ch.l3_start, ch.l3_hold)
+                    if caption_overlay is not None:
+                        caption_overlay.blit(frame, g_start + global_fi / FPS)
+                    if fade_in_frames > 0 or fade_out_frames > 0:
+                        frame = _apply_chapter_edge_fade(frame, global_fi, total_frames, fade_in_frames, fade_out_frames)
+                    proc.stdin.write(frame.tobytes())
+                global_fi += 1
 
-        if has_next and tail_frames:
-            assert next_mc is not None
-            for d_idx, (gfi, cur_frame) in enumerate(tail_frames):
-                next_frame = render_clip_frame(next_mc, d_idx, next_nf)
-                alpha = (d_idx + 1) / (dissolve_frames + 1)
-                blended = cv2.addWeighted(cur_frame, 1.0 - alpha, next_frame, alpha, 0.0)
-                if has_l3 and l3_bgr is not None and l3_a is not None:
-                    overlay_lower_third(blended, l3_bgr, l3_a, gfi / FPS, ch.l3_start, ch.l3_hold)
-                if caption_overlay is not None:
-                    caption_overlay.blit(blended, g_start + gfi / FPS)
-                if fade_in_frames > 0 or fade_out_frames > 0:
-                    blended = _apply_chapter_edge_fade(blended, gfi, total_frames, fade_in_frames, fade_out_frames)
-                proc.stdin.write(blended.tobytes())
+            if has_next and tail_frames:
+                assert next_mc is not None
+                for d_idx, (gfi, cur_frame) in enumerate(tail_frames):
+                    next_frame = render_clip_frame(next_mc, d_idx, next_nf)
+                    alpha = (d_idx + 1) / (dissolve_frames + 1)
+                    blended = cv2.addWeighted(cur_frame, 1.0 - alpha, next_frame, alpha, 0.0)
+                    if has_l3 and l3_bgr is not None and l3_a is not None:
+                        overlay_lower_third(blended, l3_bgr, l3_a, gfi / FPS, ch.l3_start, ch.l3_hold)
+                    if caption_overlay is not None:
+                        caption_overlay.blit(blended, g_start + gfi / FPS)
+                    if fade_in_frames > 0 or fade_out_frames > 0:
+                        blended = _apply_chapter_edge_fade(blended, gfi, total_frames, fade_in_frames, fade_out_frames)
+                    proc.stdin.write(blended.tobytes())
+    except BrokenPipeError:
+        pass
 
     blur_cache.clear()
-    proc.stdin.close()
-    rc = proc.wait()
-    if rc != 0:
-        raise RuntimeError(f"FFmpeg encode failed for {ch.ch_id} (exit code {rc})")
+    _finish_ffmpeg_writer(proc, err_fp, err_log, out_mp4, ch.ch_id)
     gc.collect()
     print(f"    -> Finished {ch.ch_id} in {time.time() - t0:.1f}s", flush=True)
 

@@ -31,5 +31,6 @@ public/assets/aistudio/
 .playwright-cli/
 .pytest_cache/
 pg_migration_backups/
+loom_studio_jobs_cache/
 .DS_Store
 Thumbs.db
