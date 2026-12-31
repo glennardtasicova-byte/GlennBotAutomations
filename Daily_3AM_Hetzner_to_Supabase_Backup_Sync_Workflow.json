@@ -50,12 +50,16 @@
             {
               "name": "Content-Type",
               "value": "application/json"
+            },
+            {
+              "name": "X-API-Key",
+              "value": "YOUR_GLENNBOT_INTERNAL_API_KEY"
             }
           ]
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={ \"trigger_source\": \"daily_3am_automations_schedule\", \"dry_run\": false }",
+        "jsonBody": "{\n  \"trigger_source\": \"daily_3am_automations_schedule\",\n  \"dry_run\": false\n}",
         "options": {
           "timeout": 240000
         }
@@ -72,14 +76,25 @@
       ],
       "parameters": {
         "conditions": {
-          "string": [
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
             {
-              "value1": "={{ $json.status }}",
-              "operation": "notEqual",
-              "value2": "error"
+              "id": "cond-backup-not-error",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "error",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
             }
-          ]
-        }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
       }
     },
     {
@@ -172,6 +187,7 @@
     }
   },
   "meta": {
-    "instanceId": "glennbot-automations-daily-postgres-backup-v1"
+    "instanceId": "glennbot-automations-daily-postgres-backup-v1",
+    "glennbot_workflow_version": "2.0.0"
   }
 }

@@ -282,6 +282,103 @@ def build_apscheduler_trigger_for_spec(spec: Dict[str, Any]) -> Any:
     return CronTrigger(**cron_kwargs)
 
 
+def retain_execution_history_per_workflow(
+    history: List[Dict[str, Any]],
+    max_per_workflow: int = 15,
+    max_total: int = 160,
+) -> List[Dict[str, Any]]:
+    """
+    Pure per-workflow execution history retention filter.
+    Guarantees each distinct workflow retains up to `max_per_workflow` recent runs
+    so high-frequency workflows (e.g., Excel 2-way sync, comments, DMs) can never
+    evict low-frequency scheduled runs (e.g., Daily 3AM PostgreSQL Backup Sync),
+    while keeping total payload bounded by `max_total`.
+    Preserves reverse-chronological order.
+    """
+    if not isinstance(history, list) or not history:
+        return []
+    per_wf_cap = max(1, int(max_per_workflow or 15))
+    total_cap = max(per_wf_cap, int(max_total or 160))
+
+    per_wf_counts: Dict[str, int] = {}
+    seen_exec_ids = set()
+    retained: List[Dict[str, Any]] = []
+
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        eid = str(item.get("execution_id") or "").strip()
+        if eid:
+            if eid in seen_exec_ids:
+                continue
+            seen_exec_ids.add(eid)
+        wf_key = (
+            str(item.get("canonical_slot") or "").strip().lower()
+            or str(item.get("workflow_id") or "").strip().lower()
+            or str(item.get("workflow_name") or "").strip().lower()
+            or "__unknown_workflow__"
+        )
+        cur_cnt = per_wf_counts.get(wf_key, 0)
+        if cur_cnt >= per_wf_cap:
+            continue
+        per_wf_counts[wf_key] = cur_cnt + 1
+        retained.append(item)
+        if len(retained) >= total_cap:
+            break
+
+    return retained
+
+
+def get_scheduled_automation_jobs_status(scheduler: Any) -> Dict[str, Dict[str, Any]]:
+    """
+    Inspects all live `auto_sched_wf::*` jobs registered on APScheduler and returns
+    a lookup map keyed by `workflow_id` with armed state and next run time in Asia/Manila.
+    """
+    status_by_wf: Dict[str, Dict[str, Any]] = {}
+    if scheduler is None:
+        return status_by_wf
+    manila_tz = pytz.timezone(DEFAULT_SCHEDULE_TIMEZONE)
+    try:
+        jobs = scheduler.get_jobs() or []
+    except Exception as exc:
+        logger.warning("Failed reading APScheduler jobs for status: %s", exc)
+        return status_by_wf
+
+    for job in jobs:
+        jid = str(getattr(job, "id", "") or "")
+        if not jid.startswith(SCHEDULE_JOB_ID_PREFIX):
+            continue
+        rest = jid[len(SCHEDULE_JOB_ID_PREFIX):]
+        wf_id = rest.rsplit("::", 1)[0] if "::" in rest else rest
+        if not wf_id:
+            continue
+        next_dt = getattr(job, "next_run_time", None)
+        next_iso = ""
+        next_manila = ""
+        if isinstance(next_dt, datetime):
+            try:
+                dt_m = next_dt.astimezone(manila_tz) if next_dt.tzinfo else manila_tz.localize(next_dt)
+                next_iso = dt_m.isoformat()
+                next_manila = dt_m.strftime("%b %d, %I:%M %p GMT+8")
+            except Exception:
+                next_iso = next_dt.isoformat()
+                next_manila = str(next_dt)
+        entry = status_by_wf.get(wf_id)
+        if entry is None:
+            status_by_wf[wf_id] = {
+                "armed": True,
+                "job_ids": [jid],
+                "next_run_iso": next_iso,
+                "next_run_manila": next_manila,
+            }
+        else:
+            entry["job_ids"].append(jid)
+            if next_iso and (not entry["next_run_iso"] or next_iso < entry["next_run_iso"]):
+                entry["next_run_iso"] = next_iso
+                entry["next_run_manila"] = next_manila
+    return status_by_wf
+
+
 def run_scheduled_automation_workflow_job(workflow_id: str, trigger_label: str = "") -> Dict[str, Any]:
     """
     Top-level picklable APScheduler callback invoked when a scheduled Automations Modal
@@ -296,38 +393,49 @@ def run_scheduled_automation_workflow_job(workflow_id: str, trigger_label: str =
 
     clean_id = str(workflow_id or "").strip()
     if not clean_id:
+        print("[⏰ SCHEDULED AUTOMATION SKIP] Empty workflow_id passed to scheduled job.")
         return {"status": "skipped", "reason": "empty_workflow_id"}
 
-    _load_automations_canvas_state(force_cloud=False)
-    workflows = list(AUTOMATIONS_CANVAS_STATE.get("workflows") or [])
-    wf_rec = next((w for w in workflows if isinstance(w, dict) and str(w.get("id") or "") == clean_id), None)
-    if not wf_rec:
-        return {"status": "skipped", "reason": "workflow_deleted", "workflow_id": clean_id}
-    if not bool(wf_rec.get("active", False)):
-        return {"status": "skipped", "reason": "workflow_paused", "workflow_id": clean_id}
+    try:
+        _load_automations_canvas_state(force_cloud=False)
+        workflows = list(AUTOMATIONS_CANVAS_STATE.get("workflows") or [])
+        wf_rec = next((w for w in workflows if isinstance(w, dict) and str(w.get("id") or "") == clean_id), None)
+        if not wf_rec:
+            print(f"[⏰ SCHEDULED AUTOMATION SKIP] Workflow '{clean_id}' no longer exists.")
+            return {"status": "skipped", "reason": "workflow_deleted", "workflow_id": clean_id}
+        if not bool(wf_rec.get("active", False)):
+            print(f"[⏰ SCHEDULED AUTOMATION SKIP] Workflow '{wf_rec.get('name') or clean_id}' is PAUSED.")
+            return {"status": "skipped", "reason": "workflow_paused", "workflow_id": clean_id}
 
-    wf_json = wf_rec.get("workflow_json")
-    if not isinstance(wf_json, dict) or not isinstance(wf_json.get("nodes"), list):
-        return {"status": "skipped", "reason": "invalid_workflow_json", "workflow_id": clean_id}
+        wf_json = wf_rec.get("workflow_json")
+        if not isinstance(wf_json, dict) or not isinstance(wf_json.get("nodes"), list):
+            print(f"[⏰ SCHEDULED AUTOMATION SKIP] Workflow '{clean_id}' has invalid JSON.")
+            return {"status": "skipped", "reason": "invalid_workflow_json", "workflow_id": clean_id}
 
-    manila_now = datetime.now(pytz.timezone(DEFAULT_SCHEDULE_TIMEZONE))
-    payload = {
-        "trigger_source": "apscheduler_schedule_trigger",
-        "workflow_id": clean_id,
-        "workflow_name": str(wf_rec.get("name") or wf_json.get("name") or "Scheduled Workflow"),
-        "schedule_label": trigger_label or "Scheduled Run",
-        "scheduled_at_manila": manila_now.strftime("%Y-%m-%d %I:%M:%S %p"),
-        "scheduled_at_iso": manila_now.isoformat(),
-    }
-    print(f"[⏰ SCHEDULED AUTOMATION] Firing '{payload['workflow_name']}' ({payload['schedule_label']})...")
-    result = _execute_n8n_workflow_json_natively(
-        wf_json,
-        "schedule.triggered",
-        payload,
-        is_test_run=False,
-    )
-    _schedule_debounced_automations_canvas_save()
-    return result
+        manila_now = datetime.now(pytz.timezone(DEFAULT_SCHEDULE_TIMEZONE))
+        payload = {
+            "trigger_source": "apscheduler_schedule_trigger",
+            "workflow_id": clean_id,
+            "workflow_name": str(wf_rec.get("name") or wf_json.get("name") or "Scheduled Workflow"),
+            "schedule_label": trigger_label or "Scheduled Run",
+            "scheduled_at_manila": manila_now.strftime("%Y-%m-%d %I:%M:%S %p"),
+            "scheduled_at_iso": manila_now.isoformat(),
+        }
+        print(f"[⏰ SCHEDULED AUTOMATION] Firing '{payload['workflow_name']}' ({payload['schedule_label']}) at {payload['scheduled_at_manila']}...")
+        result = _execute_n8n_workflow_json_natively(
+            wf_json,
+            "schedule.triggered",
+            payload,
+            is_test_run=False,
+            workflow_id=clean_id,
+        )
+        _schedule_debounced_automations_canvas_save()
+        print(f"[⏰ SCHEDULED AUTOMATION DONE] '{payload['workflow_name']}' -> status={result.get('status')} ({result.get('duration_ms', 0)}ms)")
+        return result
+    except Exception as exc:
+        print(f"[❌ SCHEDULED AUTOMATION ERROR] Workflow '{clean_id}' failed: {exc}")
+        logger.exception("Scheduled automation workflow '%s' raised an exception", clean_id)
+        return {"status": "error", "reason": str(exc), "workflow_id": clean_id}
 
 
 def sync_scheduled_automation_workflows(
@@ -382,7 +490,7 @@ def sync_scheduled_automation_workflows(
     for jid, meta in desired_jobs.items():
         try:
             trigger = build_apscheduler_trigger_for_spec(meta["spec"])
-            scheduler.add_job(
+            job_obj = scheduler.add_job(
                 job_func,
                 trigger=trigger,
                 id=jid,
@@ -390,13 +498,15 @@ def sync_scheduled_automation_workflows(
                 replace_existing=True,
                 coalesce=True,
                 max_instances=1,
-                misfire_grace_time=300,
+                misfire_grace_time=3600,
             )
+            next_run = getattr(job_obj, "next_run_time", None)
             registered.append({
                 "job_id": jid,
                 "workflow_id": meta["workflow_id"],
                 "workflow_name": meta["workflow_name"],
                 "schedule": meta["spec"]["label"],
+                "next_run_time": next_run.isoformat() if isinstance(next_run, datetime) else "",
             })
         except Exception as exc:
             logger.warning("Failed scheduling workflow '%s' (%s): %s", meta["workflow_name"], jid, exc)

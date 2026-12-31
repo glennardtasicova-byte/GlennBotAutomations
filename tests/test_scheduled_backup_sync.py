@@ -196,6 +196,98 @@ class TestScheduledBackupSync(unittest.TestCase):
             if prev_render is not None:
                 os.environ["RENDER"] = prev_render
 
+    def test_json_workflow_is_dual_compatible_for_n8n_and_automations_modal(self):
+        http_node = next(n for n in self.backup_wf_json["nodes"] if n["type"] == "n8n-nodes-base.httpRequest")
+        raw_body = http_node["parameters"]["jsonBody"]
+        self.assertFalse(raw_body.strip().startswith("="), "Literal JSON body in n8n v4.2 must not start with '='")
+        parsed_body = json.loads(raw_body)
+        self.assertEqual(parsed_body["trigger_source"], "daily_3am_automations_schedule")
+        self.assertFalse(parsed_body["dry_run"])
+
+        headers = http_node["parameters"]["headerParameters"]["parameters"]
+        header_names = {h["name"].lower() for h in headers}
+        self.assertIn("x-api-key", header_names)
+        self.assertIn("content-type", header_names)
+
+        if_node = next(n for n in self.backup_wf_json["nodes"] if n["type"] == "n8n-nodes-base.if")
+        self.assertEqual(if_node["typeVersion"], 2)
+        v2_conds = if_node["parameters"]["conditions"].get("conditions")
+        self.assertIsInstance(v2_conds, list)
+        self.assertEqual(len(v2_conds), 1)
+        self.assertEqual(v2_conds[0]["operator"]["operation"], "notEquals")
+
+        import main  # noqa: F401
+        from routers.automations_routes import _evaluate_n8n_if_node
+        passed_ok, _ = _evaluate_n8n_if_node(if_node, {"status": "success"}, {})
+        passed_skip, _ = _evaluate_n8n_if_node(if_node, {"status": "skipped"}, {})
+        passed_err, _ = _evaluate_n8n_if_node(if_node, {"status": "error"}, {})
+        self.assertTrue(passed_ok)
+        self.assertTrue(passed_skip)
+        self.assertFalse(passed_err)
+
+    def test_per_workflow_retention_prevents_noisy_workflows_evicting_3am_backup(self):
+        from services.automation_schedule_service import retain_execution_history_per_workflow
+
+        # Simulate 60 Excel Sync executions followed by 3 older Daily 3AM Backup runs
+        noisy_excel = [
+            {
+                "execution_id": f"exec_excel_{i}",
+                "workflow_id": "wf_excel",
+                "workflow_name": "Excel 2-Way Sync",
+                "canonical_slot": "glennbot_excel_xlsm_sync",
+                "status": "success",
+            }
+            for i in range(60)
+        ]
+        backup_runs = [
+            {
+                "execution_id": f"exec_backup_{i}",
+                "workflow_id": "wf_backup",
+                "workflow_name": "Daily 3AM Hetzner to Supabase PostgreSQL Backup Sync",
+                "canonical_slot": "glennbot_daily_postgres_backup_sync",
+                "status": "success",
+            }
+            for i in range(3)
+        ]
+        retained = retain_execution_history_per_workflow(noisy_excel + backup_runs, max_per_workflow=15, max_total=160)
+        excel_kept = [r for r in retained if r["canonical_slot"] == "glennbot_excel_xlsm_sync"]
+        backup_kept = [r for r in retained if r["canonical_slot"] == "glennbot_daily_postgres_backup_sync"]
+        self.assertEqual(len(excel_kept), 15)
+        self.assertEqual(len(backup_kept), 3)
+
+    def test_scheduled_job_status_and_misfire_grace_time_and_last_backup_audit(self):
+        from services.automation_schedule_service import get_scheduled_automation_jobs_status
+        from services.postgres_backup_sync_service import get_last_backup_sync_record
+
+        sched = BackgroundScheduler(timezone="Asia/Manila")
+        sched.start()
+        try:
+            wf_active = {
+                "id": "wf_daily_backup_status",
+                "name": "Daily 3AM Hetzner to Supabase PostgreSQL Backup Sync",
+                "active": True,
+                "workflow_json": self.backup_wf_json,
+            }
+            sync_scheduled_automation_workflows([wf_active], sched)
+            job = sched.get_job(f"{SCHEDULE_JOB_ID_PREFIX}wf_daily_backup_status::0")
+            self.assertIsNotNone(job)
+            self.assertEqual(job.misfire_grace_time, 3600)
+
+            st_map = get_scheduled_automation_jobs_status(sched)
+            self.assertIn("wf_daily_backup_status", st_map)
+            self.assertTrue(st_map["wf_daily_backup_status"]["armed"])
+            self.assertIn("03:00 AM GMT+8", st_map["wf_daily_backup_status"]["next_run_manila"])
+        finally:
+            sched.shutdown(wait=False)
+
+        # Running a non-dry-run sync (safely skipped in SQLite preview) persists last_backup_sync record
+        res = run_hetzner_to_supabase_backup_sync(dry_run=False, trigger_source="unit_test_audit_persist")
+        self.assertEqual(res["status"], "skipped")
+        audit_rec = get_last_backup_sync_record()
+        self.assertIsInstance(audit_rec, dict)
+        self.assertEqual(audit_rec["trigger_source"], "unit_test_audit_persist")
+        self.assertEqual(audit_rec["status"], "skipped")
+
 
 if __name__ == "__main__":
     unittest.main()

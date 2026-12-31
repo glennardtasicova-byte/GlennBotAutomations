@@ -620,18 +620,18 @@ def _start_scheduler_and_recovery_bg():
   from routers.internal_api_routes import _load_internal_api_state
   _load_automations_canvas_state(force_cloud=False)
   _load_internal_api_state(force_cloud=False)
- except Exception:
-  pass
+ except Exception as _boot_load_exc:
+  print(f"[⚠️ BOOT AUTOMATIONS STATE LOAD WARNING]: {_boot_load_exc}")
  if not scheduler.running:
   try:
    scheduler.start()
-  except Exception:
-   pass
+  except Exception as _sched_start_exc:
+   print(f"[⚠️ APSCHEDULER START WARNING]: {_sched_start_exc}")
  try:
   from routers.automations_routes import sync_all_scheduled_automations_jobs
   sync_all_scheduled_automations_jobs()
- except Exception:
-  pass
+ except Exception as _sched_sync_exc:
+  print(f"[⚠️ BOOT SCHEDULED AUTOMATIONS SYNC WARNING]: {_sched_sync_exc}")
  _startup_recover_recent_activity()
 threading.Thread(target=_start_scheduler_and_recovery_bg, daemon=True).start()
 if __name__ == "__main__":

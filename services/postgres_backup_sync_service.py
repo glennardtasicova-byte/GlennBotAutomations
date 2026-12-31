@@ -160,6 +160,42 @@ def evaluate_backup_sync_guard(
     }
 
 
+LAST_BACKUP_SYNC_KV_KEY = "postgres_backup_sync_last_run_v1"
+
+
+def _persist_last_backup_sync_record(result: Dict[str, Any]) -> None:
+    """Best-effort permanent audit record of the latest non-dry-run backup sync in glennbot_kv_state."""
+    if not isinstance(result, dict) or result.get("dry_run"):
+        return
+    try:
+        from core.database import db_save_kv_state
+        audit_payload = {
+            "status": str(result.get("status") or "unknown"),
+            "skipped": bool(result.get("skipped", False)),
+            "tables_synced": int(result.get("tables_synced") or 0),
+            "dump_bytes": int(result.get("dump_bytes") or 0),
+            "source_host": str(result.get("source_host") or ""),
+            "target_host": str(result.get("target_host") or ""),
+            "trigger_source": str(result.get("trigger_source") or ""),
+            "duration_ms": int(result.get("duration_ms") or 0),
+            "timestamp_manila": str(result.get("timestamp_manila") or datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")),
+            "reason": mask_postgres_credentials(result.get("reason") or "")[:400],
+        }
+        db_save_kv_state(LAST_BACKUP_SYNC_KV_KEY, audit_payload)
+    except Exception:
+        pass
+
+
+def get_last_backup_sync_record() -> Optional[Dict[str, Any]]:
+    """Reads the latest persisted Hetzner -> Supabase backup sync audit record from glennbot_kv_state."""
+    try:
+        from core.database import db_load_kv_state
+        rec = db_load_kv_state(LAST_BACKUP_SYNC_KV_KEY)
+        return rec if isinstance(rec, dict) else None
+    except Exception:
+        return None
+
+
 def run_hetzner_to_supabase_backup_sync(
     dry_run: bool = False,
     trigger_source: str = "automations_modal",
@@ -171,13 +207,17 @@ def run_hetzner_to_supabase_backup_sync(
     started_at = time.time()
     now_manila = datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p")
 
+    def _finish(payload: Dict[str, Any]) -> Dict[str, Any]:
+        _persist_last_backup_sync_record(payload)
+        return payload
+
     guard = evaluate_backup_sync_guard(
         source_url=os.getenv("DATABASE_URL", ""),
         target_url=os.getenv("BACKUP_SUPABASE_DATABASE_URL", ""),
         env=os.environ,
     )
     if not guard.get("allowed"):
-        return {
+        return _finish({
             "status": guard.get("status", "skipped"),
             "skipped": guard.get("status") == "skipped",
             "reason": guard.get("reason") or "Backup sync skipped by safety guard.",
@@ -185,7 +225,7 @@ def run_hetzner_to_supabase_backup_sync(
             "tables_synced": 0,
             "duration_ms": int((time.time() - started_at) * 1000),
             "timestamp_manila": now_manila,
-        }
+        })
 
     if dry_run:
         return {
@@ -203,17 +243,17 @@ def run_hetzner_to_supabase_backup_sync(
     pg_dump_bin = shutil.which("pg_dump")
     psql_bin = shutil.which("psql")
     if not pg_dump_bin or not psql_bin:
-        return {
+        return _finish({
             "status": "error",
             "reason": "PostgreSQL CLI tools (`pg_dump` / `psql`) are not installed on this server.",
             "trigger_source": trigger_source,
             "tables_synced": 0,
             "duration_ms": int((time.time() - started_at) * 1000),
             "timestamp_manila": now_manila,
-        }
+        })
 
     if not _BACKUP_SYNC_LOCK.acquire(blocking=False):
-        return {
+        return _finish({
             "status": "skipped",
             "skipped": True,
             "reason": "Another PostgreSQL backup sync is already in progress.",
@@ -221,7 +261,7 @@ def run_hetzner_to_supabase_backup_sync(
             "tables_synced": 0,
             "duration_ms": int((time.time() - started_at) * 1000),
             "timestamp_manila": now_manila,
-        }
+        })
 
     tmp_sql_path = ""
     try:
@@ -242,7 +282,7 @@ def run_hetzner_to_supabase_backup_sync(
         )
         if dump_proc.returncode != 0:
             err_msg = mask_postgres_credentials(dump_proc.stderr or dump_proc.stdout or "pg_dump failed")[:400]
-            return {
+            return _finish({
                 "status": "error",
                 "reason": f"pg_dump failed (exit {dump_proc.returncode}): {err_msg}",
                 "source_host": guard["source_host"],
@@ -251,11 +291,11 @@ def run_hetzner_to_supabase_backup_sync(
                 "tables_synced": 0,
                 "duration_ms": int((time.time() - started_at) * 1000),
                 "timestamp_manila": now_manila,
-            }
+            })
 
         filtered_sql = filter_pg_dump_sql_for_supabase(dump_proc.stdout or "")
         if len(filtered_sql.strip()) < 32:
-            return {
+            return _finish({
                 "status": "error",
                 "reason": "pg_dump returned an empty SQL snapshot — aborted before touching Supabase.",
                 "source_host": guard["source_host"],
@@ -264,7 +304,7 @@ def run_hetzner_to_supabase_backup_sync(
                 "tables_synced": 0,
                 "duration_ms": int((time.time() - started_at) * 1000),
                 "timestamp_manila": now_manila,
-            }
+            })
 
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".sql", prefix="gb_pg_sync_", delete=False) as tf:
             tf.write(filtered_sql)
@@ -280,7 +320,7 @@ def run_hetzner_to_supabase_backup_sync(
         )
         if ext_proc.returncode != 0:
             err_msg = mask_postgres_credentials(ext_proc.stderr or ext_proc.stdout or "CREATE EXTENSION failed")[:400]
-            return {
+            return _finish({
                 "status": "error",
                 "reason": f"Supabase pgvector setup failed (exit {ext_proc.returncode}): {err_msg}",
                 "source_host": guard["source_host"],
@@ -289,7 +329,7 @@ def run_hetzner_to_supabase_backup_sync(
                 "tables_synced": 0,
                 "duration_ms": int((time.time() - started_at) * 1000),
                 "timestamp_manila": now_manila,
-            }
+            })
 
         restore_proc = subprocess.run(
             [psql_bin, guard["target_url"], "-f", tmp_sql_path],
@@ -310,7 +350,7 @@ def run_hetzner_to_supabase_backup_sync(
         if restore_proc.returncode != 0 or fatal_stderr_lines:
             err_raw = " | ".join(fatal_stderr_lines[:3]) or restore_proc.stderr or restore_proc.stdout or "psql restore failed"
             err_msg = mask_postgres_credentials(err_raw)[:400]
-            return {
+            return _finish({
                 "status": "error",
                 "reason": f"Supabase restore failed (exit {restore_proc.returncode}): {err_msg}",
                 "source_host": guard["source_host"],
@@ -319,7 +359,7 @@ def run_hetzner_to_supabase_backup_sync(
                 "tables_synced": 0,
                 "duration_ms": int((time.time() - started_at) * 1000),
                 "timestamp_manila": now_manila,
-            }
+            })
 
         count_proc = subprocess.run(
             [
@@ -341,7 +381,7 @@ def run_hetzner_to_supabase_backup_sync(
                 tables_synced = 0
 
         if tables_synced <= 0:
-            return {
+            return _finish({
                 "status": "error",
                 "reason": "Supabase restore completed but 0 public tables were found after verification.",
                 "source_host": guard["source_host"],
@@ -350,9 +390,9 @@ def run_hetzner_to_supabase_backup_sync(
                 "tables_synced": 0,
                 "duration_ms": int((time.time() - started_at) * 1000),
                 "timestamp_manila": now_manila,
-            }
+            })
 
-        return {
+        return _finish({
             "status": "success",
             "skipped": False,
             "tables_synced": tables_synced,
@@ -363,9 +403,9 @@ def run_hetzner_to_supabase_backup_sync(
             "duration_ms": int((time.time() - started_at) * 1000),
             "timestamp_manila": datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p"),
             "reason": f"Synced {tables_synced} PostgreSQL table(s) from {guard['source_host']} to {guard['target_host']}.",
-        }
+        })
     except subprocess.TimeoutExpired as exc:
-        return {
+        return _finish({
             "status": "error",
             "reason": f"PostgreSQL backup sync timed out after {exc.timeout}s.",
             "source_host": guard["source_host"],
@@ -374,9 +414,9 @@ def run_hetzner_to_supabase_backup_sync(
             "tables_synced": 0,
             "duration_ms": int((time.time() - started_at) * 1000),
             "timestamp_manila": now_manila,
-        }
+        })
     except Exception as exc:
-        return {
+        return _finish({
             "status": "error",
             "reason": mask_postgres_credentials(str(exc))[:400],
             "source_host": guard["source_host"],
@@ -385,7 +425,7 @@ def run_hetzner_to_supabase_backup_sync(
             "tables_synced": 0,
             "duration_ms": int((time.time() - started_at) * 1000),
             "timestamp_manila": now_manila,
-        }
+        })
     finally:
         if tmp_sql_path and os.path.exists(tmp_sql_path):
             try:

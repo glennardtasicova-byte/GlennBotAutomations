@@ -1128,12 +1128,30 @@
        schedTxt = `Daily at ${String(h12).padStart(2, '0')}:${String(mn).padStart(2, '0')} ${suf}`;
       }
      }
-     bridgeInfo.innerHTML = `<span class="text-emerald-300 font-bold">● Native Schedule Trigger</span> • <strong class="text-white">${escapeHtml(schedTxt)}</strong> <span class="text-zinc-400">(${escapeHtml(tzLbl)})</span>`;
+     const savedMeta = (automationsCanvasSavedWorkflows || []).find(w =>
+      (automationsCanvasCurrentId && String(w.id || '') === String(automationsCanvasCurrentId))
+      || (wf.name && String(w.name || '').trim().toLowerCase() === String(wf.name || '').trim().toLowerCase())
+     ) || null;
+     const nextRunTxt = savedMeta && savedMeta.scheduled_next_run ? String(savedMeta.scheduled_next_run) : '';
+     const isArmed = Boolean(automationsCanvasIsActive && savedMeta && savedMeta.scheduled_job_armed);
+     const lastBak = savedMeta && savedMeta.last_backup_sync ? savedMeta.last_backup_sync : null;
+     const statusBadge = !automationsCanvasIsActive
+      ? `<span class="text-zinc-400 font-bold">⏸️ Schedule Disarmed (Paused)</span>`
+      : (isArmed && nextRunTxt
+       ? `<span class="text-emerald-300 font-bold">● Armed</span> • <span class="text-gb-cyan font-semibold">Next: ${escapeHtml(nextRunTxt)}</span>`
+       : `<span class="text-emerald-300 font-bold">● Native Schedule Trigger</span>`);
+     const lastBakHtml = (lastBak && lastBak.timestamp_manila)
+      ? ` • <span class="text-zinc-300">Last: ${escapeHtml(String(lastBak.status || '').toUpperCase())} (${escapeHtml(String(lastBak.timestamp_manila))})</span>`
+      : '';
+     bridgeInfo.innerHTML = `${statusBadge} • <strong class="text-white">${escapeHtml(schedTxt)}</strong> <span class="text-zinc-400">(${escapeHtml(tzLbl)})</span>${lastBakHtml}`;
+     bridgeInfo.title = bridgeInfo.textContent || '';
     } else if (whNode) {
      const whPath = (whNode.parameters && whNode.parameters.path) || whNode.webhookId || 'auto-trigger';
      bridgeInfo.innerHTML = `<span class="text-emerald-300 font-bold">● Native In-Dashboard Trigger</span> • Node <strong class="text-white">"${escapeHtml(whNode.name)}"</strong> listens directly to GlennBot events + n8n path <code class="text-gb-cyan">/webhook/${escapeHtml(whPath)}</code>`;
+     bridgeInfo.title = bridgeInfo.textContent || '';
     } else {
      bridgeInfo.textContent = 'Manual / Custom Trigger active inside GlennBot Dashboard';
+     bridgeInfo.title = bridgeInfo.textContent;
     }
    }
    if (rawJsonArea && document.activeElement !== rawJsonArea) {

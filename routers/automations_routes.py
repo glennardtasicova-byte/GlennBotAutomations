@@ -187,6 +187,8 @@ def _infer_execution_canonical_slot(exec_rec: Dict[str, Any]) -> str:
   return "glennbot_post_auto_reply"
  if "spreadsheet.sync" in evt or "excel" in evt:
   return "glennbot_excel_xlsm_sync"
+ if "postgres-backup" in evt or "postgres_backup" in evt or "hetzner" in evt:
+  return "glennbot_daily_postgres_backup_sync"
  if "message" in evt or "dm" in evt:
   return "glennbot_dm_auto_reply"
  return ""
@@ -412,6 +414,13 @@ def _canonical_automation_slot(wf_obj_or_name: Any) -> str:
  or ("excel" in norm and "xlsm" in norm and "sync" in norm)
  ):
   return "glennbot_excel_xlsm_sync"
+ if (
+ raw_id == "auto_wf_daily_postgres_backup_sync"
+ or "/api/v1/system/postgres-backup-sync" in wf_json_str
+ or "glennbot-automations-daily-postgres-backup" in wf_json_str
+ or ("hetzner" in norm and "supabase" in norm and "backup" in norm)
+ ):
+  return "glennbot_daily_postgres_backup_sync"
  return ""
 def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
  with AUTOMATIONS_CANVAS_LOCK:
@@ -435,13 +444,14 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
   exec_hist: List[Dict[str, Any]] = []
   loaded_db = False
   loaded_cloud = False
+  from services.automation_schedule_service import retain_execution_history_per_workflow
   if not disk_changed_by_other_worker:
    db_data = db_load_kv_state("automations_canvas_workflows_v1")
    if isinstance(db_data, dict) and isinstance(db_data.get("workflows"), list):
     wf_list = db_data["workflows"]
     loaded_db = True
     if isinstance(db_data.get("execution_history"), list):
-     exec_hist = db_data["execution_history"][:40]
+     exec_hist = retain_execution_history_per_workflow(db_data["execution_history"], max_per_workflow=15, max_total=160)
   if not disk_changed_by_other_worker and not loaded_db and CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
    try:
     res = cloudinary.api.resource(CLOUDINARY_AUTOMATIONS_CANVAS_PUBLIC_ID, resource_type="raw")
@@ -456,7 +466,7 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
        loaded_cloud = True
        db_save_kv_state("automations_canvas_workflows_v1", c_data)
       if isinstance(c_data.get("execution_history"), list):
-       exec_hist = c_data["execution_history"][:40]
+       exec_hist = retain_execution_history_per_workflow(c_data["execution_history"], max_per_workflow=15, max_total=160)
    except Exception:
     pass
   if not loaded_db and not loaded_cloud and os.path.exists(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH):
@@ -466,7 +476,7 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
      if isinstance(l_data.get("workflows"), list):
       wf_list = l_data["workflows"]
      if isinstance(l_data.get("execution_history"), list):
-      exec_hist = l_data["execution_history"][:40]
+      exec_hist = retain_execution_history_per_workflow(l_data["execution_history"], max_per_workflow=15, max_total=160)
      if not disk_changed_by_other_worker and wf_list:
       db_save_kv_state("automations_canvas_workflows_v1", l_data)
    except Exception:
@@ -656,7 +666,7 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
     "version": 1,
     "updated_at": datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p"),
     "workflows": wf_list,
-    "execution_history": exec_hist[:40]
+    "execution_history": retain_execution_history_per_workflow(exec_hist, max_per_workflow=15, max_total=160)
     }
     raw_seed_bytes = json.dumps(healed_payload, indent=2, ensure_ascii=False)
     with open(LOCAL_AUTOMATIONS_CANVAS_CACHE_PATH, "w", encoding="utf-8") as cf:
@@ -673,12 +683,19 @@ def _load_automations_canvas_state(force_cloud: bool = False) -> Dict[str, Any]:
 _AUTOMATIONS_CLOUD_SAVE_LOCK = threading.Lock()
 _AUTOMATIONS_CLOUD_SAVE_TIMER: Optional[threading.Timer] = None
 def _save_automations_canvas_state(sync_cloud: bool = True) -> bool:
+ from services.automation_schedule_service import retain_execution_history_per_workflow
  with AUTOMATIONS_CANVAS_LOCK:
+  retained_hist = retain_execution_history_per_workflow(
+   AUTOMATIONS_CANVAS_STATE.get("execution_history") or [],
+   max_per_workflow=15,
+   max_total=160,
+  )
+  AUTOMATIONS_CANVAS_STATE["execution_history"] = retained_hist
   payload = {
   "version": 1,
   "updated_at": datetime.now(MANILA_TZ).strftime("%Y-%m-%d %I:%M:%S %p"),
   "workflows": AUTOMATIONS_CANVAS_STATE.get("workflows") or [],
-  "execution_history": (AUTOMATIONS_CANVAS_STATE.get("execution_history") or [])[:40]
+  "execution_history": retained_hist
   }
   try:
    raw_bytes = json.dumps(payload, indent=2, ensure_ascii=False, default=str).encode("utf-8")
@@ -2660,7 +2677,8 @@ def _execute_n8n_workflow_json_natively(
 workflow_json: Dict[str, Any],
 event_type: str,
 event_data: Dict[str, Any],
-is_test_run: bool = False
+is_test_run: bool = False,
+workflow_id: str = ""
 ) -> Dict[str, Any]:
  """
     Executes an n8n Workflow `.json` graph directly inside GlennBot's Python engine!
@@ -2747,9 +2765,11 @@ is_test_run: bool = False
  local_port = os.getenv("PORT", _default_port).strip() or _default_port
  local_base_origin = f"http://127.0.0.1:{local_port}"
  # Register live concurrent execution immediately so UI shows real-time progress across parallel triggers
+ resolved_wf_id = str(workflow_id or workflow_json.get("id") or "").strip()
  with AUTOMATIONS_CANVAS_LOCK:
   _LIVE_ACTIVE_EXECUTIONS[execution_id] = {
    "execution_id": execution_id,
+   "workflow_id": resolved_wf_id,
    "workflow_name": wf_display_name,
    "canonical_slot": wf_canonical_slot,
    "event_type": event_type,
@@ -3485,8 +3505,10 @@ is_test_run: bool = False
    pass
  total_ms = int((time.time() - start_ts) * 1000)
  any_err = any(t.get("status") == "error" for t in execution_trace)
+ from services.automation_schedule_service import retain_execution_history_per_workflow
  summary_record = {
  "execution_id": execution_id,
+ "workflow_id": resolved_wf_id,
  "workflow_name": wf_display_name,
  "canonical_slot": wf_canonical_slot,
  "event_type": event_type,
@@ -3505,7 +3527,7 @@ is_test_run: bool = False
   hist = list(AUTOMATIONS_CANVAS_STATE.get("execution_history") or [])
   hist_record = {k: v for k, v in summary_record.items() if k != "webhook_response"}
   hist.insert(0, copy.deepcopy(hist_record))
-  AUTOMATIONS_CANVAS_STATE["execution_history"] = hist[:80]
+  AUTOMATIONS_CANVAS_STATE["execution_history"] = retain_execution_history_per_workflow(hist, max_per_workflow=15, max_total=160)
  _schedule_debounced_automations_canvas_save(delay_seconds=0.6)
  with INTERNAL_API_LOCK:
   logs = list(INTERNAL_API_STATE.get("recent_logs") or [])
@@ -3816,17 +3838,18 @@ async def api_get_automations_canvas_workflows(
     _AUTOMATIONS_WF_VIEW_CACHE.clear()
    _AUTOMATIONS_WF_VIEW_CACHE[wf_sig] = {"ts": time.time(), "workflows": cached_workflows}
 
+ workflows_with_sched = await run_in_threadpool(lambda: _attach_schedule_runtime_status_to_workflows(cached_workflows, self_heal=True))
  exec_history: List[Dict[str, Any]] = []
  if include_executions:
   exec_history = await run_in_threadpool(
-   lambda: _get_merged_workflow_executions_sync(limit=80 if is_admin_viewer else 60, for_public=not is_admin_viewer)
+   lambda: _get_merged_workflow_executions_sync(limit=120 if is_admin_viewer else 60, for_public=not is_admin_viewer)
   )
  return {
  "status": "success",
  "read_only": not is_admin_viewer,
  "base_api_url": live_base_api,
  "active_api_key": active_key_tok if is_admin_viewer else "",
- "workflows": cached_workflows,
+ "workflows": workflows_with_sched,
  "execution_history": exec_history
  }
 
@@ -3921,15 +3944,20 @@ async def api_save_automations_canvas_workflow(request: Request):
    AUTOMATIONS_CANVAS_STATE["workflows"] = wfs
   _save_automations_canvas_state()
   sync_all_scheduled_automations_jobs()
-  return record, None
- saved_rec, err_msg = await run_in_threadpool(_do_save)
+  enriched_list = _attach_schedule_runtime_status_to_workflows(
+   list(AUTOMATIONS_CANVAS_STATE.get("workflows") or []),
+   self_heal=False,
+  )
+  enriched_rec = next((w for w in enriched_list if str(w.get("id") or "") == str(record["id"])), record)
+  return enriched_rec, enriched_list, None
+ saved_rec, enriched_wfs, err_msg = await run_in_threadpool(_do_save)
  if err_msg:
   return JSONResponse({"status": "error", "message": err_msg}, status_code=400)
  return {
  "status": "success",
  "message": f"Workflow '{saved_rec['name']}' saved to Automations Canvas!",
  "workflow": saved_rec,
- "workflows": AUTOMATIONS_CANVAS_STATE.get("workflows") or []
+ "workflows": enriched_wfs
  }
 @router.post("/api/automations/workflows/execute")
 @router.post("/api/v1/automations/workflows/execute")
@@ -4221,7 +4249,8 @@ async def api_execute_automations_canvas_workflow(request: Request):
   patched_json,
   sim_event,
   custom_payload,
-  is_test_run=is_test_flag
+  is_test_run=is_test_flag,
+  workflow_id=str((matched_wf or {}).get("id") or req_wf_id_raw or "")
   )
   exec_result["dispatched_to_n8n"] = n8n_dispatched_any
   exec_result["n8n_results"] = n8n_dispatch_results
@@ -4414,16 +4443,80 @@ async def api_delete_automations_canvas_workflow(workflow_id: str, request: Requ
  "workflows": remaining
  }
 def sync_all_scheduled_automations_jobs() -> Dict[str, Any]:
- """Reconciles all Active `scheduleTrigger` / `cron` Automations Modal workflows with APScheduler."""
+ """
+ Reconciles all Active `scheduleTrigger` / `cron` Automations Modal workflows with APScheduler.
+ Boot-safe: never wipes existing `auto_sched_wf::*` jobs if Automations state failed to load.
+ """
  try:
   from core.database import scheduler as _app_scheduler
   from services.automation_schedule_service import sync_scheduled_automation_workflows
+  if not AUTOMATIONS_CANVAS_STATE.get("loaded"):
+   _load_automations_canvas_state(force_cloud=False)
+  if not AUTOMATIONS_CANVAS_STATE.get("loaded"):
+   print("[⚠️ SCHEDULED AUTOMATIONS SYNC] Skipping reconciliation because Automations state is not loaded yet.")
+   return {"status": "skipped", "reason": "canvas_state_not_loaded", "registered": [], "removed": []}
   with AUTOMATIONS_CANVAS_LOCK:
    wfs_snapshot = list(AUTOMATIONS_CANVAS_STATE.get("workflows") or [])
   return sync_scheduled_automation_workflows(wfs_snapshot, _app_scheduler)
  except Exception as exc:
   print(f"[⚠️ SCHEDULED AUTOMATIONS SYNC WARNING]: {exc}")
   return {"status": "error", "reason": str(exc)}
+
+
+def _attach_schedule_runtime_status_to_workflows(
+ workflows: List[Dict[str, Any]],
+ self_heal: bool = True,
+) -> List[Dict[str, Any]]:
+ """
+ Enriches workflow records with live APScheduler `scheduled_job_armed` + `scheduled_next_run`
+ (Asia/Manila) and `last_backup_sync` (for the PostgreSQL backup workflow).
+ If `self_heal=True` and any active scheduled workflow is missing its APScheduler job,
+ automatically triggers `sync_all_scheduled_automations_jobs()`.
+ """
+ from core.database import scheduler as _app_scheduler
+ from services.automation_schedule_service import (
+  extract_schedule_triggers_from_workflow,
+  get_scheduled_automation_jobs_status,
+ )
+ from services.postgres_backup_sync_service import get_last_backup_sync_record
+
+ sched_map = get_scheduled_automation_jobs_status(_app_scheduler)
+ if self_heal and getattr(_app_scheduler, "running", False):
+  needs_reconcile = False
+  for wf in workflows or []:
+   if not isinstance(wf, dict) or not bool(wf.get("active", False)):
+    continue
+   wf_id = str(wf.get("id") or "").strip()
+   if wf_id and extract_schedule_triggers_from_workflow(wf.get("workflow_json")) and wf_id not in sched_map:
+    needs_reconcile = True
+    break
+  if needs_reconcile:
+   sync_all_scheduled_automations_jobs()
+   sched_map = get_scheduled_automation_jobs_status(_app_scheduler)
+
+ last_backup = None
+ enriched: List[Dict[str, Any]] = []
+ for wf in workflows or []:
+  if not isinstance(wf, dict):
+   continue
+  item = dict(wf)
+  wf_id = str(item.get("id") or "").strip()
+  specs = extract_schedule_triggers_from_workflow(item.get("workflow_json"))
+  if specs:
+   st = sched_map.get(wf_id)
+   item["has_schedule_trigger"] = True
+   item["scheduled_job_armed"] = bool(st and st.get("armed"))
+   item["scheduled_next_run"] = str((st or {}).get("next_run_manila") or "")
+   item["scheduled_next_run_iso"] = str((st or {}).get("next_run_iso") or "")
+   if not item.get("schedule_summary"):
+    item["schedule_summary"] = ", ".join(s.get("label", "") for s in specs if s.get("label"))
+  if _canonical_automation_slot(item) == "glennbot_daily_postgres_backup_sync":
+   if last_backup is None:
+    last_backup = get_last_backup_sync_record()
+   if last_backup:
+    item["last_backup_sync"] = last_backup
+  enriched.append(item)
+ return enriched
 @router.post("/api/v1/system/postgres-backup-sync")
 async def api_v1_system_postgres_backup_sync(request: Request):
  """
