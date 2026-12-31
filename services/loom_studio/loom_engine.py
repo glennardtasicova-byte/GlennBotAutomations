@@ -46,6 +46,29 @@ try:
 except Exception:
     StudioLogger = None  # type: ignore[assignment]
 
+try:
+    from services.loom_studio.motion_math import (
+        compute_callout_envelope,
+        compute_waveform_bars,
+        compute_zoom_factor,
+        ease_cosine,
+        ease_out_back,
+        ease_out_cubic,
+        interpolate_stat_value,
+        project_source_rect_to_canvas,
+    )
+except Exception:
+    from motion_math import (  # type: ignore[no-redef]
+        compute_callout_envelope,
+        compute_waveform_bars,
+        compute_zoom_factor,
+        ease_cosine,
+        ease_out_back,
+        ease_out_cubic,
+        interpolate_stat_value,
+        project_source_rect_to_canvas,
+    )
+
 # ==============================================================================
 # 1. BRAND CONSTANTS & CROSS-PLATFORM FONT LOADER
 # ==============================================================================
@@ -167,6 +190,31 @@ DEFAULT_CROP_PRESETS: Dict[str, CropPreset] = {
 
 
 @dataclass
+class CalloutSpec:
+    """Animated UI callout in ORIGINAL source video pixel coordinates (projects through zoom/crop)."""
+    kind: str = "box"  # "spotlight" | "box" | "arrow" | "click"
+    x: int = 0
+    y: int = 0
+    w: int = 140
+    h: int = 48
+    label: Optional[str] = None
+    start_u: float = 0.08
+    end_u: float = 0.92
+    color: Tuple[int, int, int] = CYAN  # RGB
+
+
+@dataclass
+class StatCardSpec:
+    """Animated glassmorphic metric card with spring entrance and numeric count-up."""
+    value: str
+    label: str
+    accent: Tuple[int, int, int] = CYAN  # RGB
+    position: str = "top_right"  # top_right | top_left | bottom_right | bottom_left
+    start_u: float = 0.08
+    end_u: float = 0.92
+
+
+@dataclass
 class MicroClip:
     clip_id: str
     src_start: float
@@ -179,6 +227,8 @@ class MicroClip:
     badge_text: Optional[str] = None
     badge_pos: str = "top_right"
     badge_color: Tuple[int, int, int] = EMERALD
+    callouts: List[CalloutSpec] = field(default_factory=list)
+    stat_cards: List[StatCardSpec] = field(default_factory=list)
 
 
 @dataclass
@@ -197,6 +247,9 @@ class ChapterSpec:
     lower_third_sub: Optional[str] = None
     l3_start: float = 0.30
     l3_hold: float = 3.50
+    l3_position: str = "bottom_left"  # "bottom_left" | "top_left"
+    motion_transition: str = "zoom_fade"  # "zoom_fade" | "slide_left" | "slide_up" | "fade"
+    stat_cards: List[StatCardSpec] = field(default_factory=list)
     xfade_transition: str = "fade"
     xfade_dur: float = XFADE_DUR
     micro_dissolve_dur: float = MICRO_DISSOLVE
@@ -233,6 +286,9 @@ class ProjectConfig:
     chime_times_fn: Optional[Callable[[Dict], List[Tuple[float, str]]]] = None
     ass_title: str = "GlennBot Automations Demo"
     keep_working_tmp: bool = False
+    show_step_bar: bool = True
+    show_audio_waveform: bool = True
+    living_backdrop: bool = True
 
     @property
     def raw_dir(self) -> Path:
@@ -1263,27 +1319,8 @@ def build_outro_text_layers(spec: OutroSpec) -> Dict[str, Tuple[int, int, np.nda
 # 6. VIDEO RENDERING ENGINE (SUB-PIXEL COSINE ZOOM + FEATHERED PRIVACY BLURS)
 # ==============================================================================
 
-def ease_cosine(u: float) -> float:
-    u = max(0.0, min(1.0, u))
-    return 0.5 - 0.5 * math.cos(math.pi * u)
-
-
-def ease_out_cubic(u: float) -> float:
-    u = max(0.0, min(1.0, u))
-    return 1.0 - (1.0 - u) ** 3
-
-
 def compute_zoom(spec: ZoomSpec, u: float) -> float:
-    u = max(0.0, min(1.0, u))
-    if spec.mode == "late_ease":
-        return spec.z0 if u < 0.35 else spec.z0 + (spec.z1 - spec.z0) * ease_cosine((u - 0.35) / 0.65)
-    if spec.mode == "zoom_and_ease_back":
-        if u < 0.45:
-            return spec.z0 + (spec.z_mid - spec.z0) * ease_cosine(u / 0.45)
-        if u < 0.72:
-            return spec.z_mid
-        return spec.z_mid + (spec.z1 - spec.z_mid) * ease_cosine((u - 0.72) / 0.28)
-    return spec.z0 + (spec.z1 - spec.z0) * ease_cosine(u)
+    return compute_zoom_factor(spec.z0, spec.z1, spec.mode, spec.z_mid, u)
 
 
 def apply_privacy_blurs(frame_bgr: np.ndarray, blurs: List[BlurBox], src_t: float) -> np.ndarray:
@@ -1370,6 +1407,456 @@ def alpha_blit(dst_bgr: np.ndarray, src_bgr_f: np.ndarray, src_a: np.ndarray, x:
     dst_bgr[y0:y1, x0:x1] = np.clip(roi * (1.0 - a) + src_bgr_f[sy0 : sy0 + (y1 - y0), sx0 : sx0 + (x1 - x0)] * a, 0, 255).astype(np.uint8)
 
 
+def build_callout_label_asset(text: str, accent_rgb: Tuple[int, int, int] = CYAN) -> Tuple[np.ndarray, np.ndarray, int]:
+    """Builds a crisp dark-glass callout tag pill with glowing accent dot (cached)."""
+    f = load_font("bold", 18)
+    dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    bb = dummy.textbbox((0, 0), text, font=f)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    pill_w, pill_h, pad = tw + 44, 36, 10
+    fw, fh = pill_w + pad * 2, pill_h + pad * 2
+
+    canvas = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+    sh = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle([pad, pad + 3, pad + pill_w, pad + pill_h + 3], radius=10, fill=(0, 0, 0, 185))
+    canvas = Image.alpha_composite(canvas, sh.filter(ImageFilter.GaussianBlur(6)))
+
+    pill = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(pill)
+    dr.rounded_rectangle([pad, pad, pad + pill_w, pad + pill_h], radius=10, fill=(*SLATE_GLASS, 242), outline=(*accent_rgb, 225), width=2)
+    dot_cx, dot_cy = pad + 16, pad + pill_h // 2
+    dr.ellipse([dot_cx - 4, dot_cy - 4, dot_cx + 4, dot_cy + 4], fill=(*accent_rgb, 255))
+    dr.text((pad + 28, pad + (pill_h - th) // 2 - 2), text, font=f, fill=(*WHITE, 255))
+    bgr, a = _rgba_to_bgr_alpha(Image.alpha_composite(canvas, pill))
+    return bgr, a, pad
+
+
+def _draw_corner_brackets(
+    frame_bgr: np.ndarray,
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    color_bgr: Tuple[int, int, int],
+    thickness: int = 3,
+    arm: int = 18,
+) -> None:
+    a = max(8, min(arm, (x1 - x0) // 3, (y1 - y0) // 3))
+    pts = [
+        ((x0, y0 + a), (x0, y0), (x0 + a, y0)),
+        ((x1 - a, y0), (x1, y0), (x1, y0 + a)),
+        ((x0, y1 - a), (x0, y1), (x0 + a, y1)),
+        ((x1 - a, y1), (x1, y1), (x1, y1 - a)),
+    ]
+    for p1, p2, p3 in pts:
+        cv2.line(frame_bgr, p1, p2, color_bgr, thickness, cv2.LINE_AA)
+        cv2.line(frame_bgr, p2, p3, color_bgr, thickness, cv2.LINE_AA)
+
+
+def render_clip_callouts(
+    frame_bgr: np.ndarray,
+    clip: MicroClip,
+    u: float,
+    chrome: Dict,
+    callout_label_cache: Dict,
+) -> None:
+    """Renders animated source-projected UI callouts (spotlight, box, arrow, click) clipped to viewport."""
+    if not clip.callouts:
+        return
+    pr: CropPreset = chrome["preset"]
+    bx, by, bw, bh = chrome["box_x"], chrome["box_y"], chrome["box_w"], chrome["box_h"]
+    vx_min, vy_min, vx_max, vy_max = bx + 4, by + 4, bx + bw - 4, by + bh - 4
+    z = compute_zoom(clip.zoom, u)
+
+    for co in clip.callouts:
+        active, local_p, op = compute_callout_envelope(u, co.start_u, co.end_u, fade_u=0.09)
+        if not active or op <= 0.01:
+            continue
+
+        cx, cy, cw, ch = project_source_rect_to_canvas(
+            co.x, co.y, co.w, co.h,
+            pr.src_x, pr.src_y, pr.src_w, pr.src_h,
+            bx, by, bw, bh,
+            zoom=z, fx=clip.zoom.fx, fy=clip.zoom.fy,
+        )
+        # Check visibility inside studio screen viewport
+        rx0 = int(round(max(vx_min, min(vx_max - 4, cx))))
+        ry0 = int(round(max(vy_min, min(vy_max - 4, cy))))
+        rx1 = int(round(max(rx0 + 4, min(vx_max, cx + cw))))
+        ry1 = int(round(max(ry0 + 4, min(vy_max, cy + ch))))
+        if rx1 <= rx0 + 4 or ry1 <= ry0 + 4:
+            continue
+
+        accent_rgb = tuple(co.color) if isinstance(co.color, (list, tuple)) and len(co.color) == 3 else CYAN
+        accent_bgr = (int(accent_rgb[2]), int(accent_rgb[1]), int(accent_rgb[0]))
+        kind = str(co.kind or "box").strip().lower()
+        pulse = 0.5 + 0.5 * math.sin(local_p * math.pi * 4.0)
+        enter_s = ease_out_back(min(1.0, local_p / 0.18), overshoot=1.25)
+
+        if kind == "spotlight":
+            # Fast zero-mask ROI dimming of the 4 bands surrounding the bright target cutout
+            dim_gain = 1.0 - 0.56 * op
+            if ry0 > by:
+                frame_bgr[by:ry0, bx : bx + bw] = cv2.convertScaleAbs(frame_bgr[by:ry0, bx : bx + bw], alpha=dim_gain, beta=0)
+            if ry1 < by + bh:
+                frame_bgr[ry1 : by + bh, bx : bx + bw] = cv2.convertScaleAbs(frame_bgr[ry1 : by + bh, bx : bx + bw], alpha=dim_gain, beta=0)
+            if rx0 > bx:
+                frame_bgr[ry0:ry1, bx:rx0] = cv2.convertScaleAbs(frame_bgr[ry0:ry1, bx:rx0], alpha=dim_gain, beta=0)
+            if rx1 < bx + bw:
+                frame_bgr[ry0:ry1, rx1 : bx + bw] = cv2.convertScaleAbs(frame_bgr[ry0:ry1, rx1 : bx + bw], alpha=dim_gain, beta=0)
+
+            pad_b = max(0, int(round((1.0 - min(1.15, enter_s)) * 14)))
+            ox0, oy0 = max(vx_min, rx0 - pad_b), max(vy_min, ry0 - pad_b)
+            ox1, oy1 = min(vx_max, rx1 + pad_b), min(vy_max, ry1 + pad_b)
+            # Soft outer glow + crisp rim + corner brackets
+            cv2.rectangle(frame_bgr, (max(vx_min, ox0 - 2), max(vy_min, oy0 - 2)), (min(vx_max, ox1 + 2), min(vy_max, oy1 + 2)), accent_bgr, 1, cv2.LINE_AA)
+            cv2.rectangle(frame_bgr, (ox0, oy0), (ox1, oy1), accent_bgr, 2, cv2.LINE_AA)
+            _draw_corner_brackets(frame_bgr, ox0 - 1, oy0 - 1, ox1 + 1, oy1 + 1, (255, 255, 255), thickness=2, arm=16)
+
+        elif kind == "box":
+            # Subtle glowing highlight fill inside target box
+            roi = frame_bgr[ry0:ry1, rx0:rx1]
+            tint = np.empty_like(roi)
+            tint[:] = accent_bgr
+            fill_a = (0.09 + 0.05 * pulse) * op
+            cv2.addWeighted(roi, 1.0 - fill_a, tint, fill_a, 0.0, dst=roi)
+            expand = int(round((1.0 - min(1.08, enter_s)) * 12))
+            ox0, oy0 = max(vx_min, rx0 - expand), max(vy_min, ry0 - expand)
+            ox1, oy1 = min(vx_max, rx1 + expand), min(vy_max, ry1 + expand)
+            cv2.rectangle(frame_bgr, (ox0, oy0), (ox1, oy1), accent_bgr, 2, cv2.LINE_AA)
+            _draw_corner_brackets(frame_bgr, ox0, oy0, ox1, oy1, accent_bgr, thickness=4, arm=20)
+
+        elif kind == "click":
+            tcx = int(round(max(vx_min + 12, min(vx_max - 12, cx + cw * 0.5))))
+            tcy = int(round(max(vy_min + 12, min(vy_max - 12, cy + ch * 0.5))))
+            # Dual staggered expanding concentric ripples (2 full waves per callout)
+            for phase_off in (0.0, 0.5):
+                rp = (local_p * 2.2 + phase_off) % 1.0
+                rad = int(round(10 + rp * 48))
+                r_op = (1.0 - rp) * op
+                if r_op > 0.05:
+                    # Blend ring onto small local ROI for crisp translucent glow
+                    r_pad = rad + 6
+                    x0_r, y0_r = max(vx_min, tcx - r_pad), max(vy_min, tcy - r_pad)
+                    x1_r, y1_r = min(vx_max, tcx + r_pad), min(vy_max, tcy + r_pad)
+                    if x1_r > x0_r + 4 and y1_r > y0_r + 4:
+                        sub = frame_bgr[y0_r:y1_r, x0_r:x1_r]
+                        ring_ov = sub.copy()
+                        cv2.circle(ring_ov, (tcx - x0_r, tcy - y0_r), rad, accent_bgr, 3 if rp < 0.45 else 2, cv2.LINE_AA)
+                        cv2.addWeighted(sub, 1.0 - r_op * 0.85, ring_ov, r_op * 0.85, 0.0, dst=sub)
+            # Crisp center pointer dot
+            cv2.circle(frame_bgr, (tcx, tcy), 8, (255, 255, 255), -1, cv2.LINE_AA)
+            cv2.circle(frame_bgr, (tcx, tcy), 5, accent_bgr, -1, cv2.LINE_AA)
+
+        elif kind == "arrow":
+            tcx = int(round(max(vx_min + 16, min(vx_max - 16, cx + cw * 0.5))))
+            tcy = int(round(max(vy_min + 16, min(vy_max - 16, cy + ch * 0.5))))
+            # Choose clean approach vector away from viewport borders
+            dx_dir = -1 if tcx > bx + bw * 0.55 else 1
+            dy_dir = -1 if tcy > by + bh * 0.45 else 1
+            bob = math.sin(local_p * math.pi * 6.0) * 7.0
+            slide_in = (1.0 - min(1.12, enter_s)) * 42.0
+            tip_x = int(round(max(vx_min + 8, min(vx_max - 8, tcx + dx_dir * (10 + bob + slide_in)))))
+            tip_y = int(round(max(vy_min + 8, min(vy_max - 8, tcy + dy_dir * (10 + bob + slide_in)))))
+            tail_x = int(round(max(vx_min + 12, min(vx_max - 12, tip_x + dx_dir * 78))))
+            tail_y = int(round(max(vy_min + 12, min(vy_max - 12, tip_y + dy_dir * 54))))
+            # Dark shadow stroke + bright neon arrow shaft & head
+            cv2.arrowedLine(frame_bgr, (tail_x, tail_y + 2), (tip_x, tip_y + 2), (10, 14, 22), 7, cv2.LINE_AA, tipLength=0.34)
+            cv2.arrowedLine(frame_bgr, (tail_x, tail_y), (tip_x, tip_y), accent_bgr, 4, cv2.LINE_AA, tipLength=0.34)
+            cv2.circle(frame_bgr, (tcx, tcy), 5, accent_bgr, -1, cv2.LINE_AA)
+
+            # Attach label neatly at arrow tail if provided
+            if co.label:
+                lkey = (co.label, accent_rgb)
+                if lkey not in callout_label_cache:
+                    if len(callout_label_cache) >= 32:
+                        callout_label_cache.clear()
+                    callout_label_cache[lkey] = build_callout_label_asset(co.label, accent_rgb)
+                lbgr, la, lpad = callout_label_cache[lkey]
+                lh, lw = lbgr.shape[:2]
+                lx = tail_x - (lw - lpad) if dx_dir < 0 else tail_x - lpad
+                ly = tail_y - (lh // 2)
+                lx = max(vx_min, min(vx_max - lw, lx))
+                ly = max(vy_min, min(vy_max - lh, ly))
+                alpha_blit(frame_bgr, lbgr, la, lx, ly, op)
+            continue
+
+        # Floating glass label pill for spotlight / box / click
+        if co.label:
+            lkey = (co.label, accent_rgb)
+            if lkey not in callout_label_cache:
+                if len(callout_label_cache) >= 32:
+                    callout_label_cache.clear()
+                callout_label_cache[lkey] = build_callout_label_asset(co.label, accent_rgb)
+            lbgr, la, lpad = callout_label_cache[lkey]
+            lh, lw = lbgr.shape[:2]
+            lx = int(round(rx0 + (rx1 - rx0 - lw) * 0.5))
+            # Prefer above target box; flip below if near top edge
+            ly = ry0 - lh + lpad - 6
+            if ly < vy_min:
+                ly = ry1 - lpad + 6
+            lx = max(vx_min, min(vx_max - lw, lx))
+            ly = max(vy_min, min(vy_max - lh, ly))
+            alpha_blit(frame_bgr, lbgr, la, lx, ly, op)
+
+
+class StatCardOverlay:
+    """Animated glassmorphic metric card overlay with spring slide-in & numeric count-up (~0.6MB cache)."""
+
+    def __init__(self):
+        self._cache: Dict[Tuple, Tuple[np.ndarray, np.ndarray, int]] = {}
+        self._f_val = load_font("black", 32)
+        self._f_lbl = load_font("semibold", 15)
+        self._dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+
+    def _build_card(self, val_str: str, label_str: str, accent_rgb: Tuple[int, int, int]) -> Tuple[np.ndarray, np.ndarray, int]:
+        key = (val_str, label_str, accent_rgb)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        if len(self._cache) >= 24:
+            self._cache.clear()
+
+        v_bb = self._dummy.textbbox((0, 0), val_str, font=self._f_val)
+        l_bb = self._dummy.textbbox((0, 0), label_str, font=self._f_lbl)
+        vw, lw = v_bb[2] - v_bb[0], l_bb[2] - l_bb[0]
+        card_w = max(210, min(400, max(vw, lw) + 58))
+        card_h, pad = 86, 14
+        fw, fh = card_w + pad * 2, card_h + pad * 2
+
+        canvas = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+        sh = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+        ImageDraw.Draw(sh).rounded_rectangle([pad, pad + 5, pad + card_w, pad + card_h + 5], radius=14, fill=(0, 0, 0, 175))
+        canvas = Image.alpha_composite(canvas, sh.filter(ImageFilter.GaussianBlur(8)))
+
+        card = Image.new("RGBA", (fw, fh), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(card)
+        dr.rounded_rectangle([pad, pad, pad + card_w, pad + card_h], radius=14, fill=(*SLATE_GLASS, 238), outline=(*accent_rgb, 155), width=2)
+        dr.rounded_rectangle([pad + 4, pad + 12, pad + 10, pad + card_h - 12], radius=3, fill=(*accent_rgb, 255))
+        dr.text((pad + 24, pad + 10), val_str, font=self._f_val, fill=(*accent_rgb, 255))
+        dr.text((pad + 24, pad + 52), label_str, font=self._f_lbl, fill=(*SUB_LIGHT, 242))
+        bgr, a = _rgba_to_bgr_alpha(Image.alpha_composite(canvas, card))
+        res = (bgr, a, pad)
+        self._cache[key] = res
+        return res
+
+    def blit_cards(self, frame_bgr: np.ndarray, cards: List[StatCardSpec], u: float, chrome: Dict) -> None:
+        if not cards:
+            return
+        bx, by, bw, bh = chrome["box_x"], chrome["box_y"], chrome["box_w"], chrome["box_h"]
+        pos_offsets: Dict[str, int] = {}
+        for card in cards:
+            active, local_p, op = compute_callout_envelope(u, card.start_u, card.end_u, fade_u=0.09)
+            if not active or op <= 0.01:
+                continue
+            accent_rgb = tuple(card.accent) if isinstance(card.accent, (list, tuple)) and len(card.accent) == 3 else CYAN
+            count_p = min(1.0, local_p / 0.34)
+            disp_val = interpolate_stat_value(card.value, count_p)
+            cbgr, ca, cpad = self._build_card(disp_val, card.label, accent_rgb)
+            ch_h, cw_w = cbgr.shape[:2]
+
+            pos = str(card.position or "top_right").strip().lower()
+            stack_y = pos_offsets.get(pos, 0)
+            pos_offsets[pos] = stack_y + (ch_h - cpad * 2 + 12)
+
+            spring = ease_out_back(min(1.0, local_p / 0.16), overshoot=1.35)
+            slide_dx = int(round((1.0 - spring) * 44))
+
+            if pos == "top_left":
+                x = bx + 22 - cpad - slide_dx
+                y = by + 22 - cpad + stack_y
+            elif pos == "bottom_left":
+                x = bx + 22 - cpad - slide_dx
+                y = by + bh - ch_h - 14 - stack_y
+            elif pos == "bottom_right":
+                x = bx + bw - cw_w - 14 + slide_dx
+                y = by + bh - ch_h - 14 - stack_y
+            else:  # top_right (tucked cleanly beneath the top-right profile watermark)
+                x = bx + bw - cw_w - 14 + slide_dx
+                y = by + 76 - cpad + stack_y
+            alpha_blit(frame_bgr, cbgr, ca, x, y, op)
+
+    def clear(self) -> None:
+        self._cache.clear()
+
+
+class StepProgressBarOverlay:
+    """Sleek top studio chapter step progress strip (y=4..36) across all demo chapters (~0.25MB cache)."""
+
+    def __init__(self, chapters: List[ChapterSpec], timeline: Dict):
+        self.steps: List[Dict] = []
+        self.total_dur = max(0.1, float(timeline.get("total_dur", 1.0)))
+        tl_chapters = timeline.get("chapters") or []
+        demo_idx = 0
+        for ch, ch_tl in zip(chapters, tl_chapters):
+            if ch.kind != "demo":
+                continue
+            demo_idx += 1
+            raw_lbl = (ch.lower_third_title or ch.ch_id).strip()
+            # Shorten long step titles cleanly for the compact header strip
+            clean_lbl = re.sub(r"^(?:step\s*\d+\s*[\-—:]\s*)", "", raw_lbl, flags=re.IGNORECASE).strip() or raw_lbl
+            if len(clean_lbl) > 22:
+                clean_lbl = clean_lbl[:20].rstrip() + "…"
+            g_start = float(ch_tl.get("global_start", 0.0))
+            g_end = g_start + float(ch_tl.get("dur", 0.0))
+            self.steps.append({
+                "num": f"{demo_idx:02d}",
+                "label": clean_lbl,
+                "start": g_start,
+                "end": g_end,
+            })
+        self.enabled = len(self.steps) >= 1
+        self._font = load_font("bold", 13)
+        self._font_num = load_font("black", 12)
+        self._cached_key: Optional[Tuple[int, int]] = None
+        self._cached_layer: Optional[Tuple[np.ndarray, np.ndarray]] = None
+
+    def _render_bar(self, active_idx: int, prog_px: int) -> Tuple[np.ndarray, np.ndarray]:
+        bar_w, bar_h = 1792, 30
+        img = Image.new("RGBA", (bar_w, bar_h), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(img)
+        dr.rounded_rectangle([0, 0, bar_w - 1, bar_h - 1], radius=9, fill=(*SLATE_GLASS, 218), outline=(*CYAN, 58), width=1)
+
+        # Continuous bottom progress rail
+        rail_y0, rail_y1 = bar_h - 4, bar_h - 2
+        dr.rounded_rectangle([8, rail_y0, bar_w - 9, rail_y1], radius=1, fill=(30, 41, 59, 210))
+        fill_x1 = max(10, min(bar_w - 9, 8 + prog_px))
+        dr.rounded_rectangle([8, rail_y0, fill_x1, rail_y1], radius=1, fill=(*CYAN, 240))
+
+        # Distribute step pills evenly along header
+        n = len(self.steps)
+        slot_w = (bar_w - 32) / max(1, n)
+        for idx, st in enumerate(self.steps):
+            sx = int(16 + idx * slot_w)
+            is_done = idx < active_idx
+            is_active = idx == active_idx
+            dot_col = EMERALD if is_done else (CYAN if is_active else (71, 85, 105))
+            txt_col = WHITE if is_active else (SUB_LIGHT if is_done else MUTED)
+            # Step badge dot + number + label
+            cy = 13
+            dr.ellipse([sx + 4, cy - 4, sx + 12, cy + 4], fill=(*dot_col, 255))
+            dr.text((sx + 18, 5), f"{st['num']}  {st['label']}", font=self._font, fill=(*txt_col, 255))
+        return _rgba_to_bgr_alpha(img)
+
+    def blit(self, frame_bgr: np.ndarray, global_t: float) -> None:
+        if not self.enabled:
+            return
+        active_idx = 0
+        for idx, st in enumerate(self.steps):
+            if global_t >= st["start"] - 0.05:
+                active_idx = idx
+        demo_start = self.steps[0]["start"]
+        demo_end = max(demo_start + 0.5, self.steps[-1]["end"])
+        pct = max(0.0, min(1.0, (global_t - demo_start) / (demo_end - demo_start)))
+        # Quantize to 6px buckets so cache hits >97% of frames
+        prog_px = int(round((pct * (1792 - 18)) / 6.0)) * 6
+        key = (active_idx, prog_px)
+        if self._cached_key != key:
+            self._cached_key = key
+            self._cached_layer = self._render_bar(active_idx, prog_px)
+        if self._cached_layer is not None:
+            bgr, a = self._cached_layer
+            alpha_blit(frame_bgr, bgr, a, 64, 5, 1.0)
+
+    def clear(self) -> None:
+        self._cached_layer = None
+        self._cached_key = None
+
+
+def compute_vo_rms_envelope(vo_wav_path: Path, total_frames: int) -> np.ndarray:
+    """Streams vo_master.wav into a tiny 1D float32 RMS array (~12KB RAM) for live equalizer bars."""
+    n = max(1, int(total_frames))
+    env = np.zeros(n, dtype=np.float32)
+    if not vo_wav_path.is_file():
+        return env
+    try:
+        with wave.open(str(vo_wav_path), "rb") as wf:
+            sr = max(1, wf.getframerate())
+            ch = max(1, wf.getnchannels())
+            samp_w = wf.getsampwidth()
+            if samp_w != 2:
+                return env
+            spf = max(1, int(round(sr / FPS)))
+            for fi in range(n):
+                raw = wf.readframes(spf)
+                if not raw:
+                    break
+                arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+                if ch > 1 and arr.size >= ch:
+                    arr = arr[::ch]
+                if arr.size > 0:
+                    rms = float(np.sqrt(np.mean((arr / 32768.0) ** 2)))
+                    env[fi] = min(1.0, rms * 4.2)
+    except Exception:
+        return env
+    # Smooth envelope with tiny 3-frame EMA so bar motion feels buttery
+    for fi in range(1, n):
+        env[fi] = 0.58 * env[fi] + 0.42 * env[fi - 1]
+    return env
+
+
+def build_waveform_pill_base() -> Tuple[np.ndarray, np.ndarray]:
+    """Static dark-glass pill base (152x44) for the bottom-right live audio waveform equalizer."""
+    pw, ph = 152, 44
+    img = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(img)
+    dr.rounded_rectangle([0, 0, pw - 1, ph - 1], radius=12, fill=(*SLATE_GLASS, 224), outline=(*CYAN, 95), width=1)
+    # Tiny glowing live-audio status dot on the left
+    dr.ellipse([12, ph // 2 - 4, 20, ph // 2 + 4], fill=(*EMERALD, 255))
+    return _rgba_to_bgr_alpha(img)
+
+
+def render_audio_waveform_pill(
+    frame_bgr: np.ndarray,
+    pill_base: Tuple[np.ndarray, np.ndarray],
+    rms_val: float,
+    global_fi: int,
+) -> None:
+    """Blits a compact live 16-bar voiceover equalizer pill into the bottom-right studio margin."""
+    px, py = OUT_W - 196, OUT_H - 86
+    alpha_blit(frame_bgr, pill_base[0], pill_base[1], px, py, 1.0)
+    bars = compute_waveform_bars(rms_val, global_fi, num_bars=16)
+    max_half_h = 14
+    mid_y = py + 22
+    start_x = px + 30
+    cyan_bgr = (CYAN[2], CYAN[1], CYAN[0])
+    em_bgr = (EMERALD[2], EMERALD[1], EMERALD[0])
+    for i, h_norm in enumerate(bars):
+        bx = start_x + i * 7
+        hh = max(2, int(round(h_norm * max_half_h)))
+        # Subtle cyan-to-emerald gradient across the 16 bars
+        t_col = i / 15.0
+        col = (
+            int(cyan_bgr[0] * (1.0 - t_col) + em_bgr[0] * t_col),
+            int(cyan_bgr[1] * (1.0 - t_col) + em_bgr[1] * t_col),
+            int(cyan_bgr[2] * (1.0 - t_col) + em_bgr[2] * t_col),
+        )
+        cv2.line(frame_bgr, (bx, mid_y - hh), (bx, mid_y + hh), col, 3, cv2.LINE_AA)
+
+
+def apply_living_backdrop_sheen(frame_bgr: np.ndarray, chrome: Dict, global_t: float) -> None:
+    """Lightweight living studio motion: animated cyan/emerald edge shimmer along the rounded frame border."""
+    bx, by, bw, bh = chrome["box_x"], chrome["box_y"], chrome["box_w"], chrome["box_h"]
+    # Traveling specular sweep along top and bottom borders (zero full-frame allocation)
+    sweep_u = (global_t * 0.22) % 1.0
+    sweep_x = int(bx + 40 + sweep_u * max(1, bw - 80))
+    span = 110
+    sx0, sx1 = max(bx + 20, sweep_x - span), min(bx + bw - 20, sweep_x + span)
+    if sx1 > sx0 + 4:
+        t_arr = np.linspace(-1.0, 1.0, sx1 - sx0, dtype=np.float32)
+        glow = (np.maximum(0.0, 1.0 - t_arr * t_arr) ** 2)[:, None] * 0.55
+        cyan_vec = np.array([CYAN[2], CYAN[1], CYAN[0]], dtype=np.float32)[None, :]
+        for edge_y in (max(0, by - 1), min(OUT_H - 2, by + bh)):
+            row = frame_bgr[edge_y : edge_y + 2, sx0:sx1].astype(np.float32)
+            frame_bgr[edge_y : edge_y + 2, sx0:sx1] = np.clip(row * (1.0 - glow[None, :, :]) + cyan_vec[None, :, :] * glow[None, :, :], 0, 255).astype(np.uint8)
+    # Softly breathing subtle cyber-grid accent dots in left & right #050B14 margins
+    pulse = 0.35 + 0.35 * math.sin(global_t * 2.1)
+    dot_col = (int(55 * pulse), int(125 * pulse), int(140 * pulse))  # muted cyan-teal BGR
+    for mx in (22, 42, OUT_W - 42, OUT_W - 22):
+        for my in range(by + 60, by + bh - 40, 110):
+            cv2.circle(frame_bgr, (mx, my), 1, dot_col, -1)
+
+
 def compose_studio_frame(
     blurred_bgr: np.ndarray,
     clip: MicroClip,
@@ -1378,6 +1865,10 @@ def compose_studio_frame(
     wm_bgr: np.ndarray,
     wm_a: np.ndarray,
     pill_cache: Dict,
+    callout_label_cache: Optional[Dict] = None,
+    stat_overlay: Optional[StatCardOverlay] = None,
+    global_t: float = 0.0,
+    living_backdrop: bool = True,
 ) -> np.ndarray:
     chrome = chrome_map.get(clip.window_type, next(iter(chrome_map.values())))
     pr: CropPreset = chrome["preset"]
@@ -1398,6 +1889,18 @@ def compose_studio_frame(
     for sx_b, sy_b, sbgr, sa in chrome["border_strips"]:
         alpha_blit(frame, sbgr, sa, sx_b, sy_b, 1.0)
 
+    if living_backdrop:
+        apply_living_backdrop_sheen(frame, chrome, global_t)
+
+    if clip.callouts:
+        render_clip_callouts(
+            frame,
+            clip,
+            u,
+            chrome,
+            callout_label_cache if callout_label_cache is not None else pill_cache,
+        )
+
     wm_h, wm_w = wm_bgr.shape[:2]
     wm_x, wm_y = bx + bw - wm_w - 8, by + 8
     alpha_blit(frame, wm_bgr, wm_a, wm_x, wm_y, 1.0)
@@ -1412,23 +1915,41 @@ def compose_studio_frame(
             alpha_blit(frame, pbgr, pa, bx + 28 - ppad, by + 22 - ppad, 1.0)
         else:
             alpha_blit(frame, pbgr, pa, wm_x - (pw - ppad) - 8, by + 16 - ppad, 1.0)
+
+    if stat_overlay is not None and clip.stat_cards:
+        stat_overlay.blit_cards(frame, clip.stat_cards, u, chrome)
     return frame
 
 
-def overlay_lower_third(frame_bgr: np.ndarray, l3_bgr: np.ndarray, l3_a: np.ndarray, ch_t: float, t0: float = 0.30, t_hold: float = 3.50) -> None:
-    t_in, t_out = 0.35, 0.35
+def overlay_lower_third(
+    frame_bgr: np.ndarray,
+    l3_bgr: np.ndarray,
+    l3_a: np.ndarray,
+    ch_t: float,
+    t0: float = 0.30,
+    t_hold: float = 3.50,
+    position: str = "bottom_left",
+    chrome: Optional[Dict] = None,
+) -> None:
+    t_in, t_out = 0.42, 0.35
     dt = ch_t - t0
     if dt < 0.0 or dt > (t_in + t_hold + t_out):
         return
-    base_x, base_y = 70, 767
+    if str(position or "bottom_left").strip().lower() == "top_left":
+        base_x = (chrome["box_x"] + 16) if chrome else 80
+        base_y = (chrome["box_y"] + 12) if chrome else 64
+    else:
+        base_x, base_y = 70, 767
     if dt < t_in:
-        e = ease_out_cubic(dt / t_in)
-        x, op = int(round(base_x - 48 * (1.0 - e))), e
+        u_in = dt / t_in
+        e_slide = ease_out_back(u_in, overshoot=1.30)
+        e_op = ease_out_cubic(min(1.0, u_in * 1.35))
+        x, op = int(round(base_x - 56 * (1.0 - e_slide))), e_op
     elif dt < t_in + t_hold:
         x, op = base_x, 1.0
     else:
         e = ease_cosine((dt - t_in - t_hold) / t_out)
-        x, op = int(round(base_x - 36 * e)), 1.0 - e
+        x, op = int(round(base_x - 40 * e)), 1.0 - e
     alpha_blit(frame_bgr, l3_bgr, l3_a, x, base_y, op)
 
 
@@ -1545,6 +2066,61 @@ class KaraokeCaptionOverlay:
             alpha_blit(frame_bgr, bgr, alpha, bx, by, 1.0)
 
 
+def _apply_chapter_motion_transition(
+    frame_bgr: np.ndarray,
+    fi: int,
+    total_frames: int,
+    fade_in_frames: int = 0,
+    fade_out_frames: int = 0,
+    transition_style: str = "zoom_fade",
+) -> np.ndarray:
+    """Zero-reencode chapter boundary motion transition (zoom_fade, slide_left, slide_up, fade)."""
+    style = str(transition_style or "zoom_fade").strip().lower()
+    is_in = fade_in_frames > 0 and fi < fade_in_frames
+    is_out = fade_out_frames > 0 and fi >= total_frames - fade_out_frames
+    if not is_in and not is_out:
+        return frame_bgr
+
+    navy_bgr = (NAVY_CANVAS[2], NAVY_CANVAS[1], NAVY_CANVAS[0])
+    out = frame_bgr
+    gain = 1.0
+    if is_in:
+        p = ease_out_cubic((fi + 1) / (fade_in_frames + 1))
+        gain = min(gain, p)
+        if style == "zoom_fade":
+            sc = 1.045 - 0.045 * p
+            M = np.array([[sc, 0.0, (1.0 - sc) * OUT_W * 0.5], [0.0, sc, (1.0 - sc) * OUT_H * 0.5]], dtype=np.float64)
+            out = cv2.warpAffine(out, M, (OUT_W, OUT_H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=navy_bgr)
+        elif style == "slide_left":
+            dx = 96.0 * (1.0 - p)
+            M = np.array([[1.0, 0.0, dx], [0.0, 1.0, 0.0]], dtype=np.float64)
+            out = cv2.warpAffine(out, M, (OUT_W, OUT_H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=navy_bgr)
+        elif style == "slide_up":
+            dy = 60.0 * (1.0 - p)
+            M = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, dy]], dtype=np.float64)
+            out = cv2.warpAffine(out, M, (OUT_W, OUT_H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=navy_bgr)
+    if is_out:
+        rem = max(0, total_frames - 1 - fi)
+        p = ease_out_cubic((rem + 1) / (fade_out_frames + 1))
+        gain = min(gain, p)
+        if style == "zoom_fade":
+            sc = 1.0 + 0.035 * (1.0 - p)
+            M = np.array([[sc, 0.0, (1.0 - sc) * OUT_W * 0.5], [0.0, sc, (1.0 - sc) * OUT_H * 0.5]], dtype=np.float64)
+            out = cv2.warpAffine(out, M, (OUT_W, OUT_H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=navy_bgr)
+        elif style == "slide_left":
+            dx = -72.0 * (1.0 - p)
+            M = np.array([[1.0, 0.0, dx], [0.0, 1.0, 0.0]], dtype=np.float64)
+            out = cv2.warpAffine(out, M, (OUT_W, OUT_H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=navy_bgr)
+        elif style == "slide_up":
+            dy = -48.0 * (1.0 - p)
+            M = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, dy]], dtype=np.float64)
+            out = cv2.warpAffine(out, M, (OUT_W, OUT_H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=navy_bgr)
+
+    if gain < 0.999:
+        return cv2.convertScaleAbs(out, alpha=max(0.08, gain), beta=0)
+    return out
+
+
 def _apply_chapter_edge_fade(
     frame_bgr: np.ndarray,
     fi: int,
@@ -1552,15 +2128,7 @@ def _apply_chapter_edge_fade(
     fade_in_frames: int = 0,
     fade_out_frames: int = 0,
 ) -> np.ndarray:
-    gain = 1.0
-    if fade_in_frames > 0 and fi < fade_in_frames:
-        gain = min(gain, (fi + 1) / (fade_in_frames + 1))
-    if fade_out_frames > 0 and fi >= total_frames - fade_out_frames:
-        rem = max(0, total_frames - 1 - fi)
-        gain = min(gain, (rem + 1) / (fade_out_frames + 1))
-    if gain < 0.999:
-        return cv2.convertScaleAbs(frame_bgr, alpha=max(0.05, gain), beta=0)
-    return frame_bgr
+    return _apply_chapter_motion_transition(frame_bgr, fi, total_frames, fade_in_frames, fade_out_frames, "fade")
 
 
 def render_intro_or_outro_frame(
@@ -1668,7 +2236,7 @@ def render_intro_outro_chapter(
             if caption_overlay is not None:
                 caption_overlay.blit(frame, g_start + fi / FPS)
             if fade_in_frames > 0 or fade_out_frames > 0:
-                frame = _apply_chapter_edge_fade(frame, fi, total_f, fade_in_frames, fade_out_frames)
+                frame = _apply_chapter_motion_transition(frame, fi, total_f, fade_in_frames, fade_out_frames, ch.motion_transition)
             proc.stdin.write(frame.tobytes())
     except BrokenPipeError:
         pass
@@ -1688,6 +2256,12 @@ def render_demo_chapter(
     low_ram: bool = False,
     fade_in_frames: int = 0,
     fade_out_frames: int = 0,
+    callout_label_cache: Optional[Dict] = None,
+    stat_overlay: Optional[StatCardOverlay] = None,
+    step_bar_overlay: Optional[StepProgressBarOverlay] = None,
+    vo_rms: Optional[np.ndarray] = None,
+    waveform_pill_base: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    living_backdrop: bool = True,
 ) -> None:
     print(f"  Rendering {ch.ch_id} ({ch_tl['dur']:.2f}s / {ch_tl['frames']}f)...", flush=True)
     t0 = time.time()
@@ -1695,6 +2269,10 @@ def render_demo_chapter(
     l3_bgr, l3_a = build_lower_third_asset(ch.lower_third_title or "", ch.lower_third_sub or "") if has_l3 else (None, None)
     dissolve_frames = int(round(ch.micro_dissolve_dur * FPS))
     g_start = float(ch_tl.get("global_start", 0.0))
+    first_chrome = chrome_map.get(
+        ch.beats[0].clips[0].window_type if (ch.beats and ch.beats[0].clips) else "tab",
+        next(iter(chrome_map.values())),
+    )
 
     flat_clips: List[Tuple[MicroClip, float]] = []
     for beat, b_tl in zip(ch.beats, ch_tl["beats"]):
@@ -1714,7 +2292,31 @@ def render_demo_chapter(
 
     blur_cache: Dict[Tuple, np.ndarray] = {}
 
-    def render_clip_frame(mc: MicroClip, local_fi: int, clip_n_frames: int) -> np.ndarray:
+    def _apply_chapter_overlays(frame_in: np.ndarray, local_gfi: int) -> np.ndarray:
+        ch_t = local_gfi / FPS
+        global_t = g_start + ch_t
+        ch_u = local_gfi / max(1, total_frames - 1)
+        if step_bar_overlay is not None:
+            step_bar_overlay.blit(frame_in, global_t)
+        if stat_overlay is not None and ch.stat_cards:
+            stat_overlay.blit_cards(frame_in, ch.stat_cards, ch_u, first_chrome)
+        if has_l3 and l3_bgr is not None and l3_a is not None:
+            overlay_lower_third(
+                frame_in, l3_bgr, l3_a, ch_t, ch.l3_start, ch.l3_hold,
+                position=ch.l3_position, chrome=first_chrome,
+            )
+        if caption_overlay is not None:
+            caption_overlay.blit(frame_in, global_t)
+        if vo_rms is not None and waveform_pill_base is not None:
+            abs_fi = max(0, min(len(vo_rms) - 1, int(round(global_t * FPS))))
+            render_audio_waveform_pill(frame_in, waveform_pill_base, float(vo_rms[abs_fi]), abs_fi)
+        if fade_in_frames > 0 or fade_out_frames > 0:
+            return _apply_chapter_motion_transition(
+                frame_in, local_gfi, total_frames, fade_in_frames, fade_out_frames, ch.motion_transition,
+            )
+        return frame_in
+
+    def render_clip_frame(mc: MicroClip, local_fi: int, clip_n_frames: int, local_gfi: int) -> np.ndarray:
         u = local_fi / max(1, clip_n_frames - 1)
         src_t = mc.src_start + u * (mc.src_end - mc.src_start)
         src_idx = max(0, min(src_cache.total_frames - 1, int(round(src_t * src_cache.src_fps))))
@@ -1732,7 +2334,13 @@ def render_demo_chapter(
             if len(blur_cache) > (3 if low_ram else 8):
                 blur_cache.clear()
             blur_cache[ckey] = blurred
-        return compose_studio_frame(blurred, mc, u, chrome_map, wm_bgr, wm_a, pill_cache)
+        return compose_studio_frame(
+            blurred, mc, u, chrome_map, wm_bgr, wm_a, pill_cache,
+            callout_label_cache=callout_label_cache,
+            stat_overlay=stat_overlay,
+            global_t=g_start + local_gfi / FPS,
+            living_backdrop=living_backdrop,
+        )
 
     proc, err_fp, err_log = _open_ffmpeg_writer(out_mp4, low_ram=low_ram)
     assert proc.stdin is not None
@@ -1745,31 +2353,21 @@ def render_demo_chapter(
             next_nf = seg_frames[si + 1] if has_next else 0
             tail_frames: List[Tuple[int, np.ndarray]] = []
             for lf in range(nf):
-                frame = render_clip_frame(mc, lf, nf)
+                frame = render_clip_frame(mc, lf, nf, global_fi)
                 if has_next and lf >= nf - dissolve_frames:
                     tail_frames.append((global_fi, frame))
                 else:
-                    if has_l3 and l3_bgr is not None and l3_a is not None:
-                        overlay_lower_third(frame, l3_bgr, l3_a, global_fi / FPS, ch.l3_start, ch.l3_hold)
-                    if caption_overlay is not None:
-                        caption_overlay.blit(frame, g_start + global_fi / FPS)
-                    if fade_in_frames > 0 or fade_out_frames > 0:
-                        frame = _apply_chapter_edge_fade(frame, global_fi, total_frames, fade_in_frames, fade_out_frames)
+                    frame = _apply_chapter_overlays(frame, global_fi)
                     proc.stdin.write(frame.tobytes())
                 global_fi += 1
 
             if has_next and tail_frames:
                 assert next_mc is not None
                 for d_idx, (gfi, cur_frame) in enumerate(tail_frames):
-                    next_frame = render_clip_frame(next_mc, d_idx, next_nf)
+                    next_frame = render_clip_frame(next_mc, d_idx, next_nf, gfi)
                     alpha = (d_idx + 1) / (dissolve_frames + 1)
                     blended = cv2.addWeighted(cur_frame, 1.0 - alpha, next_frame, alpha, 0.0)
-                    if has_l3 and l3_bgr is not None and l3_a is not None:
-                        overlay_lower_third(blended, l3_bgr, l3_a, gfi / FPS, ch.l3_start, ch.l3_hold)
-                    if caption_overlay is not None:
-                        caption_overlay.blit(blended, g_start + gfi / FPS)
-                    if fade_in_frames > 0 or fade_out_frames > 0:
-                        blended = _apply_chapter_edge_fade(blended, gfi, total_frames, fade_in_frames, fade_out_frames)
+                    blended = _apply_chapter_overlays(blended, gfi)
                     proc.stdin.write(blended.tobytes())
     except BrokenPipeError:
         pass
@@ -2173,6 +2771,16 @@ def run_pipeline(
     intro_layers = build_intro_text_layers(intro_spec)
     outro_layers = build_outro_text_layers(outro_spec)
     pill_cache: Dict = {}
+    callout_label_cache: Dict = {}
+    stat_overlay = StatCardOverlay()
+    step_bar_overlay = StepProgressBarOverlay(chapters, timeline) if config.show_step_bar else None
+    total_timeline_frames = max(1, int(round(float(timeline.get("total_dur", 1.0)) * FPS)))
+    vo_rms = (
+        compute_vo_rms_envelope(Path(timeline["vo_master"]), total_timeline_frames)
+        if config.show_audio_waveform
+        else None
+    )
+    waveform_pill_base = build_waveform_pill_base() if config.show_audio_waveform else None
 
     # Always export clean 1080p branded thumbnail (no captions)
     thumb_frame = render_intro_or_outro_frame("intro", 2.2, 4.0, cover_canvas, badge_pil, intro_layers)
@@ -2182,13 +2790,14 @@ def run_pipeline(
     try:
         if preview_only:
             if s_log:
-                s_log.set_stage("preview_qa", 52, "Generating Preview QA PNGs for privacy-blur & framing check...")
+                s_log.set_stage("preview_qa", 52, "Generating Preview QA PNGs for privacy-blur & motion graphics check...")
             qa_dir = config.working_dir / "qa_previews"
             qa_dir.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(qa_dir / "00_intro.png"), thumb_frame)
             cv2.imwrite(str(qa_dir / "99_outro.png"), render_intro_or_outro_frame("outro", 2.5, 5.5, cover_canvas, badge_pil, outro_layers))
             idx = 1
-            for ch in chapters:
+            for ch, ch_tl in zip(chapters, timeline["chapters"]):
+                g_mid = float(ch_tl.get("global_start", 0.0)) + float(ch_tl.get("dur", 1.0)) * 0.5
                 for beat in ch.beats:
                     for mc in beat.clips:
                         src_t = 0.5 * (mc.src_start + mc.src_end)
@@ -2196,10 +2805,26 @@ def run_pipeline(
                         if mc.frame_filter is not None:
                             raw = mc.frame_filter(raw, src_t)
                         blurred = apply_privacy_blurs(raw, mc.blurs, src_t)
-                        frame = compose_studio_frame(blurred, mc, 0.5, chrome_map, wm_bgr, wm_a, pill_cache)
+                        frame = compose_studio_frame(
+                            blurred, mc, 0.5, chrome_map, wm_bgr, wm_a, pill_cache,
+                            callout_label_cache=callout_label_cache,
+                            stat_overlay=stat_overlay,
+                            global_t=g_mid,
+                            living_backdrop=config.living_backdrop,
+                        )
+                        cur_chrome = chrome_map.get(mc.window_type, next(iter(chrome_map.values())))
+                        if step_bar_overlay is not None:
+                            step_bar_overlay.blit(frame, g_mid)
+                        if ch.stat_cards:
+                            stat_overlay.blit_cards(frame, ch.stat_cards, 0.5, cur_chrome)
                         if ch.lower_third_title:
                             l3_b, l3_a = build_lower_third_asset(ch.lower_third_title, ch.lower_third_sub or "")
-                            overlay_lower_third(frame, l3_b, l3_a, 1.5, ch.l3_start, ch.l3_hold)
+                            overlay_lower_third(
+                                frame, l3_b, l3_a, 1.5, ch.l3_start, ch.l3_hold,
+                                position=ch.l3_position, chrome=cur_chrome,
+                            )
+                        if vo_rms is not None and waveform_pill_base is not None:
+                            render_audio_waveform_pill(frame, waveform_pill_base, 0.65, 15)
                         cv2.imwrite(str(qa_dir / f"{idx:02d}_{mc.clip_id}.png"), frame)
                         idx += 1
             print(f"\nPreview QA complete ({idx + 1} PNGs -> {qa_dir}) in {time.time() - t0:.1f}s.", flush=True)
@@ -2227,7 +2852,7 @@ def run_pipeline(
         print(f"\n[5/6] Rendering {len(chapters)} studio-framed chapters (1920x1080 @ 30fps, low_ram={low_ram_concat})...", flush=True)
         ch_mp4s: List[Path] = []
         n_ch = max(1, len(chapters))
-        fade_f = 6 if low_ram_concat else 0  # Smooth 0.20s chapter boundary fade when using zero-reencode concat
+        fade_f = 8 if low_ram_concat else 0  # Smooth 0.27s chapter boundary motion transition when using zero-reencode concat
         for ci, (ch, ch_tl) in enumerate(zip(chapters, timeline["chapters"])):
             pct = 66 + int(22 * ci / n_ch)
             if s_log:
@@ -2252,13 +2877,23 @@ def run_pipeline(
                 render_demo_chapter(
                     ch, ch_tl, ch_mp4, src_cache, chrome_map, wm_bgr, wm_a, pill_cache,
                     caption_overlay=caption_overlay, low_ram=low_ram_concat, fade_in_frames=fi_f, fade_out_frames=fo_f,
+                    callout_label_cache=callout_label_cache,
+                    stat_overlay=stat_overlay,
+                    step_bar_overlay=step_bar_overlay,
+                    vo_rms=vo_rms,
+                    waveform_pill_base=waveform_pill_base,
+                    living_backdrop=config.living_backdrop,
                 )
             ch_mp4s.append(ch_mp4)
     finally:
         src_cache.close()
 
     # Release all heavy image/graphics caches before final assembly
-    del chrome_map, wm_bgr, wm_a, cover_canvas, badge_pil, intro_layers, outro_layers, pill_cache, caption_overlay, thumb_frame
+    callout_label_cache.clear()
+    stat_overlay.clear()
+    if step_bar_overlay is not None:
+        step_bar_overlay.clear()
+    del chrome_map, wm_bgr, wm_a, cover_canvas, badge_pil, intro_layers, outro_layers, pill_cache, callout_label_cache, stat_overlay, step_bar_overlay, vo_rms, waveform_pill_base, caption_overlay, thumb_frame
     gc.collect()
 
     if s_log:

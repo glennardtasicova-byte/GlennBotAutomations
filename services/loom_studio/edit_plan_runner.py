@@ -19,6 +19,21 @@ ALLOWED_XFADE_TRANSITIONS = {
     "smoothup", "smoothdown", "wipeleft", "wiperight", "slideleft", "slideright",
 }
 ALLOWED_BADGE_POSITIONS = {"top_left", "top_right", "bottom_left", "bottom_right"}
+ALLOWED_CALLOUT_KINDS = {"spotlight", "box", "arrow", "click"}
+ALLOWED_L3_POSITIONS = {"bottom_left", "top_left"}
+ALLOWED_MOTION_TRANSITIONS = {"zoom_fade", "slide_left", "slide_up", "fade"}
+NAMED_ACCENT_RGB: Dict[str, Tuple[int, int, int]] = {
+    "cyan": (0, 240, 255),
+    "emerald": (16, 185, 129),
+    "green": (16, 185, 129),
+    "amber": (245, 158, 11),
+    "yellow": (245, 158, 11),
+    "violet": (139, 92, 246),
+    "purple": (139, 92, 246),
+    "rose": (244, 63, 94),
+    "red": (244, 63, 94),
+    "white": (248, 250, 252),
+}
 SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9_\-]+")
 SAFE_VOICE_RE = re.compile(r"^[a-z]{2}-[A-Z]{2}-[A-Za-z0-9]+Neural$")
 SAFE_RATE_RE = re.compile(r"^[+-]\d{1,2}%$")
@@ -52,6 +67,13 @@ def _parse_rgb_or_bgr_tuple(raw: Any, default: Tuple[int, int, int]) -> Tuple[in
             _clamp_int(raw[1], 0, 255, default[1]),
             _clamp_int(raw[2], 0, 255, default[2]),
         )
+    if isinstance(raw, str):
+        s = raw.strip().lower()
+        if s in NAMED_ACCENT_RGB:
+            return NAMED_ACCENT_RGB[s]
+        hx = s.lstrip("#")
+        if len(hx) == 6 and all(ch in "0123456789abcdef" for ch in hx):
+            return (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
     return default
 
 
@@ -131,7 +153,7 @@ def validate_edit_plan_dict(
         box_w = 1792
         box_h = min(876, max(480, int(round(box_w / max(0.5, aspect)))))
         box_x = (1920 - box_w) // 2
-        box_y = max(28, (944 - box_h) // 2)
+        box_y = max(42, (956 - box_h) // 2)
         crop_presets["tab"] = {
             "src_x": 0, "src_y": top_chrome, "src_w": src_w, "src_h": crop_h,
             "box_w": box_w, "box_h": box_h, "box_x": box_x, "box_y": box_y, "radius": 16,
@@ -143,10 +165,10 @@ def validate_edit_plan_dict(
     if "full" not in crop_presets:
         aspect_full = src_w / max(1, src_h)
         fw = 1792
-        fh = min(888, max(480, int(round(fw / max(0.5, aspect_full)))))
+        fh = min(876, max(480, int(round(fw / max(0.5, aspect_full)))))
         crop_presets["full"] = {
             "src_x": 0, "src_y": 0, "src_w": src_w, "src_h": src_h,
-            "box_w": fw, "box_h": fh, "box_x": (1920 - fw) // 2, "box_y": max(28, (944 - fh) // 2), "radius": 16,
+            "box_w": fw, "box_h": fh, "box_x": (1920 - fw) // 2, "box_y": max(42, (956 - fh) // 2), "radius": 16,
         }
 
     # Validate global_blurs (optional list applied to every demo clip in addition to clip-level blurs)
@@ -186,6 +208,80 @@ def validate_edit_plan_dict(
         return out
 
     global_blurs = _parse_blur_list(raw_plan.get("global_blurs"), "global_blurs")
+
+    def _parse_callout_list(raw_list: Any) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        if not isinstance(raw_list, list):
+            return out
+        for co in raw_list[:8]:
+            if not isinstance(co, dict):
+                continue
+            kind = str(co.get("kind") or "box").strip().lower()
+            if kind not in ALLOWED_CALLOUT_KINDS:
+                kind = "box"
+            cx = _clamp_int(co.get("x"), 0, max(0, src_w - 8), -1)
+            cy = _clamp_int(co.get("y"), 0, max(0, src_h - 8), -1)
+            if cx < 0 or cy < 0:
+                continue
+            default_sz = 36 if kind in ("click", "arrow") else 140
+            cw = _clamp_int(co.get("w"), 12, src_w, default_sz)
+            ch_px = _clamp_int(co.get("h"), 12, src_h, 36 if kind in ("click", "arrow") else 48)
+            cw = min(cw, max(12, src_w - cx))
+            ch_px = min(ch_px, max(12, src_h - cy))
+            su = _clamp_float(co.get("start_u"), 0.0, 0.95, 0.08)
+            eu = _clamp_float(co.get("end_u"), 0.05, 1.0, 0.92)
+            if eu <= su + 0.04:
+                eu = min(1.0, su + 0.25)
+            lbl = str(co.get("label") or "").strip()[:48] or None
+            col = list(_parse_rgb_or_bgr_tuple(co.get("color"), (0, 240, 255)))
+            out.append({
+                "kind": kind,
+                "x": cx,
+                "y": cy,
+                "w": cw,
+                "h": ch_px,
+                "label": lbl,
+                "start_u": round(su, 3),
+                "end_u": round(eu, 3),
+                "color": col,
+            })
+        return out
+
+    def _parse_stat_card_list(raw_list: Any) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        if not isinstance(raw_list, list):
+            return out
+        for sc in raw_list[:4]:
+            if not isinstance(sc, dict):
+                continue
+            val = str(sc.get("value") or "").strip()[:24]
+            lbl = str(sc.get("label") or "").strip()[:44]
+            if not val or not lbl:
+                continue
+            pos = str(sc.get("position") or "top_right").strip().lower()
+            if pos not in ALLOWED_BADGE_POSITIONS:
+                pos = "top_right"
+            su = _clamp_float(sc.get("start_u"), 0.0, 0.95, 0.08)
+            eu = _clamp_float(sc.get("end_u"), 0.05, 1.0, 0.92)
+            if eu <= su + 0.04:
+                eu = min(1.0, su + 0.30)
+            accent = list(_parse_rgb_or_bgr_tuple(sc.get("accent"), (0, 240, 255)))
+            out.append({
+                "value": val,
+                "label": lbl,
+                "accent": accent,
+                "position": pos,
+                "start_u": round(su, 3),
+                "end_u": round(eu, 3),
+            })
+        return out
+
+    raw_mg = raw_plan.get("motion_graphics") if isinstance(raw_plan.get("motion_graphics"), dict) else {}
+    motion_graphics = {
+        "show_step_bar": bool(raw_mg.get("show_step_bar", True)),
+        "show_audio_waveform": bool(raw_mg.get("show_audio_waveform", True)),
+        "living_backdrop": bool(raw_mg.get("living_backdrop", True)),
+    }
 
     # Validate chapters
     raw_chapters = raw_plan.get("chapters")
@@ -265,6 +361,8 @@ def validate_edit_plan_dict(
                 if badge_pos not in ALLOWED_BADGE_POSITIONS:
                     badge_pos = "top_right"
                 badge_color = list(_parse_rgb_or_bgr_tuple(mc.get("badge_color"), (16, 185, 129)))
+                clip_callouts = _parse_callout_list(mc.get("callouts"))
+                clip_stat_cards = _parse_stat_card_list(mc.get("stat_cards"))
 
                 norm_clips.append({
                     "clip_id": clip_id,
@@ -277,6 +375,8 @@ def validate_edit_plan_dict(
                     "badge_text": badge_text,
                     "badge_pos": badge_pos,
                     "badge_color": badge_color,
+                    "callouts": clip_callouts,
+                    "stat_cards": clip_stat_cards,
                 })
                 demo_clip_count += 1
 
@@ -292,6 +392,13 @@ def validate_edit_plan_dict(
 
         l3_title = str(ch.get("lower_third_title") or "").strip()[:80] or None
         l3_sub = str(ch.get("lower_third_sub") or "").strip()[:120] or None
+        l3_pos = str(ch.get("l3_position") or "bottom_left").strip().lower()
+        if l3_pos not in ALLOWED_L3_POSITIONS:
+            l3_pos = "bottom_left"
+        motion_tr = str(ch.get("motion_transition") or "zoom_fade").strip().lower()
+        if motion_tr not in ALLOWED_MOTION_TRANSITIONS:
+            motion_tr = "zoom_fade"
+        ch_stat_cards = _parse_stat_card_list(ch.get("stat_cards"))
 
         normalized_chapters.append({
             "ch_id": ch_id,
@@ -301,6 +408,9 @@ def validate_edit_plan_dict(
             "lower_third_sub": l3_sub,
             "l3_start": _clamp_float(ch.get("l3_start"), 0.0, 10.0, 0.30),
             "l3_hold": _clamp_float(ch.get("l3_hold"), 1.0, 12.0, 3.50),
+            "l3_position": l3_pos,
+            "motion_transition": motion_tr,
+            "stat_cards": ch_stat_cards,
             "xfade_transition": xfade,
             "xfade_dur": _clamp_float(ch.get("xfade_dur"), 0.1, 1.5, 0.40),
             "micro_dissolve_dur": _clamp_float(ch.get("micro_dissolve_dur"), 0.05, 1.0, 0.28),
@@ -324,7 +434,7 @@ def validate_edit_plan_dict(
         return None, errors
 
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "output_stem": output_stem,
         "voice": voice,
         "voice_rate": voice_rate,
@@ -334,6 +444,7 @@ def validate_edit_plan_dict(
         "crop_presets": crop_presets,
         "global_blurs": global_blurs,
         "casing_map": casing_map,
+        "motion_graphics": motion_graphics,
         "chapters": normalized_chapters,
     }, []
 
@@ -392,6 +503,31 @@ def run_edit_plan(
                     )
                     for bb in (c.get("blurs") or [])
                 ]
+                callouts = [
+                    le.CalloutSpec(
+                        kind=str(co.get("kind", "box")),
+                        x=int(co["x"]),
+                        y=int(co["y"]),
+                        w=int(co.get("w", 140)),
+                        h=int(co.get("h", 48)),
+                        label=co.get("label"),
+                        start_u=float(co.get("start_u", 0.08)),
+                        end_u=float(co.get("end_u", 0.92)),
+                        color=tuple(co.get("color") or (0, 240, 255)),
+                    )
+                    for co in (c.get("callouts") or [])
+                ]
+                clip_stats = [
+                    le.StatCardSpec(
+                        value=str(sc["value"]),
+                        label=str(sc["label"]),
+                        accent=tuple(sc.get("accent") or (0, 240, 255)),
+                        position=str(sc.get("position", "top_right")),
+                        start_u=float(sc.get("start_u", 0.08)),
+                        end_u=float(sc.get("end_u", 0.92)),
+                    )
+                    for sc in (c.get("stat_cards") or [])
+                ]
                 clips.append(
                     le.MicroClip(
                         clip_id=str(c["clip_id"]),
@@ -404,10 +540,23 @@ def run_edit_plan(
                         badge_text=c.get("badge_text"),
                         badge_pos=str(c.get("badge_pos", "top_right")),
                         badge_color=tuple(c.get("badge_color") or (16, 185, 129)),
+                        callouts=callouts,
+                        stat_cards=clip_stats,
                     )
                 )
             beats.append(le.BeatSpec(beat_id=str(b["beat_id"]), text=str(b["text"]), clips=clips))
 
+        ch_stats = [
+            le.StatCardSpec(
+                value=str(sc["value"]),
+                label=str(sc["label"]),
+                accent=tuple(sc.get("accent") or (0, 240, 255)),
+                position=str(sc.get("position", "top_right")),
+                start_u=float(sc.get("start_u", 0.08)),
+                end_u=float(sc.get("end_u", 0.92)),
+            )
+            for sc in (ch.get("stat_cards") or [])
+        ]
         chapters.append(
             le.ChapterSpec(
                 ch_id=str(ch["ch_id"]),
@@ -417,6 +566,9 @@ def run_edit_plan(
                 lower_third_sub=ch.get("lower_third_sub"),
                 l3_start=float(ch.get("l3_start", 0.30)),
                 l3_hold=float(ch.get("l3_hold", 3.50)),
+                l3_position=str(ch.get("l3_position", "bottom_left")),
+                motion_transition=str(ch.get("motion_transition", "zoom_fade")),
+                stat_cards=ch_stats,
                 xfade_transition=str(ch.get("xfade_transition", "fade")),
                 xfade_dur=float(ch.get("xfade_dur", 0.40)),
                 micro_dissolve_dur=float(ch.get("micro_dissolve_dur", 0.28)),
@@ -440,6 +592,7 @@ def run_edit_plan(
         cta=str(outro_d["cta"]),
     )
 
+    mg = normalized_plan.get("motion_graphics") if isinstance(normalized_plan.get("motion_graphics"), dict) else {}
     config = le.ProjectConfig(
         project_dir=Path(project_dir),
         output_stem=str(normalized_plan["output_stem"]),
@@ -450,6 +603,9 @@ def run_edit_plan(
         casing_map=dict(normalized_plan.get("casing_map") or {}),
         ass_title=str(normalized_plan.get("ass_title") or "GlennBot Automations Demo"),
         keep_working_tmp=False,
+        show_step_bar=bool(mg.get("show_step_bar", True)),
+        show_audio_waveform=bool(mg.get("show_audio_waveform", True)),
+        living_backdrop=bool(mg.get("living_backdrop", True)),
     )
 
     out_mp4 = le.run_pipeline(
@@ -499,10 +655,16 @@ def get_edit_plan_schema_guide() -> Dict[str, Any]:
             {"x": 100, "y": 50, "w": 260, "h": 34, "sigma": 24.0, "passes": 3, "start_src_t": 0.0, "end_src_t": 45.0}
         ],
         "casing_map": {"glennbot": "GlennBot", "n8n": "n8n", "vapi": "VAPI"},
+        "motion_graphics": {
+            "show_step_bar": True,
+            "show_audio_waveform": True,
+            "living_backdrop": True,
+        },
         "chapters": [
             {
                 "ch_id": "ch01_intro",
                 "kind": "intro",
+                "motion_transition": "zoom_fade",
                 "beats": [{"beat_id": "intro_b1", "text": "Opening hook narration (6-10 seconds)."}],
             },
             {
@@ -510,6 +672,11 @@ def get_edit_plan_schema_guide() -> Dict[str, Any]:
                 "kind": "demo",
                 "lower_third_title": "Step 1 — Live Workflow",
                 "lower_third_sub": "Real-time Pure JSON orchestration",
+                "l3_position": "bottom_left",
+                "motion_transition": "slide_left",
+                "stat_cards": [
+                    {"value": "85%", "label": "FASTER RESPONSE", "accent": "cyan", "position": "top_right", "start_u": 0.15, "end_u": 0.85}
+                ],
                 "beats": [
                     {
                         "beat_id": "demo_b1",
@@ -520,10 +687,14 @@ def get_edit_plan_schema_guide() -> Dict[str, Any]:
                                 "src_start": 1.0,
                                 "src_end": 8.5,
                                 "window_type": "tab",
-                                "zoom": {"z0": 1.0, "z1": 1.16, "fx": 0.55, "fy": 0.45, "mode": "ease_in_out"},
+                                "zoom": {"z0": 1.0, "z1": 1.06, "fx": 0.50, "fy": 0.50, "mode": "ease_in_out"},
                                 "blurs": [],
                                 "badge_text": "LIVE DEMO",
                                 "badge_pos": "top_right",
+                                "callouts": [
+                                    {"kind": "spotlight", "x": 420, "y": 240, "w": 320, "h": 110, "label": "Auto Trigger", "start_u": 0.12, "end_u": 0.60, "color": "cyan"},
+                                    {"kind": "click", "x": 580, "y": 310, "w": 36, "h": 36, "label": "Click Run", "start_u": 0.62, "end_u": 0.94, "color": "emerald"},
+                                ],
                             }
                         ],
                     }
@@ -532,6 +703,7 @@ def get_edit_plan_schema_guide() -> Dict[str, Any]:
             {
                 "ch_id": "ch03_outro",
                 "kind": "outro",
+                "motion_transition": "zoom_fade",
                 "beats": [{"beat_id": "outro_b1", "text": "Closing call-to-action narration."}],
             },
         ],
@@ -546,11 +718,12 @@ def get_loom_agent_instructions(
     polish_feedback: str = "",
 ) -> str:
     quality_rules = (
-        "QUALITY GUARDRAILS (CRITICAL): "
+        "QUALITY & MOTION GRAPHICS GUARDRAILS (CRITICAL): "
         "(a) NEVER let a clip's src_start..src_end bleed into unintended tab switches, AI Studio chat windows, OS file dialogs, or blank loading screens—verify BOTH start and end frames against the raw keyframes. "
         "(b) NEVER cut off important UI columns/buttons with aggressive zoom: keep wide dashboards/tables at z0=1.0, z1=1.03..1.08 centered (fx=0.50, fy=0.50); only zoom >1.12 on small centered modals. "
         "(c) Blur or crop out distracting floating extension popups (such as IDM 'Download audio from this page' bars in the bottom-left), browser bookmarks/address bars, and ALL visible PII (emails, phone numbers, API keys, private tabs). "
-        "(d) Ensure every chapter's narration matches what is ACTUALLY visible on screen during that exact clip window, and avoid placing lower-third overlays over critical bottom progress bars."
+        "(d) Ensure every chapter's narration matches what is ACTUALLY visible on screen during that exact clip window; set `l3_position: 'top_left'` whenever important UI/progress bars sit near the bottom-left. "
+        "(e) ELEVATE THE DEMO WITH BUILT-IN ZERO-API MOTION GRAPHICS: add 1-2 purposeful `callouts` (`spotlight`, `box`, `arrow`, or `click` in original source pixel coords from the 100px cyan ruler!) on key UI buttons/panels, 1 punchy `stat_cards` metric card (e.g. `{\"value\": \"24/7\", \"label\": \"AUTO SYNC\", \"accent\": \"emerald\", \"position\": \"top_right\"}`) on highlight chapters, and varied `motion_transition` (`zoom_fade`, `slide_left`, `slide_up`). Top Chapter Step Progress Bar + Live Voiceover Audio Waveform + Living Studio Backdrop render automatically!"
     )
     if str(handoff_mode or "").strip().lower() == "polish":
         fb_clause = f" USER POLISH NOTES: '{polish_feedback}'." if str(polish_feedback or "").strip() else ""
@@ -558,7 +731,7 @@ def get_loom_agent_instructions(
             f"You are running POST-RENDER POLISH ROUND #{max(1, int(polish_round or 1))} for GlennBot Loom Studio Job '{job_id}'.{fb_clause} "
             "1) FIRST inspect `rendered_audit_sheet_urls` and `rendered_audit_frame_urls` (extracted directly from the finished 1080p edited video) alongside `previous_edit_plan`. "
             "2) List every visual/editorial flaw you spot in the rendered output: wrong clip/tab bleed (e.g. showing AI Studio or blank screens instead of the narrated feature), clipped sidebars/buttons from bad crop or over-zoom, visible extension popups (like 'Download audio from this page'), missed PII blurs, or narration/visual mismatch. "
-            "3) Inspect the original raw video `contact_sheet_urls` and `keyframe_urls` (100px cyan pixel rulers) to find exact clean replacement timestamps (`src_start`/`src_end`), tighter blur boxes, and balanced `crop_presets` / `zoom` settings. "
+            "3) Inspect the original raw video `contact_sheet_urls` and `keyframe_urls` (100px cyan pixel rulers) to find exact clean replacement timestamps (`src_start`/`src_end`), tighter blur boxes, balanced `crop_presets` / `zoom`, and crisp `callouts` / `stat_cards` motion graphics. "
             f"4) {quality_rules} "
             f"5) POST your refined `edit_plan` JSON ({{\"edit_plan\": {{...}}}}) to {submit_plan_url} so GlennBot's Pure JSON workflow re-renders the polished 1080p video."
         )
@@ -566,7 +739,7 @@ def get_loom_agent_instructions(
         f"You are directing GlennBot Loom Studio Job '{job_id}'. "
         "1) Inspect the extracted pixel-grid keyframe images (`contact_sheet_urls` + `keyframe_urls`, each with 100px cyan X/Y rulers in original source pixels and timestamp labels). "
         "2) Detect ALL visible PII/sensitive regions (emails, phone numbers, API keys, passwords, private URLs) and floating extension popups, mapping exact BlurBox {x, y, w, h, start_src_t, end_src_t} coordinates in original source pixels. "
-        "3) Author a tight, punchy studio edit_plan.json with an intro chapter, 2-5 demo chapters with aligned narration beats, micro-clips (src_start -> src_end), balanced zooms, lower thirds, and an outro chapter. "
+        "3) Author a tight, punchy studio edit_plan.json with an intro chapter, 2-5 demo chapters with aligned narration beats, micro-clips (src_start -> src_end), balanced zooms, lower thirds, UI callouts (`spotlight`/`box`/`arrow`/`click`), animated `stat_cards`, and an outro chapter. "
         f"4) {quality_rules} "
         f"5) POST your edit_plan JSON payload ({{\"edit_plan\": {{...}}}}) directly to {submit_plan_url}. "
         "Zero .py files are needed—GlennBot's Pure JSON workflow and shared loom_engine.py will handle QA previews, 1080p rendering, post-render audit, and saving final outputs straight into the Admin Files Modal."

@@ -652,6 +652,118 @@ class TestLoomStudio(unittest.TestCase):
                     with jm._LOOM_JOBS_LOCK:
                         jm._LOOM_JOBS.pop(jid, None)
 
+    def test_motion_graphics_schema_validation_and_backward_compat_defaults(self):
+        # 1) Legacy plan without any motion_graphics keys gets full auto defaults
+        legacy = _make_valid_edit_plan()
+        norm_legacy, errs_legacy = validate_edit_plan_dict(
+            legacy, video_info={"width": 1280, "height": 720, "duration_sec": 45.0}
+        )
+        self.assertEqual(errs_legacy, [])
+        self.assertTrue(norm_legacy["motion_graphics"]["show_step_bar"])
+        self.assertTrue(norm_legacy["motion_graphics"]["show_audio_waveform"])
+        self.assertTrue(norm_legacy["motion_graphics"]["living_backdrop"])
+        self.assertEqual(norm_legacy["chapters"][1]["l3_position"], "bottom_left")
+        self.assertEqual(norm_legacy["chapters"][1]["motion_transition"], "zoom_fade")
+        self.assertGreaterEqual(norm_legacy["crop_presets"]["tab"]["box_y"], 42)
+
+        # 2) Full motion graphics plan normalizes colors, clamps coords, and preserves callouts & stat_cards
+        rich = _make_valid_edit_plan()
+        rich["motion_graphics"] = {"show_step_bar": True, "show_audio_waveform": False, "living_backdrop": True}
+        rich["chapters"][1]["l3_position"] = "top_left"
+        rich["chapters"][1]["motion_transition"] = "slide_left"
+        rich["chapters"][1]["stat_cards"] = [
+            {"value": "85%", "label": "FASTER FOLLOW-UP", "accent": "emerald", "position": "top_right", "start_u": 0.1, "end_u": 0.9},
+            {"value": "", "label": "IGNORED EMPTY"},
+        ]
+        rich["chapters"][1]["beats"][0]["clips"][0]["callouts"] = [
+            {"kind": "spotlight", "x": 400, "y": 200, "w": 300, "h": 120, "label": "Trigger Panel", "color": "#00F0FF"},
+            {"kind": "click", "x": 640, "y": 360, "color": "amber", "label": "Click Run"},
+            {"kind": "arrow", "x": 1200, "y": 680, "w": 500, "h": 200, "color": [139, 92, 246]},
+        ]
+        rich["chapters"][1]["beats"][0]["clips"][0]["stat_cards"] = [
+            {"value": "$1,250+", "label": "SAVED MONTHLY", "accent": "#10B981", "position": "bottom_right"}
+        ]
+        norm_rich, errs_rich = validate_edit_plan_dict(
+            rich, video_info={"width": 1280, "height": 720, "duration_sec": 45.0}
+        )
+        self.assertEqual(errs_rich, [])
+        self.assertFalse(norm_rich["motion_graphics"]["show_audio_waveform"])
+        ch_demo = norm_rich["chapters"][1]
+        self.assertEqual(ch_demo["l3_position"], "top_left")
+        self.assertEqual(ch_demo["motion_transition"], "slide_left")
+        self.assertEqual(len(ch_demo["stat_cards"]), 1)
+        self.assertEqual(ch_demo["stat_cards"][0]["accent"], [16, 185, 129])
+        clip = ch_demo["beats"][0]["clips"][0]
+        self.assertEqual(len(clip["callouts"]), 3)
+        self.assertEqual(clip["callouts"][0]["color"], [0, 240, 255])
+        self.assertEqual(clip["callouts"][1]["w"], 36)  # default click size
+        self.assertEqual(clip["callouts"][1]["color"], [245, 158, 11])
+        self.assertEqual(clip["callouts"][2]["w"], 80)  # clamped to 1280 - 1200
+        self.assertEqual(clip["callouts"][2]["h"], 40)  # clamped to 720 - 680
+        self.assertEqual(len(clip["stat_cards"]), 1)
+        self.assertEqual(clip["stat_cards"][0]["position"], "bottom_right")
+
+    def test_motion_math_projection_stat_counter_easing_and_waveform(self):
+        from services.loom_studio.motion_math import (
+            compute_callout_envelope,
+            compute_waveform_bars,
+            ease_out_back,
+            interpolate_stat_value,
+            project_source_rect_to_canvas,
+        )
+
+        # Projection at zoom=1.0 maps source rect linearly into studio box
+        cx, cy, cw, ch = project_source_rect_to_canvas(
+            x=640, y=360, w=128, h=72,
+            src_x=0, src_y=0, src_w=1280, src_h=720,
+            box_x=64, box_y=48, box_w=1792, box_h=896,
+            zoom=1.0, fx=0.5, fy=0.5,
+        )
+        self.assertAlmostEqual(cx, 64 + 896.0, places=2)
+        self.assertAlmostEqual(cy, 48 + 448.0, places=2)
+        self.assertAlmostEqual(cw, 179.2, places=2)
+        self.assertAlmostEqual(ch, 89.6, places=2)
+
+        # Projection at zoom=2.0 centered at (0.5, 0.5) doubles width/height and keeps center fixed
+        cx2, cy2, cw2, ch2 = project_source_rect_to_canvas(
+            x=640, y=360, w=128, h=72,
+            src_x=0, src_y=0, src_w=1280, src_h=720,
+            box_x=64, box_y=48, box_w=1792, box_h=896,
+            zoom=2.0, fx=0.5, fy=0.5,
+        )
+        self.assertAlmostEqual(cx2, 64 + 896.0, places=2)
+        self.assertAlmostEqual(cy2, 48 + 448.0, places=2)
+        self.assertAlmostEqual(cw2, 358.4, places=2)
+        self.assertAlmostEqual(ch2, 179.2, places=2)
+
+        # Spring overshoot ease_out_back peaks > 1.0 mid-curve and lands at 1.0
+        self.assertAlmostEqual(ease_out_back(0.0), 0.0, places=4)
+        self.assertGreater(ease_out_back(0.6), 1.0)
+        self.assertAlmostEqual(ease_out_back(1.0), 1.0, places=4)
+
+        # Animated stat counter preserves formatting, commas, decimals, and prefixes/suffixes
+        self.assertEqual(interpolate_stat_value("85% Faster", 0.0), "0% Faster")
+        self.assertEqual(interpolate_stat_value("85% Faster", 1.0), "85% Faster")
+        self.assertEqual(interpolate_stat_value("$1,200+", 1.0), "$1,200+")
+        mid_money = interpolate_stat_value("$1,200+", 0.5)
+        self.assertTrue(mid_money.startswith("$") and mid_money.endswith("+"))
+        self.assertIn(".", interpolate_stat_value("3.2x ROI", 0.5))
+        self.assertEqual(interpolate_stat_value("AUTO", 0.5), "AUTO")
+
+        # Callout envelope gates cleanly
+        self.assertEqual(compute_callout_envelope(0.02, 0.10, 0.90)[0], False)
+        active, lp, op = compute_callout_envelope(0.50, 0.10, 0.90)
+        self.assertTrue(active)
+        self.assertAlmostEqual(lp, 0.5, places=3)
+        self.assertAlmostEqual(op, 1.0, places=3)
+
+        # Live waveform equalizer returns 16 bars reacting strongly to voice RMS
+        quiet_bars = compute_waveform_bars(0.0, frame_idx=10, num_bars=16)
+        loud_bars = compute_waveform_bars(0.85, frame_idx=10, num_bars=16)
+        self.assertEqual(len(quiet_bars), 16)
+        self.assertEqual(len(loud_bars), 16)
+        self.assertGreater(sum(loud_bars), sum(quiet_bars) * 2.5)
+
 
 if __name__ == "__main__":
     unittest.main()

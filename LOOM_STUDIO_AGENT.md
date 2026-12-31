@@ -41,7 +41,24 @@ Download `contact_sheet_urls` and representative `keyframe_urls` into `.tmp_loom
 1. **Zero Tab-Switch Bleed**: Verify BOTH `src_start` and `src_end` frames for every clip so a clip NEVER spills into AI Studio chat, blank pages, or file pickers.
 2. **No Clipped Dashboards**: For wide composers/tables, keep `zoom` subtle and centered (`z0: 1.0`, `z1: 1.03..1.08`, `fx: 0.50`, `fy: 0.50`). Only zoom `> 1.12` on small centered modals.
 3. **Hide Distractions & All PII**: Blur or crop out floating extension bars (like IDM `"Download audio from this page"` at bottom-left), browser address bars, emails, phone numbers, API keys, and private tabs (add generous ±12px padding).
-4. **Visual-Narration Alignment**: Every spoken beat must describe what is ACTUALLY visible on screen during those exact timestamps.
+4. **Visual-Narration Alignment**: Every spoken beat must describe what is ACTUALLY visible on screen during those exact timestamps. Set `"l3_position": "top_left"` when important UI sits at bottom-left.
+
+## Built-In Zero-API-Key Motion Graphics Kit (Use Actively!)
+The shared `loom_engine.py` renders **100% offline procedural motion graphics** driven directly from `edit_plan.json`:
+- **Automatic Studio Polish** (enabled by default via `"motion_graphics": {"show_step_bar": true, "show_audio_waveform": true, "living_backdrop": true}`):
+  - **Top Chapter Step Progress Bar**: auto-tracks every demo chapter (`01 ... 02 ... 03 ...`) in the top studio margin.
+  - **Live Voiceover Audio Waveform Equalizer**: 16-bar reactive neon equalizer synced to real voiceover audio in the bottom-right margin.
+  - **Living Studio Backdrop & Spring Lower Thirds**: animated specular border sheen + spring-overshoot lower thirds.
+- **UI Callouts (`clip.callouts[]`)** — coordinates `{x, y, w, h}` are in **original source pixels** (read directly off the 100px cyan ruler!) and automatically track through crop & subpixel zoom:
+  - `"kind": "spotlight"` — dims surrounding UI and spotlights the target card/panel with corner brackets + optional `"label"`.
+  - `"kind": "box"` — pulsing neon highlight frame with corner brackets + optional `"label"`.
+  - `"kind": "arrow"` — animated gliding pointer arrow pointing straight at a button/field + attached label pill.
+  - `"kind": "click"` — expanding dual concentric ripple rings for clicks & triggers.
+  - Supports `"start_u"` / `"end_u"` (`0.0..1.0` within the clip) and `"color"` (`"cyan"`, `"emerald"`, `"amber"`, `"violet"`, or `[R,G,B]`).
+- **Animated Stat Cards (`chapter.stat_cards[]` or `clip.stat_cards[]`)**:
+  - Glassmorphic metric cards with spring pop-in and automatic numeric count-up (`"85%"`, `"3.2x"`, `"24/7"`, `"$12,500"`), e.g. `{"value": "85%", "label": "FASTER FOLLOW-UP", "accent": "emerald", "position": "top_right", "start_u": 0.15, "end_u": 0.85}`.
+- **Chapter Motion Transitions (`chapter.motion_transition`)**:
+  - `"zoom_fade"` (default), `"slide_left"`, `"slide_up"`, or `"fade"`.
 
 ## Step 3 — Author / Refine `edit_plan.json` & Push Back
 Do **NOT** create any `.py` scripts. Write `.tmp_loom_inspect/<job_id>/edit_plan.json` matching `edit_plan_schema_example` (in Polish Mode, start from `previous_edit_plan` and patch every flaw you found), then POST it to `submit_plan_url`:
@@ -53,5 +70,5 @@ curl -fsSL -X POST "<submit_plan_url>" \
 ```
 
 Finally, clean up `.tmp_loom_inspect/<job_id>` and reply concisely with:
-- What flaws were spotted and fixed (in Polish Mode) or total chapters, clips, and PII blurs submitted,
+- What flaws were spotted and fixed (in Polish Mode) or total chapters, clips, callouts/stat cards, and PII blurs submitted,
 - Confirmation that the Pure JSON workflow is now generating QA previews or rendering the polished 1080p video → Admin Files Modal.
