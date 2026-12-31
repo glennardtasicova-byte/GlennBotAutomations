@@ -448,8 +448,8 @@
         <div>
          <label for="triggers-loom-mode" class="block text-xs font-medium text-slate-300 mb-1.5">Workflow Mode</label>
          <select id="triggers-loom-mode" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-violet-400">
-          <option value="pause_qa" class="bg-slate-900 text-white" selected>Pause for Blur QA</option>
-          <option value="full_autopilot" class="bg-slate-900 text-white">Full Autopilot (Skip QA)</option>
+          <option value="full_autopilot" class="bg-slate-900 text-white" selected>Render 1080p First → Post-Render Polish (Recommended)</option>
+          <option value="pause_qa" class="bg-slate-900 text-white">Pause for Pre-Render Blur QA</option>
          </select>
         </div>
 
@@ -563,7 +563,7 @@
          <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
            <div class="text-xs font-semibold text-violet-200"><i class="fas fa-sparkles text-[11px] mr-1.5 text-violet-400"></i>Post-Render AI Polish Loop</div>
-           <p class="text-[11px] text-slate-400 mt-0.5">Not happy with a clip, crop, blur, or popup? Add optional notes and generate a fresh Polish Magic Trigger so AI Studio re-reads the rendered video and refines <code class="font-mono text-slate-300">edit_plan.json</code>.</p>
+           <p class="text-[11px] text-slate-400 mt-0.5">Watch the finished video above. If anything needs revising, add optional notes and copy/generate a Polish Magic Trigger — when the revised 1080p video finishes, the previous output files in Admin Files Modal are automatically deleted.</p>
           </div>
           <button type="button" id="triggers-loom-polish-btn" onclick="prepareLoomStudioPolish()" class="px-3.5 py-2 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/50 text-violet-200 font-semibold text-xs whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5">
            <i class="fas fa-wand-magic-sparkles text-[11px]"></i>

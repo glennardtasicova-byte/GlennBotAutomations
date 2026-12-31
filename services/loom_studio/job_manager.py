@@ -863,8 +863,8 @@ def _cleanup_heavy_job_temp_artifacts(job_dir: Path, keep_audit_assets: bool = T
 
 
 def save_loom_outputs_to_vault_sync(job_id: str, cleanup_temp: bool = True) -> Dict[str, Any]:
-    """Atomic Phase-4 worker: saves rendered MP4, SRT, Thumbnail (+ optional edit_plan.json) to Admin Files Modal, extracts post-render audit frames, and rotates to a fresh 1-Line Polish Magic Trigger."""
-    from routers.files_routes import save_uploaded_bytes_to_files_vault
+    """Atomic Phase-4 worker: saves rendered MP4, SRT, Thumbnail (+ optional edit_plan.json) to Admin Files Modal, auto-deletes replaced previous outputs, extracts post-render audit frames, and rotates to a fresh 1-Line Polish Magic Trigger."""
+    from routers.files_routes import save_uploaded_bytes_to_files_vault, _delete_vault_file_internal
 
     with _LOOM_JOBS_LOCK:
         _load_jobs_locked()
@@ -874,6 +874,9 @@ def save_loom_outputs_to_vault_sync(job_id: str, cleanup_temp: bool = True) -> D
         render_res = dict(job.get("render_result") or {})
         save_plan_flag = bool(job.get("save_edit_plan_to_vault", True))
         src_fname = str(job.get("source_filename") or "")
+        source_fid = str(job.get("source_file_id") or "").strip()
+        previous_outputs = list(job.get("saved_vault_outputs") or [])
+        prev_edited_fid = str(job.get("edited_video_file_id") or "").strip()
         base_url = str(job.get("public_base_url") or "").rstrip("/")
         next_polish_round = int(job.get("polish_round") or 0) + 1
 
@@ -924,6 +927,28 @@ def save_loom_outputs_to_vault_sync(job_id: str, cleanup_temp: bool = True) -> D
             "stream_url": f"/api/files/{fid}/stream" if fid else "",
             "download_url": f"/api/files/{fid}/download" if fid else "",
         })
+
+    # Auto-delete superseded outputs from previous render/polish rounds ONLY after the new revision is safely saved
+    new_fids = {str(item.get("file_id") or "").strip() for item in saved_outputs if item.get("file_id")}
+    old_candidate_fids: List[str] = []
+    for old_item in previous_outputs:
+        if isinstance(old_item, dict):
+            ofid = str(old_item.get("file_id") or "").strip()
+            if ofid and ofid not in old_candidate_fids:
+                old_candidate_fids.append(ofid)
+    if prev_edited_fid and prev_edited_fid not in old_candidate_fids:
+        old_candidate_fids.append(prev_edited_fid)
+
+    deleted_previous_fids: List[str] = []
+    for ofid in old_candidate_fids:
+        if not ofid or ofid == source_fid or ofid in new_fids:
+            continue
+        try:
+            del_res = _delete_vault_file_internal(ofid)
+            if isinstance(del_res, dict) and (del_res.get("deleted") or del_res.get("status") == "success"):
+                deleted_previous_fids.append(ofid)
+        except Exception as del_exc:
+            print(f"[LoomStudio] Previous output cleanup warning ({job_id}, {ofid}): {del_exc}")
 
     # Post-render self-audit: extract 16 labeled frames + 4x4 contact sheet from finished MP4 before cleaning heavy temp
     audit_frames: List[str] = []
@@ -981,14 +1006,18 @@ def save_loom_outputs_to_vault_sync(job_id: str, cleanup_temp: bool = True) -> D
         live["status"] = "completed"
         live["stage"] = "completed"
         live["progress"] = 100
+        replaced_note = (
+            f" Auto-deleted {len(deleted_previous_fids)} previous output file(s)."
+            if deleted_previous_fids else ""
+        )
         if new_polish_trigger:
             live["status_text"] = (
-                f"Completed! Saved {len(saved_outputs)} file(s) to Admin Files Modal & extracted {len(audit_frames)} post-render audit frames. "
-                "Watch the video — if anything needs polishing, copy the new 1-Line Polish Magic Trigger below for AI Studio."
+                f"Completed! Saved {len(saved_outputs)} file(s) to Admin Files Modal & extracted {len(audit_frames)} post-render audit frames.{replaced_note} "
+                "Watch the video — if anything still needs revising, copy the new 1-Line Polish Magic Trigger below for AI Studio."
             )
         else:
             live["status_text"] = (
-                f"Completed! Saved {len(saved_outputs)} file(s) straight into Admin Files Modal and cleaned temp workspace."
+                f"Completed! Saved {len(saved_outputs)} file(s) straight into Admin Files Modal and cleaned temp workspace.{replaced_note}"
             )
         _append_job_log_locked(live, live["status_text"], level="success")
         _persist_jobs_locked()
@@ -999,6 +1028,8 @@ def save_loom_outputs_to_vault_sync(job_id: str, cleanup_temp: bool = True) -> D
         "job_id": job_id,
         "saved_count": len(saved_outputs),
         "saved_vault_outputs": saved_outputs,
+        "replaced_previous_count": len(deleted_previous_fids),
+        "replaced_previous_file_ids": deleted_previous_fids,
         "audit_sheets": audit_sheets,
         "audit_frames": audit_frames,
         "polish_magic_trigger": new_polish_trigger,
@@ -1110,12 +1141,14 @@ def prepare_loom_polish_round_sync(
             live = _LOOM_JOBS[clean_jid]
             if base_url:
                 live["public_base_url"] = base_url
-            if str(mode or "").strip().lower() in ("full_autopilot", "autopilot", "skip_qa"):
-                live["mode"] = "full_autopilot"
-                live["skip_qa_pause"] = True
-            elif str(mode or "").strip().lower() == "pause_qa":
+            req_mode = str(mode or "").strip().lower()
+            if req_mode == "pause_qa":
                 live["mode"] = "pause_qa"
                 live["skip_qa_pause"] = False
+            else:
+                # Default polish passes to direct 1080p re-render -> replace old outputs -> fresh post-render audit
+                live["mode"] = "full_autopilot"
+                live["skip_qa_pause"] = True
             live["edited_video_file_id"] = edited_fid
             live["audit_sheets"] = existing_audit_sheets
             live["audit_frames"] = existing_audit_frames

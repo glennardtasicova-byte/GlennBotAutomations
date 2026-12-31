@@ -591,6 +591,67 @@ class TestLoomStudio(unittest.TestCase):
                     with jm._LOOM_JOBS_LOCK:
                         jm._LOOM_JOBS.pop(jid, None)
 
+    def test_polish_revision_auto_deletes_previous_vault_outputs_but_protects_raw_source(self):
+        jid = "loom_test_replace_01"
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            with patch.object(jm, "_LOOM_TMP_ROOT", tmp_path), patch.object(jm, "_persist_jobs_locked"):
+                job_dir = tmp_path / jid
+                out_dir = job_dir / "06_final_output"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                mp4 = out_dir / "SYS01_Polished.mp4"
+                srt = out_dir / "SYS01_Polished.srt"
+                mp4.write_bytes(b"REVISED_MP4")
+                srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nRevised\n", encoding="utf-8")
+
+                with jm._LOOM_JOBS_LOCK:
+                    jm._LOOM_JOBS_LOADED = True
+                    jm._LOOM_JOBS[jid] = {
+                        "job_id": jid,
+                        "source_file_id": "file_raw_protected",
+                        "source_filename": "SYS01.mp4",
+                        "edited_video_file_id": "file_old_mp4",
+                        "saved_vault_outputs": [
+                            {"role": "video", "file_id": "file_old_mp4", "filename": "SYS01_v1.mp4"},
+                            {"role": "captions", "file_id": "file_old_srt", "filename": "SYS01_v1.srt"},
+                            {"role": "video", "file_id": "file_raw_protected", "filename": "SYS01.mp4"},
+                        ],
+                        "save_edit_plan_to_vault": False,
+                        "edit_plan": {"output_stem": "SYS01_Polished"},
+                        "render_result": {
+                            "output_stem": "SYS01_Polished",
+                            "mp4_path": str(mp4),
+                            "srt_path": str(srt),
+                        },
+                        "logs": [],
+                    }
+
+                save_counter = [0]
+
+                def _fake_save(**kwargs):
+                    save_counter[0] += 1
+                    return {"record": {"file_id": f"file_new_{save_counter[0]}", "filename": kwargs["filename"], "size_human": "2.0 MB"}}
+
+                deleted_ids = []
+
+                def _fake_delete(fid):
+                    deleted_ids.append(fid)
+                    return {"status": "success", "deleted": True, "deleted_file_id": fid}
+
+                try:
+                    with patch("routers.files_routes.save_uploaded_bytes_to_files_vault", side_effect=_fake_save), \
+                         patch("routers.files_routes._delete_vault_file_internal", side_effect=_fake_delete):
+                        res = jm.save_loom_outputs_to_vault_sync(jid, cleanup_temp=True)
+
+                    self.assertEqual(res["status"], "success")
+                    self.assertEqual(res["saved_count"], 2)
+                    self.assertEqual(res["replaced_previous_count"], 2)
+                    self.assertEqual(deleted_ids, ["file_old_mp4", "file_old_srt"])
+                    self.assertNotIn("file_raw_protected", deleted_ids)
+                finally:
+                    with jm._LOOM_JOBS_LOCK:
+                        jm._LOOM_JOBS.pop(jid, None)
+
 
 if __name__ == "__main__":
     unittest.main()
