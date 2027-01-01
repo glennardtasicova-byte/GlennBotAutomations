@@ -57,6 +57,7 @@ try:
         interpolate_stat_value,
         pick_non_overlapping_corner,
         project_source_rect_to_canvas,
+        resolve_frame_scroll_delta,
         step_scroll_tracker,
     )
 except Exception:
@@ -70,6 +71,7 @@ except Exception:
         interpolate_stat_value,
         pick_non_overlapping_corner,
         project_source_rect_to_canvas,
+        resolve_frame_scroll_delta,
         step_scroll_tracker,
     )
 
@@ -227,6 +229,7 @@ class CalloutSpec:
     track_scroll: bool = True
     end_x: Optional[int] = None
     end_y: Optional[int] = None
+    anchor_src_t: Optional[float] = None
 
 
 @dataclass
@@ -1553,126 +1556,252 @@ def _draw_corner_brackets(
 
 
 class CalloutScrollTracker:
-    """Zero-API-key, <1MB RAM optical scroll tracker for CalloutSpec boxes/spotlights.
+    """Zero-API-key, <300KB RAM inset-interior dual-strip frame-to-frame scroll tracker (v2).
 
-    Captures a downscaled grayscale anchor patch of the target UI element on its first
-    active frame and tracks vertical/2D scrolling via OpenCV TM_CCOEFF_NORMED so highlight
-    squares stay locked onto scrolled UI panels and fade out cleanly if scrolled off-screen.
+    Why v2 eliminates modal scroll offset completely:
+    1. Horizontal & vertical edge insets strip out static bright white vertical scrollbars
+       and outer modal borders that previously fooled full-box template matching.
+    2. Dual interior strips (upper + lower halves) track frame-to-frame (prev -> curr) so
+       even partially clipped or newly revealed scrolling modal tables stay pixel-locked.
+    3. Parabolic subpixel peak refinement + 1.0x immediate delta via resolve_frame_scroll_delta
+       eliminates exponential lag/undershoot while keeping zero micro-jitter on static frames.
+    4. Tracks from anchor_u (clip start when start_u <= 0.25, or explicit anchor_src_t) so
+       early scrolls before fade-in are captured accurately, and fades out cleanly off-screen.
     """
 
-    def __init__(self):
+    def __init__(self, scale: float = 0.5):
+        self.scale = float(scale)
         self._states: Dict[Tuple[str, int], Dict] = {}
+        self._clip_frames: Dict[str, Dict] = {}
 
     def clear_clip(self, clip_id: str) -> None:
+        self._clip_frames.pop(clip_id, None)
         for k in [k for k in self._states if k[0] == clip_id]:
             del self._states[k]
 
     def clear(self) -> None:
+        self._clip_frames.clear()
         self._states.clear()
 
-    def track(
+    @staticmethod
+    def _compute_anchor_u(clip: MicroClip, co: CalloutSpec) -> float:
+        if co.anchor_src_t is not None:
+            dur = max(0.01, float(clip.src_end) - float(clip.src_start))
+            return max(0.0, min(1.0, (float(co.anchor_src_t) - float(clip.src_start)) / dur))
+        # Start tracking from frame 0 when the callout fades in near clip start so early scrolls aren't missed
+        return 0.0 if float(co.start_u) <= 0.25 else float(co.start_u)
+
+    def _build_interior_strips(
         self,
-        clip_id: str,
-        co_idx: int,
-        co: CalloutSpec,
+        cur_x: float,
+        cur_y: float,
+        co_w: int,
+        co_h: int,
+        min_x: int,
+        min_y: int,
+        max_x: int,
+        max_y: int,
+    ) -> List[Tuple[int, int, int, int]]:
+        """Computes 1-2 inset interior rects (x0, y0, x1, y1) in source pixels, excluding scrollbars/chrome."""
+        w = max(12, int(co_w))
+        h = max(12, int(co_h))
+        if w < 80 or h < 52:
+            # Small button/click/arrow target: modestly pad to capture surrounding UI texture
+            pad_x = max(0, (84 - w) // 2)
+            pad_y = max(0, (56 - h) // 2)
+            ix0 = int(round(cur_x)) - pad_x
+            ix1 = int(round(cur_x + w)) + pad_x
+            iy0 = int(round(cur_y)) - pad_y
+            iy1 = int(round(cur_y + h)) + pad_y
+        else:
+            # Strip right vertical scrollbar & outer modal borders cleanly
+            left_in = min(32, max(14, int(round(w * 0.08))))
+            right_in = min(44, max(20, int(round(w * 0.14))))
+            vert_in = min(14, max(4, int(round(h * 0.06))))
+            ix0 = int(round(cur_x)) + left_in
+            ix1 = int(round(cur_x + w)) - right_in
+            iy0 = int(round(cur_y)) + vert_in
+            iy1 = int(round(cur_y + h)) - vert_in
+
+        ix0 = max(min_x, min(max_x - 24, ix0))
+        ix1 = max(ix0 + 24, min(max_x, ix1))
+        iy0 = max(min_y, min(max_y - 20, iy0))
+        iy1 = max(iy0 + 20, min(max_y, iy1))
+        iw, ih = ix1 - ix0, iy1 - iy0
+        if iw < 24 or ih < 20:
+            return []
+
+        if ih >= 88:
+            mid_y = iy0 + ih // 2
+            gap = 4
+            strips: List[Tuple[int, int, int, int]] = []
+            if (mid_y - gap) - iy0 >= 28:
+                strips.append((ix0, iy0, ix1, mid_y - gap))
+            if iy1 - (mid_y + gap) >= 28:
+                strips.append((ix0, mid_y + gap, ix1, iy1))
+            if strips:
+                return strips
+        return [(ix0, iy0, ix1, iy1)]
+
+    def step_clip(
+        self,
+        clip: MicroClip,
+        u: float,
         src_bgr: np.ndarray,
         pr: CropPreset,
         src_idx: int = -1,
-    ) -> Tuple[float, float, float]:
-        """Returns (tracked_x, tracked_y, visibility_multiplier) in original source pixels."""
+    ) -> None:
+        """Advances frame-to-frame scroll tracking for all track_scroll callouts in this clip."""
+        if not clip.callouts:
+            return
+        trackable = [
+            (idx, co)
+            for idx, co in enumerate(clip.callouts)
+            if co.track_scroll and co.end_x is None and co.end_y is None
+        ]
+        if not trackable:
+            return
+
         sh, sw = src_bgr.shape[:2]
-        key = (clip_id, co_idx)
-        st = self._states.get(key)
+        scale = self.scale
+        ds_w = max(32, int(round(sw * scale)))
+        ds_h = max(32, int(round(sh * scale)))
 
-        if st is None:
-            # Pad small click/arrow targets so template captures surrounding button text/borders
-            pad_x = max(0, (84 - int(co.w)) // 2)
-            pad_y = max(0, (60 - int(co.h)) // 2)
-            tx0 = max(0, min(sw - 16, int(co.x) - pad_x))
-            ty0 = max(0, min(sh - 16, int(co.y) - pad_y))
-            tx1 = max(tx0 + 16, min(sw, int(co.x + co.w) + pad_x))
-            ty1 = max(ty0 + 16, min(sh, int(co.y + co.h) + pad_y))
-            tw, th = tx1 - tx0, ty1 - ty0
-            scale = 0.25 if max(tw, th) >= 480 else 0.5
-            patch = cv2.cvtColor(src_bgr[ty0:ty1, tx0:tx1], cv2.COLOR_BGR2GRAY)
-            dw, dh = max(8, int(round(tw * scale))), max(8, int(round(th * scale)))
-            tmpl = cv2.resize(patch, (dw, dh), interpolation=cv2.INTER_AREA)
-            has_texture = float(np.std(tmpl)) >= 6.0
-            st = {
-                "tmpl": tmpl if has_texture else None,
-                "scale": scale,
-                "off_x": int(co.x) - tx0,
-                "off_y": int(co.y) - ty0,
-                "tw": tw,
-                "th": th,
-                "cur_x": float(co.x),
-                "cur_y": float(co.y),
-                "lost": 0,
-                "vis": 1.0,
-                "last_src_idx": src_idx,
-            }
-            self._states[key] = st
-            return (st["cur_x"], st["cur_y"], st["vis"])
+        clip_mem = self._clip_frames.get(clip.clip_id)
+        if clip_mem is not None and src_idx >= 0 and clip_mem.get("src_idx") == src_idx:
+            # Same source video frame (e.g. slow-mo or 24fps->30fps repeat): skip redundant work
+            for co_idx, co in trackable:
+                key = (clip.clip_id, co_idx)
+                if key not in self._states and u >= self._compute_anchor_u(clip, co):
+                    self._states[key] = {
+                        "cur_x": float(co.x),
+                        "cur_y": float(co.y),
+                        "lost": 0,
+                        "vis": 1.0,
+                    }
+            return
 
-        if st["tmpl"] is None or (src_idx >= 0 and st["last_src_idx"] == src_idx):
-            return (st["cur_x"], st["cur_y"], st["vis"])
+        gray = cv2.cvtColor(src_bgr, cv2.COLOR_BGR2GRAY)
+        curr_ds = cv2.resize(gray, (ds_w, ds_h), interpolation=cv2.INTER_AREA)
 
-        tmpl = st["tmpl"]
-        scale = st["scale"]
-        tw, th = st["tw"], st["th"]
-        cur_tx = st["cur_x"] - st["off_x"]
-        cur_ty = st["cur_y"] - st["off_y"]
-
-        # Search a generous vertical scroll band (±220px) + tight horizontal slack (±28px)
+        prev_ds = clip_mem.get("gray_ds") if clip_mem is not None else None
         min_x = max(0, int(pr.src_x))
         min_y = max(0, int(pr.src_y))
         max_x = min(sw, int(pr.src_x + pr.src_w))
         max_y = min(sh, int(pr.src_y + pr.src_h))
 
-        sx0 = max(min_x, int(round(cur_tx)) - 28)
-        sy0 = max(min_y, int(round(cur_ty)) - 220)
-        sx1 = min(max_x, int(round(cur_tx)) + tw + 28)
-        sy1 = min(max_y, int(round(cur_ty)) + th + 220)
+        ds_min_x = max(0, int(round(min_x * scale)))
+        ds_min_y = max(0, int(round(min_y * scale)))
+        ds_max_x = min(ds_w, int(round(max_x * scale)))
+        ds_max_y = min(ds_h, int(round(max_y * scale)))
 
-        if (sx1 - sx0) < tw + 2 or (sy1 - sy0) < th + 2:
-            st["last_src_idx"] = src_idx
-            return (st["cur_x"], st["cur_y"], st["vis"])
+        search_dx = max(2, int(round(4.0 * scale)))    # ±4 src px horizontal tolerance
+        search_dy = max(16, int(round(220.0 * scale))) # ±220 src px vertical wheel-scroll band
 
-        roi_gray = cv2.cvtColor(src_bgr[sy0:sy1, sx0:sx1], cv2.COLOR_BGR2GRAY)
-        rw = max(tmpl.shape[1] + 1, int(round((sx1 - sx0) * scale)))
-        rh = max(tmpl.shape[0] + 1, int(round((sy1 - sy0) * scale)))
-        roi_ds = cv2.resize(roi_gray, (rw, rh), interpolation=cv2.INTER_AREA)
+        for co_idx, co in trackable:
+            anchor_u = self._compute_anchor_u(clip, co)
+            if u < anchor_u:
+                continue
+            key = (clip.clip_id, co_idx)
+            st = self._states.get(key)
+            if st is None:
+                self._states[key] = {
+                    "cur_x": float(co.x),
+                    "cur_y": float(co.y),
+                    "lost": 0,
+                    "vis": 1.0,
+                }
+                continue
 
-        if roi_ds.shape[0] < tmpl.shape[0] or roi_ds.shape[1] < tmpl.shape[1]:
-            st["last_src_idx"] = src_idx
-            return (st["cur_x"], st["cur_y"], st["vis"])
+            if prev_ds is None:
+                continue
 
-        res = cv2.matchTemplate(roi_ds, tmpl, cv2.TM_CCOEFF_NORMED)
-        _, max_val, _, max_loc = cv2.minMaxLoc(res)
+            # Fade out gracefully once the tracked element scrolls out of the crop viewport
+            if (st["cur_y"] + co.h) < (min_y + 24) or st["cur_y"] > (max_y - 24):
+                st["vis"] = round(max(0.0, float(st["vis"]) - 0.25), 4)
+                continue
 
-        best_x = sx0 + (max_loc[0] / scale) + st["off_x"]
-        best_y = sy0 + (max_loc[1] / scale) + st["off_y"]
+            strips = self._build_interior_strips(
+                st["cur_x"], st["cur_y"], co.w, co.h, min_x, min_y, max_x, max_y,
+            )
+            candidates: List[Tuple[float, float, float, float]] = []
 
-        stay_mx = max(0, min(res.shape[1] - 1, int(round((cur_tx - sx0) * scale))))
-        stay_my = max(0, min(res.shape[0] - 1, int(round((cur_ty - sy0) * scale))))
-        score_stay = float(res[stay_my, stay_mx])
+            for sx0_src, sy0_src, sx1_src, sy1_src in strips:
+                tx0 = max(ds_min_x, min(ds_max_x - 8, int(round(sx0_src * scale))))
+                ty0 = max(ds_min_y, min(ds_max_y - 8, int(round(sy0_src * scale))))
+                tx1 = max(tx0 + 8, min(ds_max_x, int(round(sx1_src * scale))))
+                ty1 = max(ty0 + 8, min(ds_max_y, int(round(sy1_src * scale))))
+                tw_ds, th_ds = tx1 - tx0, ty1 - ty0
+                if tw_ds < 10 or th_ds < 10:
+                    continue
 
-        nx, ny, new_lost, new_vis = step_scroll_tracker(
-            cur_x=st["cur_x"],
-            cur_y=st["cur_y"],
-            best_x=best_x,
-            best_y=best_y,
-            score_best=float(max_val),
-            score_stay=score_stay,
-            lost_frames=st["lost"],
-            vis_mult=st["vis"],
-        )
-        st["cur_x"] = nx
-        st["cur_y"] = ny
-        st["lost"] = new_lost
-        st["vis"] = new_vis
-        st["last_src_idx"] = src_idx
-        return (nx, ny, new_vis)
+                tmpl = prev_ds[ty0:ty1, tx0:tx1]
+                if float(np.std(tmpl)) < 5.0:
+                    continue
+
+                # Fast static bypass: if interior pixels barely changed, this strip did not scroll
+                curr_same = curr_ds[ty0:ty1, tx0:tx1]
+                if float(np.mean(cv2.absdiff(tmpl, curr_same))) < 1.5:
+                    candidates.append((0.0, 0.0, 1.0, 1.0))
+                    continue
+
+                rx0 = max(ds_min_x, tx0 - search_dx)
+                ry0 = max(ds_min_y, ty0 - search_dy)
+                rx1 = min(ds_max_x, tx1 + search_dx)
+                ry1 = min(ds_max_y, ty1 + search_dy)
+                if (rx1 - rx0) <= tw_ds or (ry1 - ry0) <= th_ds:
+                    continue
+
+                roi = curr_ds[ry0:ry1, rx0:rx1]
+                res = cv2.matchTemplate(roi, tmpl, cv2.TM_CCOEFF_NORMED)
+                _, max_val, _, max_loc = cv2.minMaxLoc(res)
+                mx, my = int(max_loc[0]), int(max_loc[1])
+
+                # Parabolic subpixel refinement eliminates 0.5x quantization drift across long scrolls
+                sub_x = 0.0
+                if 0 < mx < res.shape[1] - 1:
+                    vm1, v0, vp1 = float(res[my, mx - 1]), float(res[my, mx]), float(res[my, mx + 1])
+                    denom = vm1 - 2.0 * v0 + vp1
+                    if abs(denom) > 1e-6:
+                        sub_x = max(-0.5, min(0.5, 0.5 * (vm1 - vp1) / denom))
+                sub_y = 0.0
+                if 0 < my < res.shape[0] - 1:
+                    vm1, v0, vp1 = float(res[my - 1, mx]), float(res[my, mx]), float(res[my + 1, mx])
+                    denom = vm1 - 2.0 * v0 + vp1
+                    if abs(denom) > 1e-6:
+                        sub_y = max(-0.5, min(0.5, 0.5 * (vm1 - vp1) / denom))
+
+                dx_src = ((rx0 + mx + sub_x) - tx0) / scale
+                dy_src = ((ry0 + my + sub_y) - ty0) / scale
+
+                stay_mx = max(0, min(res.shape[1] - 1, tx0 - rx0))
+                stay_my = max(0, min(res.shape[0] - 1, ty0 - ry0))
+                score_stay = float(res[stay_my, stay_mx])
+                candidates.append((dx_src, dy_src, float(max_val), score_stay))
+
+            if candidates:
+                dx, dy, new_lost, new_vis = resolve_frame_scroll_delta(
+                    candidates=candidates,
+                    lost_frames=st["lost"],
+                    vis_mult=st["vis"],
+                )
+                st["cur_x"] = float(st["cur_x"]) + dx
+                st["cur_y"] = float(st["cur_y"]) + dy
+                st["lost"] = new_lost
+                st["vis"] = new_vis
+                if (st["cur_y"] + co.h) < (min_y + 24) or st["cur_y"] > (max_y - 24):
+                    st["vis"] = round(max(0.0, float(st["vis"]) - 0.25), 4)
+
+        self._clip_frames[clip.clip_id] = {
+            "gray_ds": curr_ds,
+            "src_idx": src_idx,
+        }
+
+    def get_pos(self, clip_id: str, co_idx: int, co: CalloutSpec) -> Tuple[float, float, float]:
+        st = self._states.get((clip_id, co_idx))
+        if st is None:
+            return (float(co.x), float(co.y), 1.0)
+        return (float(st["cur_x"]), float(st["cur_y"]), float(st["vis"]))
 
 
 def _collect_callout_canvas_rects(
@@ -1719,6 +1848,10 @@ def render_clip_callouts(
     vx_min, vy_min, vx_max, vy_max = bx + 4, by + 4, bx + bw - 4, by + bh - 4
     z = compute_zoom(clip.zoom, u)
 
+    # Advance frame-to-frame scroll tracking BEFORE active filtering so pre-fade-in scrolls are tracked too
+    if scroll_tracker is not None and src_bgr is not None:
+        scroll_tracker.step_clip(clip, u, src_bgr, pr, src_idx=src_idx)
+
     for co_idx, co in enumerate(clip.callouts):
         active, local_p, op = compute_callout_envelope(u, co.start_u, co.end_u, fade_u=0.09)
         if not active or op <= 0.01:
@@ -1732,7 +1865,7 @@ def render_clip_callouts(
             if co.end_y is not None:
                 cur_y = float(co.y) + (float(co.end_y) - float(co.y)) * e_p
         elif co.track_scroll and scroll_tracker is not None and src_bgr is not None:
-            cur_x, cur_y, vis_mult = scroll_tracker.track(clip.clip_id, co_idx, co, src_bgr, pr, src_idx=src_idx)
+            cur_x, cur_y, vis_mult = scroll_tracker.get_pos(clip.clip_id, co_idx, co)
 
         op = op * vis_mult
         if op <= 0.02:

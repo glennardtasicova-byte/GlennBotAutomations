@@ -860,10 +860,10 @@ class TestLoomStudio(unittest.TestCase):
         )
         self.assertEqual(picked_clear, "top_right")
 
-        # 5) Edit plan validator preserves track_scroll default & optional end_x/end_y
+        # 5) Edit plan validator preserves track_scroll default, optional end_x/end_y, and anchor_src_t
         plan = _make_valid_edit_plan()
         plan["chapters"][1]["beats"][0]["clips"][0]["callouts"] = [
-            {"kind": "box", "x": 300, "y": 400, "w": 260, "h": 110},
+            {"kind": "box", "x": 300, "y": 400, "w": 260, "h": 110, "anchor_src_t": 2.5},
             {"kind": "spotlight", "x": 300, "y": 400, "w": 260, "h": 110, "track_scroll": False, "end_y": 240},
         ]
         norm, errs = validate_edit_plan_dict(plan, video_info={"width": 1280, "height": 720, "duration_sec": 30.0})
@@ -871,8 +871,62 @@ class TestLoomStudio(unittest.TestCase):
         c0, c1 = norm["chapters"][1]["beats"][0]["clips"][0]["callouts"]
         self.assertTrue(c0["track_scroll"])
         self.assertIsNone(c0["end_y"])
+        self.assertEqual(c0["anchor_src_t"], 2.5)
         self.assertFalse(c1["track_scroll"])
         self.assertEqual(c1["end_y"], 240)
+        self.assertIsNone(c1["anchor_src_t"])
+
+    def test_v2_dual_strip_frame_scroll_consensus(self):
+        from services.loom_studio.motion_math import resolve_frame_scroll_delta
+
+        # 1) Both upper & lower inset strips agree on -45px upward scroll -> 1.0x immediate delta (zero lag!)
+        dx, dy, lost, vis = resolve_frame_scroll_delta(
+            candidates=[
+                (0.0, -44.5, 0.96, 0.24),
+                (0.0, -45.5, 0.94, 0.22),
+            ],
+            lost_frames=0,
+            vis_mult=1.0,
+        )
+        self.assertEqual(lost, 0)
+        self.assertEqual(vis, 1.0)
+        self.assertAlmostEqual(dx, 0.0, places=2)
+        self.assertAlmostEqual(dy, -45.0, delta=0.6)
+
+        # 2) Upper strip is still (e.g. sticky modal header) or clipped at top, lower strip scrolled -38px -> tracks cleanly
+        dx2, dy2, lost2, vis2 = resolve_frame_scroll_delta(
+            candidates=[
+                (0.0, 0.0, 1.0, 1.0),
+                (0.0, -38.0, 0.92, 0.28),
+            ],
+            lost_frames=0,
+            vis_mult=1.0,
+        )
+        self.assertEqual(lost2, 0)
+        self.assertEqual(vis2, 1.0)
+        self.assertAlmostEqual(dy2, -38.0, places=2)
+
+        # 3) Mouse hover / cursor flicker over static modal -> high score_stay keeps box rock-steady (0, 0)
+        dx3, dy3, lost3, vis3 = resolve_frame_scroll_delta(
+            candidates=[
+                (0.5, -1.5, 0.95, 0.93),
+                (0.0, 0.5, 0.97, 0.96),
+            ],
+            lost_frames=0,
+            vis_mult=1.0,
+        )
+        self.assertEqual((dx3, dy3, lost3, vis3), (0.0, 0.0, 0, 1.0))
+
+        # 4) Cut scene / modal closed -> low match scores trigger smooth fade-out to vis=0.0
+        cur_lost, cur_vis = 0, 1.0
+        for _ in range(10):
+            dx4, dy4, cur_lost, cur_vis = resolve_frame_scroll_delta(
+                candidates=[(0.0, 12.0, 0.18, 0.15), (0.0, -8.0, 0.21, 0.19)],
+                lost_frames=cur_lost,
+                vis_mult=cur_vis,
+            )
+            self.assertEqual((dx4, dy4), (0.0, 0.0))
+        self.assertEqual(cur_vis, 0.0)
 
     def test_script_xlsx_context_ranking_and_handoff_embedding(self):
         import io

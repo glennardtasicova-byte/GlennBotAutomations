@@ -226,6 +226,74 @@ def step_scroll_tracker(
     return (nx, ny, new_lost, round(new_vis, 4))
 
 
+def resolve_frame_scroll_delta(
+    candidates: List[Tuple[float, float, float, float]],
+    lost_frames: int,
+    vis_mult: float,
+    min_score: float = 0.70,
+    single_strip_min_score: float = 0.76,
+    stay_margin: float = 0.045,
+    stay_lock_score: float = 0.91,
+    lost_score: float = 0.38,
+    min_move_px: float = 2.0,
+    lost_patience: int = 4,
+) -> Tuple[float, float, int, float]:
+    """Resolves frame-to-frame scroll (dx, dy) from 1-2 inset interior strip matches.
+
+    Each candidate is `(best_dx, best_dy, score_best, score_stay)` in source pixels.
+    Designed specifically for dark-mode scrolling UIs/modals:
+    - Ignores static borders/scrollbars (excluded by caller's horizontal inset)
+    - Applies 1.0x immediate delta on genuine scroll frames (zero exponential lag/undershoot)
+    - Stays 100% locked (0, 0) during typing, mouse hover, or micro-noise
+    - Fades out smoothly (`vis_mult -> 0`) if the target UI disappears/switches away
+    """
+    if not candidates:
+        return (0.0, 0.0, int(lost_frames), float(vis_mult))
+
+    max_best = max(float(c[2]) for c in candidates)
+    if max_best < lost_score:
+        new_lost = int(lost_frames) + 1
+        new_vis = max(0.0, float(vis_mult) - 0.20) if new_lost >= lost_patience else float(vis_mult)
+        return (0.0, 0.0, new_lost, round(new_vis, 4))
+
+    new_lost = 0 if max_best >= min_score else max(0, int(lost_frames) - 1)
+    new_vis = min(1.0, float(vis_mult) + 0.25) if max_best >= min_score else float(vis_mult)
+
+    # Filter strips that clearly moved vs staying still
+    movers: List[Tuple[float, float, float, float]] = []
+    for dx, dy, s_best, s_stay in candidates:
+        if float(s_stay) >= stay_lock_score:
+            continue
+        if float(s_best) < min_score:
+            continue
+        if float(s_best) < float(s_stay) + stay_margin:
+            continue
+        if abs(float(dy)) < min_move_px and abs(float(dx)) < min_move_px:
+            continue
+        movers.append((float(dx), float(dy), float(s_best), float(s_stay)))
+
+    if not movers:
+        return (0.0, 0.0, new_lost, round(new_vis, 4))
+
+    if len(movers) >= 2:
+        # Both upper and lower interior strips detected a scroll: check consensus
+        m0, m1 = movers[0], movers[1]
+        if abs(m0[1] - m1[1]) <= 14.0:
+            # Strong consensus — pick weighted blend favoring higher confidence
+            w0 = max(0.01, m0[2] - m0[3])
+            w1 = max(0.01, m1[2] - m1[3])
+            dx_out = (m0[0] * w0 + m1[0] * w1) / (w0 + w1)
+            dy_out = (m0[1] * w0 + m1[1] * w1) / (w0 + w1)
+            return (round(dx_out, 2), round(dy_out, 2), new_lost, round(new_vis, 4))
+
+    # Single strong strip (e.g. other half was clipped at top/bottom edge of modal)
+    best_m = max(movers, key=lambda m: (m[2] - m[3], m[2]))
+    if len(candidates) == 1 or (best_m[2] >= single_strip_min_score and (best_m[2] - best_m[3]) >= stay_margin + 0.025):
+        return (round(best_m[0], 2), round(best_m[1], 2), new_lost, round(new_vis, 4))
+
+    return (0.0, 0.0, new_lost, round(new_vis, 4))
+
+
 def _rect_intersection_area(
     a: Tuple[float, float, float, float],
     b: Tuple[float, float, float, float],

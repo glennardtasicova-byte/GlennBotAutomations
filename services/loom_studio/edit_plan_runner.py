@@ -241,6 +241,13 @@ def validate_edit_plan_dict(
                 end_x = None
             if end_y is not None and end_y < 0:
                 end_y = None
+            anchor_src_t = (
+                round(_clamp_float(co.get("anchor_src_t"), 0.0, src_dur, -1.0), 3)
+                if co.get("anchor_src_t") is not None
+                else None
+            )
+            if anchor_src_t is not None and anchor_src_t < 0:
+                anchor_src_t = None
             out.append({
                 "kind": kind,
                 "x": cx,
@@ -254,6 +261,7 @@ def validate_edit_plan_dict(
                 "track_scroll": track_scroll,
                 "end_x": end_x,
                 "end_y": end_y,
+                "anchor_src_t": anchor_src_t,
             })
         return out
 
@@ -527,6 +535,7 @@ def run_edit_plan(
                         track_scroll=bool(co.get("track_scroll", True)),
                         end_x=int(co["end_x"]) if co.get("end_x") is not None else None,
                         end_y=int(co["end_y"]) if co.get("end_y") is not None else None,
+                        anchor_src_t=float(co["anchor_src_t"]) if co.get("anchor_src_t") is not None else None,
                     )
                     for co in (c.get("callouts") or [])
                 ]
@@ -744,7 +753,7 @@ def get_loom_agent_instructions(
         "(b) NEVER cut off important UI columns/buttons with aggressive zoom: keep wide dashboards/tables at z0=1.0, z1=1.03..1.08 centered (fx=0.50, fy=0.50); only zoom >1.12 on small centered modals. "
         "(c) Blur or crop out distracting floating extension popups (such as IDM 'Download audio from this page' bars in the bottom-left), browser bookmarks/address bars, and ALL visible PII (emails, phone numbers, API keys, private tabs). "
         "(d) Ensure every chapter's narration matches what is ACTUALLY visible on screen during that exact clip window; keep `l3_position: 'bottom_left'` on centered modals so lower thirds never collide with modal headers, and keep intro narration crisp (6-8 seconds). "
-        "(e) ELEVATE THE DEMO WITH BUILT-IN ZERO-API MOTION GRAPHICS: add 1-2 purposeful `callouts` (`spotlight`, `box`, `arrow`, or `click` in original source pixel coords from the 100px cyan ruler at `start_u`—auto scroll-tracking keeps boxes locked when modals scroll!), 1 punchy `stat_cards` metric card (e.g. `{\"value\": \"24/7\", \"label\": \"AUTO SYNC\", \"accent\": \"emerald\", \"position\": \"top_right\"}`) on highlight chapters, and varied `motion_transition` (`zoom_fade`, `slide_left`, `slide_up`). Top Chapter Step Progress Bar + Live Voiceover Audio Waveform + Living Studio Backdrop render automatically!"
+        "(e) ELEVATE THE DEMO WITH BUILT-IN ZERO-API MOTION GRAPHICS: add 1-2 purposeful `callouts` (`spotlight`, `box`, `arrow`, or `click` in original source pixel coords from the 100px cyan ruler—read `{x, y, w, h}` tightly around the target element excluding modal scrollbars at the exact `start_u` keyframe or pass `\"anchor_src_t\"` explicitly so the dual-strip scroll tracker locks pixel-tight when modals scroll!), 1 punchy `stat_cards` metric card (e.g. `{\"value\": \"24/7\", \"label\": \"AUTO SYNC\", \"accent\": \"emerald\", \"position\": \"top_right\"}`) on highlight chapters, and varied `motion_transition` (`zoom_fade`, `slide_left`, `slide_up`). Top Chapter Step Progress Bar + Live Voiceover Audio Waveform + Living Studio Backdrop render automatically!"
     )
     if str(handoff_mode or "").strip().lower() == "polish":
         fb_clause = f" USER POLISH NOTES: '{polish_feedback}'." if str(polish_feedback or "").strip() else ""
