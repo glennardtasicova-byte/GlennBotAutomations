@@ -55,7 +55,9 @@ try:
         ease_out_back,
         ease_out_cubic,
         interpolate_stat_value,
+        pick_non_overlapping_corner,
         project_source_rect_to_canvas,
+        step_scroll_tracker,
     )
 except Exception:
     from motion_math import (  # type: ignore[no-redef]
@@ -66,7 +68,9 @@ except Exception:
         ease_out_back,
         ease_out_cubic,
         interpolate_stat_value,
+        pick_non_overlapping_corner,
         project_source_rect_to_canvas,
+        step_scroll_tracker,
     )
 
 try:
@@ -206,7 +210,11 @@ DEFAULT_CROP_PRESETS: Dict[str, CropPreset] = {
 
 @dataclass
 class CalloutSpec:
-    """Animated UI callout in ORIGINAL source video pixel coordinates (projects through zoom/crop)."""
+    """Animated UI callout in ORIGINAL source video pixel coordinates (projects through zoom/crop).
+
+    When track_scroll=True (default), CalloutScrollTracker automatically follows vertical/2D
+    UI scrolling inside the screen recording so highlight squares never drift off scrolled targets.
+    """
     kind: str = "box"  # "spotlight" | "box" | "arrow" | "click"
     x: int = 0
     y: int = 0
@@ -216,6 +224,9 @@ class CalloutSpec:
     start_u: float = 0.08
     end_u: float = 0.92
     color: Tuple[int, int, int] = CYAN  # RGB
+    track_scroll: bool = True
+    end_x: Optional[int] = None
+    end_y: Optional[int] = None
 
 
 @dataclass
@@ -792,7 +803,11 @@ def generate_ass_and_srt_captions(
 
         should_break = False
         if cur:
+            prev_txt = str(cur[-1].get("text") or "")
+            prev_ended_sentence = bool(prev_txt) and prev_txt[-1] in ".?!" and not (len(prev_txt) >= 2 and prev_txt[-2].isdigit())
             if not same_beat:
+                should_break = True
+            elif prev_ended_sentence:
                 should_break = True
             elif is_long_tok and cur_chars > 14:
                 should_break = True
@@ -815,10 +830,13 @@ def generate_ass_and_srt_captions(
 
     merged: List[List[Dict]] = []
     for ph in phrases:
+        prev_tail_txt = str(merged[-1][-1].get("text") or "") if merged else ""
+        prev_tail_sentence = bool(prev_tail_txt) and prev_tail_txt[-1] in ".?!"
         if (
             len(ph) == 1
             and len(ph[0]["text"]) < 20
             and merged
+            and not prev_tail_sentence
             and merged[-1][-1]["beat_id"] == ph[0]["beat_id"]
             and len(merged[-1]) <= 5
             and not any(len(x["text"]) >= 22 for x in merged[-1])
@@ -1534,12 +1552,164 @@ def _draw_corner_brackets(
         cv2.line(frame_bgr, p2, p3, color_bgr, thickness, cv2.LINE_AA)
 
 
+class CalloutScrollTracker:
+    """Zero-API-key, <1MB RAM optical scroll tracker for CalloutSpec boxes/spotlights.
+
+    Captures a downscaled grayscale anchor patch of the target UI element on its first
+    active frame and tracks vertical/2D scrolling via OpenCV TM_CCOEFF_NORMED so highlight
+    squares stay locked onto scrolled UI panels and fade out cleanly if scrolled off-screen.
+    """
+
+    def __init__(self):
+        self._states: Dict[Tuple[str, int], Dict] = {}
+
+    def clear_clip(self, clip_id: str) -> None:
+        for k in [k for k in self._states if k[0] == clip_id]:
+            del self._states[k]
+
+    def clear(self) -> None:
+        self._states.clear()
+
+    def track(
+        self,
+        clip_id: str,
+        co_idx: int,
+        co: CalloutSpec,
+        src_bgr: np.ndarray,
+        pr: CropPreset,
+        src_idx: int = -1,
+    ) -> Tuple[float, float, float]:
+        """Returns (tracked_x, tracked_y, visibility_multiplier) in original source pixels."""
+        sh, sw = src_bgr.shape[:2]
+        key = (clip_id, co_idx)
+        st = self._states.get(key)
+
+        if st is None:
+            # Pad small click/arrow targets so template captures surrounding button text/borders
+            pad_x = max(0, (84 - int(co.w)) // 2)
+            pad_y = max(0, (60 - int(co.h)) // 2)
+            tx0 = max(0, min(sw - 16, int(co.x) - pad_x))
+            ty0 = max(0, min(sh - 16, int(co.y) - pad_y))
+            tx1 = max(tx0 + 16, min(sw, int(co.x + co.w) + pad_x))
+            ty1 = max(ty0 + 16, min(sh, int(co.y + co.h) + pad_y))
+            tw, th = tx1 - tx0, ty1 - ty0
+            scale = 0.25 if max(tw, th) >= 480 else 0.5
+            patch = cv2.cvtColor(src_bgr[ty0:ty1, tx0:tx1], cv2.COLOR_BGR2GRAY)
+            dw, dh = max(8, int(round(tw * scale))), max(8, int(round(th * scale)))
+            tmpl = cv2.resize(patch, (dw, dh), interpolation=cv2.INTER_AREA)
+            has_texture = float(np.std(tmpl)) >= 6.0
+            st = {
+                "tmpl": tmpl if has_texture else None,
+                "scale": scale,
+                "off_x": int(co.x) - tx0,
+                "off_y": int(co.y) - ty0,
+                "tw": tw,
+                "th": th,
+                "cur_x": float(co.x),
+                "cur_y": float(co.y),
+                "lost": 0,
+                "vis": 1.0,
+                "last_src_idx": src_idx,
+            }
+            self._states[key] = st
+            return (st["cur_x"], st["cur_y"], st["vis"])
+
+        if st["tmpl"] is None or (src_idx >= 0 and st["last_src_idx"] == src_idx):
+            return (st["cur_x"], st["cur_y"], st["vis"])
+
+        tmpl = st["tmpl"]
+        scale = st["scale"]
+        tw, th = st["tw"], st["th"]
+        cur_tx = st["cur_x"] - st["off_x"]
+        cur_ty = st["cur_y"] - st["off_y"]
+
+        # Search a generous vertical scroll band (±220px) + tight horizontal slack (±28px)
+        min_x = max(0, int(pr.src_x))
+        min_y = max(0, int(pr.src_y))
+        max_x = min(sw, int(pr.src_x + pr.src_w))
+        max_y = min(sh, int(pr.src_y + pr.src_h))
+
+        sx0 = max(min_x, int(round(cur_tx)) - 28)
+        sy0 = max(min_y, int(round(cur_ty)) - 220)
+        sx1 = min(max_x, int(round(cur_tx)) + tw + 28)
+        sy1 = min(max_y, int(round(cur_ty)) + th + 220)
+
+        if (sx1 - sx0) < tw + 2 or (sy1 - sy0) < th + 2:
+            st["last_src_idx"] = src_idx
+            return (st["cur_x"], st["cur_y"], st["vis"])
+
+        roi_gray = cv2.cvtColor(src_bgr[sy0:sy1, sx0:sx1], cv2.COLOR_BGR2GRAY)
+        rw = max(tmpl.shape[1] + 1, int(round((sx1 - sx0) * scale)))
+        rh = max(tmpl.shape[0] + 1, int(round((sy1 - sy0) * scale)))
+        roi_ds = cv2.resize(roi_gray, (rw, rh), interpolation=cv2.INTER_AREA)
+
+        if roi_ds.shape[0] < tmpl.shape[0] or roi_ds.shape[1] < tmpl.shape[1]:
+            st["last_src_idx"] = src_idx
+            return (st["cur_x"], st["cur_y"], st["vis"])
+
+        res = cv2.matchTemplate(roi_ds, tmpl, cv2.TM_CCOEFF_NORMED)
+        _, max_val, _, max_loc = cv2.minMaxLoc(res)
+
+        best_x = sx0 + (max_loc[0] / scale) + st["off_x"]
+        best_y = sy0 + (max_loc[1] / scale) + st["off_y"]
+
+        stay_mx = max(0, min(res.shape[1] - 1, int(round((cur_tx - sx0) * scale))))
+        stay_my = max(0, min(res.shape[0] - 1, int(round((cur_ty - sy0) * scale))))
+        score_stay = float(res[stay_my, stay_mx])
+
+        nx, ny, new_lost, new_vis = step_scroll_tracker(
+            cur_x=st["cur_x"],
+            cur_y=st["cur_y"],
+            best_x=best_x,
+            best_y=best_y,
+            score_best=float(max_val),
+            score_stay=score_stay,
+            lost_frames=st["lost"],
+            vis_mult=st["vis"],
+        )
+        st["cur_x"] = nx
+        st["cur_y"] = ny
+        st["lost"] = new_lost
+        st["vis"] = new_vis
+        st["last_src_idx"] = src_idx
+        return (nx, ny, new_vis)
+
+
+def _collect_callout_canvas_rects(
+    clips: List[MicroClip],
+    chrome_map: Dict[str, Dict],
+) -> List[Tuple[float, float, float, float]]:
+    """Pre-projects active callout boxes + label pill zones onto canvas coords for collision avoidance."""
+    rects: List[Tuple[float, float, float, float]] = []
+    for mc in clips:
+        if not mc.callouts:
+            continue
+        chrome = chrome_map.get(mc.window_type, next(iter(chrome_map.values())))
+        pr: CropPreset = chrome["preset"]
+        bx, by, bw, bh = chrome["box_x"], chrome["box_y"], chrome["box_w"], chrome["box_h"]
+        z = compute_zoom(mc.zoom, 0.5)
+        for co in mc.callouts:
+            cx, cy, cw, ch = project_source_rect_to_canvas(
+                co.x, co.y, co.w, co.h,
+                pr.src_x, pr.src_y, pr.src_w, pr.src_h,
+                bx, by, bw, bh,
+                zoom=z, fx=mc.zoom.fx, fy=mc.zoom.fy,
+            )
+            # Include floating label pill clearance above the callout box
+            top_pad = 54.0 if co.label else 12.0
+            rects.append((cx - 12.0, cy - top_pad, cx + cw + 12.0, cy + ch + 16.0))
+    return rects
+
+
 def render_clip_callouts(
     frame_bgr: np.ndarray,
     clip: MicroClip,
     u: float,
     chrome: Dict,
     callout_label_cache: Dict,
+    src_bgr: Optional[np.ndarray] = None,
+    scroll_tracker: Optional[CalloutScrollTracker] = None,
+    src_idx: int = -1,
 ) -> None:
     """Renders animated source-projected UI callouts (spotlight, box, arrow, click) clipped to viewport."""
     if not clip.callouts:
@@ -1549,13 +1719,27 @@ def render_clip_callouts(
     vx_min, vy_min, vx_max, vy_max = bx + 4, by + 4, bx + bw - 4, by + bh - 4
     z = compute_zoom(clip.zoom, u)
 
-    for co in clip.callouts:
+    for co_idx, co in enumerate(clip.callouts):
         active, local_p, op = compute_callout_envelope(u, co.start_u, co.end_u, fade_u=0.09)
         if not active or op <= 0.01:
             continue
 
+        cur_x, cur_y, vis_mult = float(co.x), float(co.y), 1.0
+        if co.end_x is not None or co.end_y is not None:
+            e_p = ease_cosine(local_p)
+            if co.end_x is not None:
+                cur_x = float(co.x) + (float(co.end_x) - float(co.x)) * e_p
+            if co.end_y is not None:
+                cur_y = float(co.y) + (float(co.end_y) - float(co.y)) * e_p
+        elif co.track_scroll and scroll_tracker is not None and src_bgr is not None:
+            cur_x, cur_y, vis_mult = scroll_tracker.track(clip.clip_id, co_idx, co, src_bgr, pr, src_idx=src_idx)
+
+        op = op * vis_mult
+        if op <= 0.02:
+            continue
+
         cx, cy, cw, ch = project_source_rect_to_canvas(
-            co.x, co.y, co.w, co.h,
+            cur_x, cur_y, co.w, co.h,
             pr.src_x, pr.src_y, pr.src_w, pr.src_h,
             bx, by, bw, bh,
             zoom=z, fx=clip.zoom.fx, fy=clip.zoom.fy,
@@ -1721,7 +1905,14 @@ class StatCardOverlay:
         self._cache[key] = res
         return res
 
-    def blit_cards(self, frame_bgr: np.ndarray, cards: List[StatCardSpec], u: float, chrome: Dict) -> None:
+    def blit_cards(
+        self,
+        frame_bgr: np.ndarray,
+        cards: List[StatCardSpec],
+        u: float,
+        chrome: Dict,
+        occupied_rects: Optional[List[Tuple[float, float, float, float]]] = None,
+    ) -> None:
         if not cards:
             return
         bx, by, bw, bh = chrome["box_x"], chrome["box_y"], chrome["box_w"], chrome["box_h"]
@@ -1736,7 +1927,12 @@ class StatCardOverlay:
             cbgr, ca, cpad = self._build_card(disp_val, card.label, accent_rgb)
             ch_h, cw_w = cbgr.shape[:2]
 
-            pos = str(card.position or "top_right").strip().lower()
+            pos = pick_non_overlapping_corner(
+                card.position or "top_right",
+                bx, by, bw, bh,
+                cw_w - cpad * 2, ch_h - cpad * 2,
+                occupied_rects or [],
+            )
             stack_y = pos_offsets.get(pos, 0)
             pos_offsets[pos] = stack_y + (ch_h - cpad * 2 + 12)
 
@@ -1950,6 +2146,8 @@ def compose_studio_frame(
     stat_overlay: Optional[StatCardOverlay] = None,
     global_t: float = 0.0,
     living_backdrop: bool = True,
+    scroll_tracker: Optional[CalloutScrollTracker] = None,
+    src_idx: int = -1,
 ) -> np.ndarray:
     chrome = chrome_map.get(clip.window_type, next(iter(chrome_map.values())))
     pr: CropPreset = chrome["preset"]
@@ -1980,6 +2178,9 @@ def compose_studio_frame(
             u,
             chrome,
             callout_label_cache if callout_label_cache is not None else pill_cache,
+            src_bgr=blurred_bgr,
+            scroll_tracker=scroll_tracker,
+            src_idx=src_idx,
         )
 
     wm_h, wm_w = wm_bgr.shape[:2]
@@ -1998,7 +2199,8 @@ def compose_studio_frame(
             alpha_blit(frame, pbgr, pa, wm_x - (pw - ppad) - 8, by + 16 - ppad, 1.0)
 
     if stat_overlay is not None and clip.stat_cards:
-        stat_overlay.blit_cards(frame, clip.stat_cards, u, chrome)
+        clip_occ = _collect_callout_canvas_rects([clip], chrome_map)
+        stat_overlay.blit_cards(frame, clip.stat_cards, u, chrome, occupied_rects=clip_occ)
     return frame
 
 
@@ -2372,6 +2574,8 @@ def render_demo_chapter(
     seg_frames[-1] += total_frames - sum(seg_frames)
 
     blur_cache: Dict[Tuple, np.ndarray] = {}
+    scroll_tracker = CalloutScrollTracker()
+    ch_callout_occ = _collect_callout_canvas_rects([mc for mc, _ in flat_clips], chrome_map)
 
     def _apply_chapter_overlays(frame_in: np.ndarray, local_gfi: int) -> np.ndarray:
         ch_t = local_gfi / FPS
@@ -2380,7 +2584,7 @@ def render_demo_chapter(
         if step_bar_overlay is not None:
             step_bar_overlay.blit(frame_in, global_t)
         if stat_overlay is not None and ch.stat_cards:
-            stat_overlay.blit_cards(frame_in, ch.stat_cards, ch_u, first_chrome)
+            stat_overlay.blit_cards(frame_in, ch.stat_cards, ch_u, first_chrome, occupied_rects=ch_callout_occ)
         if has_l3 and l3_bgr is not None and l3_a is not None:
             overlay_lower_third(
                 frame_in, l3_bgr, l3_a, ch_t, ch.l3_start, ch.l3_hold,
@@ -2421,6 +2625,8 @@ def render_demo_chapter(
             stat_overlay=stat_overlay,
             global_t=g_start + local_gfi / FPS,
             living_backdrop=living_backdrop,
+            scroll_tracker=scroll_tracker,
+            src_idx=src_idx,
         )
 
     proc, err_fp, err_log = _open_ffmpeg_writer(out_mp4, low_ram=low_ram)
@@ -2442,6 +2648,8 @@ def render_demo_chapter(
                     proc.stdin.write(frame.tobytes())
                 global_fi += 1
 
+            scroll_tracker.clear_clip(mc.clip_id)
+
             if has_next and tail_frames:
                 assert next_mc is not None
                 for d_idx, (gfi, cur_frame) in enumerate(tail_frames):
@@ -2450,6 +2658,8 @@ def render_demo_chapter(
                     blended = cv2.addWeighted(cur_frame, 1.0 - alpha, next_frame, alpha, 0.0)
                     blended = _apply_chapter_overlays(blended, gfi)
                     proc.stdin.write(blended.tobytes())
+                scroll_tracker.clear_clip(next_mc.clip_id)
+        scroll_tracker.clear()
     except BrokenPipeError:
         pass
 

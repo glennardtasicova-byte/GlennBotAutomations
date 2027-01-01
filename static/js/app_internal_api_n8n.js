@@ -367,7 +367,8 @@
                 'payment.completed': false,
                 'voice.received': false,
                 'vapi.tool_call': false,
-                'spreadsheet.sync': false
+                'spreadsheet.sync': false,
+                'trigger.loom_studio': false
             };
             const explicitTriggerEvents = { ...events };
             const detectedConditions = [];
@@ -395,8 +396,9 @@
                     if ((pLow.includes('email') || pLow.includes('gmail')) && !explicitTriggerEvents['email.batch'] && !explicitTriggerEvents['payment.completed'] && !explicitTriggerEvents['voice.received'] && !explicitTriggerEvents['vapi.tool_call'] && !pLow.includes('calendar') && !pLow.includes('appoint') && !pLow.includes('portfolio') && !pLow.includes('sys03') && !pLow.includes('compose') && !pLow.includes('paypal') && !pLow.includes('paid')) explicitTriggerEvents['email.received'] = true;
                     if ((pLow.includes('message') || pLow.includes('dm') || pLow.includes('inbox')) && !explicitTriggerEvents['voice.received'] && !explicitTriggerEvents['vapi.tool_call']) explicitTriggerEvents['message.received'] = true;
                     if (pLow.includes('contact') || pLow.includes('crm')) explicitTriggerEvents['contact.saved'] = true;
+                    if (['trigger-loom-studio', 'trigger_loom_studio', 'loom-studio', 'loom_studio', 'trigger.loom_studio'].some(w => pLow.includes(w))) explicitTriggerEvents['trigger.loom_studio'] = true;
                     if (['excel-xlsm', 'excel_xlsm', 'spreadsheet-sync', 'spreadsheet_sync', 'sheet-sync', 'sheet_sync', 'workbook-sync', 'workbook_sync', 'spreadsheet.sync'].some(w => pLow.includes(w))) explicitTriggerEvents['spreadsheet.sync'] = true;
-                    if (pLow.includes('post') && !pLow.includes('comment') && !explicitTriggerEvents['spreadsheet.sync']) explicitTriggerEvents['post.scheduled'] = true;
+                    if (pLow.includes('post') && !pLow.includes('comment') && !explicitTriggerEvents['spreadsheet.sync'] && !explicitTriggerEvents['trigger.loom_studio']) explicitTriggerEvents['post.scheduled'] = true;
                 }
 
                 if (nType.endsWith('.if') || nName.includes('if')) {
@@ -502,6 +504,9 @@
                 if (rawLow.includes('body.queued_posts')) {
                     explicitTriggerEvents['post.scheduled'] = true;
                 }
+                if (!Object.values(explicitTriggerEvents).some(Boolean) && ['trigger.loom_studio', 'trigger-loom-studio', '/api/v1/loom-studio/'].some(k => rawLow.includes(k))) {
+                    explicitTriggerEvents['trigger.loom_studio'] = true;
+                }
                 if (!Object.values(explicitTriggerEvents).some(Boolean) && ['spreadsheet.sync', 'excel-xlsm-twoway-sync', 'excel_xlsm_twoway_sync', 'push_sheet', 'parse excel sync request', '/api/v1/spreadsheets/update-cells'].some(k => rawLow.includes(k))) {
                     explicitTriggerEvents['spreadsheet.sync'] = true;
                 }
@@ -511,7 +516,10 @@
                 Object.assign(events, explicitTriggerEvents);
             } else {
                 // Fallback to broader action/keyword heuristics only when no explicit trigger event was found
-                if (['vapi.tool_call', 'check_calendar_availability', 'book_calendar_meeting', 'vapi-calendar-appointment'].some(k => rawLow.includes(k))) {
+                if (['trigger.loom_studio', 'trigger-loom-studio', '/api/v1/loom-studio/'].some(k => rawLow.includes(k))) {
+                    events['trigger.loom_studio'] = true;
+                }
+                if (!events['trigger.loom_studio'] && ['vapi.tool_call', 'check_calendar_availability', 'book_calendar_meeting', 'vapi-calendar-appointment'].some(k => rawLow.includes(k))) {
                     events['vapi.tool_call'] = true;
                 }
                 if (!events['vapi.tool_call'] && ['voice-call-ai-agent', '/api/v1/voice/transcribe', '/api/v1/voice/synthesize', 'voice.received'].some(k => rawLow.includes(k))) {
@@ -724,6 +732,10 @@
  <input type="checkbox" id="wf-evt-spreadsheet-sync-${wfId}" ${evts['spreadsheet.sync'] ? 'checked' : ''} class="accent-lime-400 shrink-0">
  <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Excel / Sheet Sync</div><code class="block text-lime-300 text-[9px] truncate">spreadsheet.sync</code></div>
  </label>
+ <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/90 border ${evts['trigger.loom_studio'] ? 'border-purple-400/50 text-white' : 'border-slate-800 text-slate-400'} cursor-pointer min-w-0">
+ <input type="checkbox" id="wf-evt-loom-studio-${wfId}" ${evts['trigger.loom_studio'] ? 'checked' : ''} class="accent-purple-400 shrink-0">
+ <div class="min-w-0 leading-tight"><div class="font-semibold truncate">Loom Studio Video</div><code class="block text-purple-300 text-[9px] truncate">trigger.loom_studio</code></div>
+ </label>
  </div>
  </div>
 
@@ -850,7 +862,8 @@
      'iapi-new-wf-evt-payment-completed': 'payment.completed',
      'iapi-new-wf-evt-voice-received': 'voice.received',
      'iapi-new-wf-evt-vapi-tool-call': 'vapi.tool_call',
-     'iapi-new-wf-evt-spreadsheet-sync': 'spreadsheet.sync'
+     'iapi-new-wf-evt-spreadsheet-sync': 'spreadsheet.sync',
+     'iapi-new-wf-evt-loom-studio': 'trigger.loom_studio'
     };
     Object.entries(mapEvt).forEach(([elId, evtKey]) => {
      const el = document.getElementById(elId);
@@ -905,7 +918,8 @@
     'payment.completed': Boolean(document.getElementById('iapi-new-wf-evt-payment-completed')?.checked),
     'voice.received': Boolean(document.getElementById('iapi-new-wf-evt-voice-received')?.checked),
     'vapi.tool_call': Boolean(document.getElementById('iapi-new-wf-evt-vapi-tool-call')?.checked),
-    'spreadsheet.sync': Boolean(document.getElementById('iapi-new-wf-evt-spreadsheet-sync')?.checked)
+    'spreadsheet.sync': Boolean(document.getElementById('iapi-new-wf-evt-spreadsheet-sync')?.checked),
+    'trigger.loom_studio': Boolean(document.getElementById('iapi-new-wf-evt-loom-studio')?.checked)
    };
    const wfJson = pendingUploadedWorkflowJson ? pendingUploadedWorkflowJson.workflow_json : {};
    if (wfJson && typeof wfJson === 'object') {
@@ -969,7 +983,8 @@
     'payment.completed': Boolean(document.getElementById(`wf-evt-payment-completed-${wfId}`)?.checked),
     'voice.received': Boolean(document.getElementById(`wf-evt-voice-received-${wfId}`)?.checked),
     'vapi.tool_call': Boolean(document.getElementById(`wf-evt-vapi-tool-call-${wfId}`)?.checked),
-    'spreadsheet.sync': Boolean(document.getElementById(`wf-evt-spreadsheet-sync-${wfId}`)?.checked)
+    'spreadsheet.sync': Boolean(document.getElementById(`wf-evt-spreadsheet-sync-${wfId}`)?.checked),
+    'trigger.loom_studio': Boolean(document.getElementById(`wf-evt-loom-studio-${wfId}`)?.checked)
    };
    const globalSec = (document.getElementById('iapi-n8n-webhook-secret')?.value || '').trim();
    if (btn) {
@@ -1032,7 +1047,8 @@
     'payment.completed': Boolean(document.getElementById(`wf-evt-payment-completed-${wfId}`)?.checked),
     'voice.received': Boolean(document.getElementById(`wf-evt-voice-received-${wfId}`)?.checked),
     'vapi.tool_call': Boolean(document.getElementById(`wf-evt-vapi-tool-call-${wfId}`)?.checked),
-    'spreadsheet.sync': Boolean(document.getElementById(`wf-evt-spreadsheet-sync-${wfId}`)?.checked)
+    'spreadsheet.sync': Boolean(document.getElementById(`wf-evt-spreadsheet-sync-${wfId}`)?.checked),
+    'trigger.loom_studio': Boolean(document.getElementById(`wf-evt-loom-studio-${wfId}`)?.checked)
    };
    const primaryEvent = Object.keys(checkedEvts).find(k => checkedEvts[k]) || 'comment.received';
    if (btn) {
@@ -1513,7 +1529,8 @@
      'iapi-new-wf-evt-post': 'post.scheduled',
      'iapi-new-wf-evt-voice-received': 'voice.received',
      'iapi-new-wf-evt-vapi-tool-call': 'vapi.tool_call',
-     'iapi-new-wf-evt-spreadsheet-sync': 'spreadsheet.sync'
+     'iapi-new-wf-evt-spreadsheet-sync': 'spreadsheet.sync',
+     'iapi-new-wf-evt-loom-studio': 'trigger.loom_studio'
     };
     Object.entries(mapEvt).forEach(([elId, evtKey]) => {
      const el = document.getElementById(elId);

@@ -3432,6 +3432,7 @@ workflow_id: str = ""
        mode=str(body_dict.get("mode") or "pause_qa"),
        voice=str(body_dict.get("voice") or "en-US-AndrewNeural"),
        guidance=str(body_dict.get("guidance") or ""),
+       script_source=str(body_dict.get("script_source") or "auto"),
        interval_sec=float(body_dict.get("interval_sec") or 2.5),
        save_edit_plan_to_vault=bool(body_dict.get("save_edit_plan_to_vault", True)),
        public_base_url=str(body_dict.get("public_base_url") or "").strip(),

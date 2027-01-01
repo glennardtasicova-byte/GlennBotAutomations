@@ -170,3 +170,135 @@ def compute_waveform_bars(rms_val: float, frame_idx: int, num_bars: int = 16) ->
         h = idle + voiced * bell * harmonic * 0.90
         heights.append(round(max(0.09, min(1.0, h)), 4))
     return heights
+
+
+def step_scroll_tracker(
+    cur_x: float,
+    cur_y: float,
+    best_x: float,
+    best_y: float,
+    score_best: float,
+    score_stay: float,
+    lost_frames: int,
+    vis_mult: float,
+    min_score: float = 0.56,
+    lost_score: float = 0.40,
+    stay_hysteresis: float = 0.035,
+    deadzone_px: float = 3.0,
+    snap_jump_px: float = 18.0,
+    lost_patience: int = 4,
+) -> Tuple[float, float, int, float]:
+    """Updates callout scroll-tracked (x, y), lost counter, and visibility multiplier.
+
+    Pure-Python hysteresis & smoothing filter used by CalloutScrollTracker so
+    highlight boxes stay rock-steady during static typing/hovering, snap cleanly
+    on mouse-wheel scrolls, and fade out gracefully if the target scrolls off-screen.
+    """
+    dx = float(best_x) - float(cur_x)
+    dy = float(best_y) - float(cur_y)
+    dist = math.hypot(dx, dy)
+
+    if score_best < lost_score:
+        new_lost = int(lost_frames) + 1
+        if new_lost >= lost_patience:
+            new_vis = max(0.0, float(vis_mult) - 0.18)
+        else:
+            new_vis = float(vis_mult)
+        return (float(cur_x), float(cur_y), new_lost, round(new_vis, 4))
+
+    # Good or acceptable match: restore visibility smoothly
+    new_lost = 0 if score_best >= min_score else max(0, int(lost_frames) - 1)
+    new_vis = min(1.0, float(vis_mult) + 0.25) if score_best >= min_score else float(vis_mult)
+
+    if score_best < min_score:
+        return (float(cur_x), float(cur_y), new_lost, round(new_vis, 4))
+
+    # Anti-jitter lock: ignore tiny sub-3px noise or weak improvements over current lock
+    if dist < deadzone_px:
+        return (float(cur_x), float(cur_y), new_lost, round(new_vis, 4))
+    if score_stay >= 0.62 and score_best < score_stay + stay_hysteresis:
+        return (float(cur_x), float(cur_y), new_lost, round(new_vis, 4))
+
+    # Track genuine scroll: rapid blend on wheel-notch jumps, smooth glide otherwise
+    blend = 0.85 if dist >= snap_jump_px else 0.55
+    nx = float(cur_x) + dx * blend
+    ny = float(cur_y) + dy * blend
+    return (nx, ny, new_lost, round(new_vis, 4))
+
+
+def _rect_intersection_area(
+    a: Tuple[float, float, float, float],
+    b: Tuple[float, float, float, float],
+) -> float:
+    ax0, ay0, ax1, ay1 = a
+    bx0, by0, bx1, by1 = b
+    iw = max(0.0, min(ax1, bx1) - max(ax0, bx0))
+    ih = max(0.0, min(ay1, by1) - max(ay0, by0))
+    return iw * ih
+
+
+def pick_non_overlapping_corner(
+    preferred: str,
+    box_x: int,
+    box_y: int,
+    box_w: int,
+    box_h: int,
+    card_w: int,
+    card_h: int,
+    occupied_rects: List[Tuple[float, float, float, float]],
+    pad: int = 18,
+) -> str:
+    """Chooses the preferred stat-card corner unless it overlaps a callout/label rect."""
+    pref = str(preferred or "top_right").strip().lower()
+    if pref not in ("top_right", "top_left", "bottom_right", "bottom_left"):
+        pref = "top_right"
+    if not occupied_rects:
+        return pref
+
+    # Candidate rectangles on the 1920x1080 canvas matching StatCardOverlay.blit_cards
+    corner_rects = {
+        "top_right": (
+            float(box_x + box_w - card_w - 14 - pad),
+            float(box_y + 76 - pad),
+            float(box_x + box_w - 14 + pad),
+            float(box_y + 76 + card_h + pad),
+        ),
+        "bottom_left": (
+            float(box_x + 22 - pad),
+            float(box_y + box_h - card_h - 14 - pad),
+            float(box_x + 22 + card_w + pad),
+            float(box_y + box_h - 14 + pad),
+        ),
+        "top_left": (
+            float(box_x + 22 - pad),
+            float(box_y + 22 - pad),
+            float(box_x + 22 + card_w + pad),
+            float(box_y + 22 + card_h + pad),
+        ),
+        "bottom_right": (
+            float(box_x + box_w - card_w - 14 - pad),
+            float(box_y + box_h - card_h - 14 - pad),
+            float(box_x + box_w - 14 + pad),
+            float(box_y + box_h - 14 + pad),
+        ),
+    }
+
+    fallback_order = {
+        "top_right": ("top_right", "bottom_left", "bottom_right", "top_left"),
+        "top_left": ("top_left", "bottom_right", "bottom_left", "top_right"),
+        "bottom_right": ("bottom_right", "bottom_left", "top_right", "top_left"),
+        "bottom_left": ("bottom_left", "bottom_right", "top_right", "top_left"),
+    }[pref]
+
+    best_corner = pref
+    best_overlap = float("inf")
+    for c in fallback_order:
+        crect = corner_rects[c]
+        ov = sum(_rect_intersection_area(crect, occ) for occ in occupied_rects)
+        if ov <= 1.0:
+            return c
+        if ov < best_overlap:
+            best_overlap = ov
+            best_corner = c
+    return best_corner
+

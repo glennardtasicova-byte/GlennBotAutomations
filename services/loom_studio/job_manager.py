@@ -209,6 +209,9 @@ def get_loom_studio_job_public_summary(job: Dict[str, Any], include_token: bool 
         "skip_qa_pause": bool(job.get("skip_qa_pause", False)),
         "voice": job.get("voice") or "en-US-AndrewNeural",
         "guidance": job.get("guidance") or "",
+        "script_source": job.get("script_source") or "auto",
+        "script_source_name": job.get("script_source_name") or "",
+        "script_matched_count": int(job.get("script_matched_count") or 0),
         "handoff_mode": job.get("handoff_mode") or "initial",
         "polish_round": int(job.get("polish_round") or 0),
         "polish_feedback": job.get("polish_feedback") or "",
@@ -411,6 +414,7 @@ def create_or_extract_loom_job_sync(
     mode: str = "pause_qa",
     voice: str = "en-US-AndrewNeural",
     guidance: str = "",
+    script_source: str = "auto",
     interval_sec: float = 2.5,
     save_edit_plan_to_vault: bool = True,
     public_base_url: str = "",
@@ -418,6 +422,7 @@ def create_or_extract_loom_job_sync(
 ) -> Dict[str, Any]:
     """Atomic Phase-1 worker: reads raw video from Admin Files Modal, extracts pixel-grid keyframes, issues expiring handoff token."""
     from routers.files_routes import read_vault_file_bytes_by_id, _record_owner_scope, _format_file_size_human
+    from services.loom_studio.script_context import load_script_context_for_loom_job
 
     clean_fid = str(file_id or "").strip()
     if not clean_fid:
@@ -474,6 +479,13 @@ def create_or_extract_loom_job_sync(
     handoff_url = f"{base_url}/api/v1/loom-studio/handoff/{jid}?token={token}" if base_url else f"/api/v1/loom-studio/handoff/{jid}?token={token}"
     magic_trigger = build_magic_trigger_line(jid, token, base_url)
 
+    clean_script_source = str(script_source or "auto").strip() or "auto"
+    script_ctx = load_script_context_for_loom_job(
+        script_source=clean_script_source,
+        source_filename=src_fname,
+        guidance=str(guidance or "").strip()[:2000],
+    )
+
     job_obj: Dict[str, Any] = {
         "job_id": jid,
         "status": "extracting",
@@ -488,6 +500,10 @@ def create_or_extract_loom_job_sync(
         "skip_qa_pause": skip_qa,
         "voice": str(voice or "en-US-AndrewNeural").strip(),
         "guidance": str(guidance or "").strip()[:2000],
+        "script_source": clean_script_source,
+        "script_source_name": (script_ctx or {}).get("source_name") or "",
+        "script_matched_count": int((script_ctx or {}).get("matched_count") or 0),
+        "script_context": script_ctx,
         "save_edit_plan_to_vault": bool(save_edit_plan_to_vault),
         "public_base_url": base_url,
         "handoff_token": token,
@@ -512,6 +528,11 @@ def create_or_extract_loom_job_sync(
         "logs": [],
     }
     _append_job_log_locked(job_obj, f"Loaded {src_fname} ({job_obj['source_size_human']}) from Admin Files Modal ({clean_fid}).")
+    if script_ctx:
+        _append_job_log_locked(
+            job_obj,
+            f"Attached Knowledge Base '{script_ctx['source_name']}' ({script_ctx['matched_count']} matched rows / {script_ctx['total_rows']} total) for AI Studio concept grounding.",
+        )
     with _LOOM_JOBS_LOCK:
         _load_jobs_locked()
         _LOOM_JOBS[jid] = job_obj
@@ -583,6 +604,24 @@ def get_loom_handoff_payload_sync(job_id: str, token: str, request_base_url: str
     p_round = int(job.get("polish_round") or 0)
     p_feedback = str(job.get("polish_feedback") or "").strip()
 
+    # Refresh live Script.xlsx context if enabled so edits to Script.xlsx apply immediately
+    script_source_val = str(job.get("script_source") or "auto").strip()
+    script_ctx = job.get("script_context")
+    try:
+        from services.loom_studio.script_context import load_script_context_for_loom_job
+
+        fresh_ctx = load_script_context_for_loom_job(
+            script_source=script_source_val,
+            source_filename=str(job.get("source_filename") or ""),
+            guidance=f"{job.get('guidance') or ''} {p_feedback}".strip(),
+        )
+        if fresh_ctx is not None:
+            script_ctx = fresh_ctx
+        elif script_source_val.lower() in ("none", "off", "disabled", "false", "0"):
+            script_ctx = None
+    except Exception:
+        pass
+
     payload: Dict[str, Any] = {
         "status": "success",
         "job_id": job_id,
@@ -597,6 +636,8 @@ def get_loom_handoff_payload_sync(job_id: str, token: str, request_base_url: str
         "skip_qa_pause": bool(job.get("skip_qa_pause", False)),
         "voice": job.get("voice") or "en-US-AndrewNeural",
         "guidance": job.get("guidance") or "",
+        "script_source": script_source_val,
+        "script_context": script_ctx,
         "video_info": job.get("video_info") or {},
         "contact_sheet_urls": contact_sheet_urls,
         "keyframe_urls": keyframe_urls,
@@ -609,6 +650,8 @@ def get_loom_handoff_payload_sync(job_id: str, token: str, request_base_url: str
             handoff_mode=h_mode,
             polish_round=p_round,
             polish_feedback=p_feedback,
+            has_script_context=bool(script_ctx),
+            script_source_name=(script_ctx or {}).get("source_name") or "",
         ),
         "edit_plan_schema_example": get_edit_plan_schema_guide(),
     }

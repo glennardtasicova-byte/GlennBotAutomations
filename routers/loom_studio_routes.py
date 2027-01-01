@@ -75,10 +75,11 @@ def _find_loom_studio_workflow_status_sync() -> Dict[str, Any]:
     api_state = _load_internal_api_state(force_cloud=False)
     n8n_active = False
     for nw in (api_state.get("n8n_workflows") or []):
-        if not isinstance(nw, dict) or not nw.get("active", True):
+        if not isinstance(nw, dict) or not bool(nw.get("enabled", nw.get("active", True))):
             continue
         evts = nw.get("events") if isinstance(nw.get("events"), dict) else {}
-        if bool(evts.get(LOOM_STUDIO_TRIGGER_EVENT, False)):
+        wh_path = str(nw.get("webhook_path") or "").lower()
+        if bool(evts.get(LOOM_STUDIO_TRIGGER_EVENT, False)) or "trigger-loom-studio" in wh_path:
             n8n_active = True
             break
 
@@ -133,9 +134,12 @@ async def api_triggers_loom_studio_status(request: Request, job_id: str = ""):
         return deny
 
     def _build():
+        from services.loom_studio.script_context import list_admin_script_sources
+
         wf = _find_loom_studio_workflow_status_sync()
         deps = check_loom_studio_runtime_deps()
         videos = list_admin_vault_video_files()
+        script_sources = list_admin_script_sources()
         jobs = list_loom_studio_jobs(limit=12, include_active_token=True)
         active_job = None
         if job_id:
@@ -150,6 +154,7 @@ async def api_triggers_loom_studio_status(request: Request, job_id: str = ""):
             "workflow": wf,
             "runtime_deps": deps,
             "vault_videos": videos,
+            "script_sources": script_sources,
             "voice_options": LOOM_STUDIO_VOICE_OPTIONS,
             "active_job": active_job,
             "jobs": jobs,
@@ -178,6 +183,7 @@ async def api_triggers_loom_studio_prepare(request: Request):
     mode = "full_autopilot" if str(body.get("mode") or "").strip().lower() in ("full_autopilot", "autopilot") else "pause_qa"
     voice = str(body.get("voice") or "en-US-AndrewNeural").strip() or "en-US-AndrewNeural"
     guidance = str(body.get("guidance") or "").strip()[:2000]
+    script_source = str(body.get("script_source") or "auto").strip()[:120] or "auto"
     save_edit_plan = bool(body.get("save_edit_plan_to_vault", True))
     try:
         interval_sec = max(1.0, min(float(body.get("interval_sec") or 2.5), 10.0))
@@ -232,6 +238,7 @@ async def api_triggers_loom_studio_prepare(request: Request):
             "skip_qa_pause": mode == "full_autopilot",
             "voice": voice,
             "guidance": guidance,
+            "script_source": script_source,
             "interval_sec": interval_sec,
             "save_edit_plan_to_vault": save_edit_plan,
             "public_base_url": public_origin,
@@ -430,6 +437,7 @@ async def api_v1_loom_extract_keyframes(request: Request):
             mode=str(body.get("mode") or "pause_qa"),
             voice=str(body.get("voice") or "en-US-AndrewNeural"),
             guidance=str(body.get("guidance") or ""),
+            script_source=str(body.get("script_source") or "auto"),
             interval_sec=float(body.get("interval_sec") or 2.5),
             save_edit_plan_to_vault=bool(body.get("save_edit_plan_to_vault", True)),
             public_base_url=public_origin,

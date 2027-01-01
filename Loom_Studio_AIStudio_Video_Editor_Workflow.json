@@ -17,7 +17,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const raw = $input.first().json || {};\nconst body = (raw.body && typeof raw.body === 'object') ? raw.body : raw;\nconst data = (body.data && typeof body.data === 'object') ? body.data : body;\n\nconst actionRaw = String(data.action || 'prepare').trim().toLowerCase();\nconst action = ['prepare', 'prepare_polish', 'plan_submitted', 'approve_render'].includes(actionRaw) ? actionRaw : 'prepare';\nconst modeRaw = String(data.mode || 'pause_qa').trim().toLowerCase();\nconst skipQaPause = Boolean(data.skip_qa_pause === true || modeRaw === 'full_autopilot' || modeRaw === 'autopilot' || action === 'approve_render');\nconst isPrepare = action === 'prepare';\nconst isPreparePolish = action === 'prepare_polish';\nconst shouldPauseQa = action === 'plan_submitted' && !skipQaPause;\n\nreturn [{\n  json: {\n    trigger_run_id: String(data.trigger_run_id || ''),\n    action,\n    is_prepare: isPrepare,\n    is_prepare_polish: isPreparePolish,\n    should_pause_qa: shouldPauseQa,\n    skip_qa_pause: skipQaPause,\n    job_id: String(data.job_id || '').trim(),\n    source_file_id: String(data.source_file_id || data.file_id || '').trim(),\n    source_filename: String(data.source_filename || '').trim(),\n    mode: modeRaw ? (skipQaPause ? 'full_autopilot' : 'pause_qa') : '',\n    voice: String(data.voice || 'en-US-AndrewNeural').trim() || 'en-US-AndrewNeural',\n    guidance: String(data.guidance || '').trim(),\n    polish_feedback: String(data.polish_feedback || '').trim(),\n    interval_sec: Math.max(1.0, Math.min(Number(data.interval_sec || 2.5) || 2.5, 10.0)),\n    save_edit_plan_to_vault: data.save_edit_plan_to_vault !== false,\n    public_base_url: String(data.public_base_url || '').trim()\n  }\n}];"
+        "jsCode": "const raw = $input.first().json || {};\nconst body = (raw.body && typeof raw.body === 'object') ? raw.body : raw;\nconst data = (body.data && typeof body.data === 'object') ? body.data : body;\n\nconst actionRaw = String(data.action || 'prepare').trim().toLowerCase();\nconst action = ['prepare', 'prepare_polish', 'plan_submitted', 'approve_render'].includes(actionRaw) ? actionRaw : 'prepare';\nconst modeRaw = String(data.mode || 'pause_qa').trim().toLowerCase();\nconst skipQaPause = Boolean(data.skip_qa_pause === true || modeRaw === 'full_autopilot' || modeRaw === 'autopilot' || action === 'approve_render');\nconst isPrepare = action === 'prepare';\nconst isPreparePolish = action === 'prepare_polish';\nconst shouldPauseQa = action === 'plan_submitted' && !skipQaPause;\n\nreturn [{\n  json: {\n    trigger_run_id: String(data.trigger_run_id || ''),\n    action,\n    is_prepare: isPrepare,\n    is_prepare_polish: isPreparePolish,\n    should_pause_qa: shouldPauseQa,\n    skip_qa_pause: skipQaPause,\n    job_id: String(data.job_id || '').trim(),\n    source_file_id: String(data.source_file_id || data.file_id || '').trim(),\n    source_filename: String(data.source_filename || '').trim(),\n    mode: modeRaw ? (skipQaPause ? 'full_autopilot' : 'pause_qa') : '',\n    voice: String(data.voice || 'en-US-AndrewNeural').trim() || 'en-US-AndrewNeural',\n    guidance: String(data.guidance || '').trim(),\n    script_source: String(data.script_source || 'auto').trim() || 'auto',\n    polish_feedback: String(data.polish_feedback || '').trim(),\n    interval_sec: Math.max(1.0, Math.min(Number(data.interval_sec || 2.5) || 2.5, 10.0)),\n    save_edit_plan_to_vault: data.save_edit_plan_to_vault !== false,\n    public_base_url: String(data.public_base_url || '').trim()\n  }\n}];"
       },
       "id": "node-loom-normalize",
       "name": "Normalize Loom Studio Action",
@@ -74,7 +74,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id, source_file_id: $json.source_file_id, mode: $json.mode, voice: $json.voice, guidance: $json.guidance, interval_sec: $json.interval_sec, save_edit_plan_to_vault: $json.save_edit_plan_to_vault, public_base_url: $json.public_base_url }) }}",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id, source_file_id: $json.source_file_id, mode: $json.mode, voice: $json.voice, guidance: $json.guidance, script_source: $json.script_source || 'auto', interval_sec: $json.interval_sec, save_edit_plan_to_vault: $json.save_edit_plan_to_vault, public_base_url: $json.public_base_url }) }}",
         "options": {}
       },
       "id": "node-loom-extract-keyframes",
@@ -443,7 +443,7 @@
   },
   "meta": {
     "templateCredsSetupCompleted": true,
-    "glennbot_workflow_version": "1.1.0"
+    "glennbot_workflow_version": "1.1.1"
   },
   "tags": [
     {

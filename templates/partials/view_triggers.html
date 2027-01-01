@@ -465,6 +465,19 @@
          </select>
         </div>
        </div>
+
+       <div>
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+         <label for="triggers-loom-script-source" class="text-xs font-medium text-slate-300">Concept &amp; Script Context (Knowledge Base)</label>
+         <button type="button" onclick="if(typeof switchTab==='function') switchTab('spreadsheets');" class="text-[11px] text-gb-cyan hover:text-cyan-300 transition-colors cursor-pointer">
+          Open Spreadsheets Modal
+         </button>
+        </div>
+        <select id="triggers-loom-script-source" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-violet-400">
+         <option value="auto" class="bg-slate-900 text-white" selected>Auto — Script.xlsx (Recommended · Matches Video Concept)</option>
+         <option value="none" class="bg-slate-900 text-slate-400">None (Visual Keyframes Only)</option>
+        </select>
+       </div>
       </div>
 
       <!-- OPTIONAL AI STUDIO DIRECTION -->

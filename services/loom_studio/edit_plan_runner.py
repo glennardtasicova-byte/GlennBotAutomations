@@ -234,6 +234,13 @@ def validate_edit_plan_dict(
                 eu = min(1.0, su + 0.25)
             lbl = str(co.get("label") or "").strip()[:48] or None
             col = list(_parse_rgb_or_bgr_tuple(co.get("color"), (0, 240, 255)))
+            track_scroll = bool(co.get("track_scroll", True))
+            end_x = _clamp_int(co.get("end_x"), 0, max(0, src_w - 8), -1) if co.get("end_x") is not None else None
+            end_y = _clamp_int(co.get("end_y"), 0, max(0, src_h - 8), -1) if co.get("end_y") is not None else None
+            if end_x is not None and end_x < 0:
+                end_x = None
+            if end_y is not None and end_y < 0:
+                end_y = None
             out.append({
                 "kind": kind,
                 "x": cx,
@@ -244,6 +251,9 @@ def validate_edit_plan_dict(
                 "start_u": round(su, 3),
                 "end_u": round(eu, 3),
                 "color": col,
+                "track_scroll": track_scroll,
+                "end_x": end_x,
+                "end_y": end_y,
             })
         return out
 
@@ -514,6 +524,9 @@ def run_edit_plan(
                         start_u=float(co.get("start_u", 0.08)),
                         end_u=float(co.get("end_u", 0.92)),
                         color=tuple(co.get("color") or (0, 240, 255)),
+                        track_scroll=bool(co.get("track_scroll", True)),
+                        end_x=int(co["end_x"]) if co.get("end_x") is not None else None,
+                        end_y=int(co["end_y"]) if co.get("end_y") is not None else None,
                     )
                     for co in (c.get("callouts") or [])
                 ]
@@ -716,19 +729,27 @@ def get_loom_agent_instructions(
     handoff_mode: str = "initial",
     polish_round: int = 0,
     polish_feedback: str = "",
+    has_script_context: bool = False,
+    script_source_name: str = "",
 ) -> str:
+    src_lbl = str(script_source_name or "Script.xlsx").strip()
+    script_clause = (
+        f" KNOWLEDGE BASE CONTEXT ATTACHED ({src_lbl}): Read `script_context.formatted_context` FIRST so you know the exact product concept, architecture terms, real system names (e.g. SYS-01..SYS-05), key metrics for `stat_cards`, and authentic CTA—never invent facts that contradict {src_lbl}, while keeping every spoken beat strictly synced to what is actually visible on screen!"
+        if has_script_context
+        else ""
+    )
     quality_rules = (
         "QUALITY & MOTION GRAPHICS GUARDRAILS (CRITICAL): "
         "(a) NEVER let a clip's src_start..src_end bleed into unintended tab switches, AI Studio chat windows, OS file dialogs, or blank loading screens—verify BOTH start and end frames against the raw keyframes. "
         "(b) NEVER cut off important UI columns/buttons with aggressive zoom: keep wide dashboards/tables at z0=1.0, z1=1.03..1.08 centered (fx=0.50, fy=0.50); only zoom >1.12 on small centered modals. "
         "(c) Blur or crop out distracting floating extension popups (such as IDM 'Download audio from this page' bars in the bottom-left), browser bookmarks/address bars, and ALL visible PII (emails, phone numbers, API keys, private tabs). "
-        "(d) Ensure every chapter's narration matches what is ACTUALLY visible on screen during that exact clip window; set `l3_position: 'top_left'` whenever important UI/progress bars sit near the bottom-left. "
-        "(e) ELEVATE THE DEMO WITH BUILT-IN ZERO-API MOTION GRAPHICS: add 1-2 purposeful `callouts` (`spotlight`, `box`, `arrow`, or `click` in original source pixel coords from the 100px cyan ruler!) on key UI buttons/panels, 1 punchy `stat_cards` metric card (e.g. `{\"value\": \"24/7\", \"label\": \"AUTO SYNC\", \"accent\": \"emerald\", \"position\": \"top_right\"}`) on highlight chapters, and varied `motion_transition` (`zoom_fade`, `slide_left`, `slide_up`). Top Chapter Step Progress Bar + Live Voiceover Audio Waveform + Living Studio Backdrop render automatically!"
+        "(d) Ensure every chapter's narration matches what is ACTUALLY visible on screen during that exact clip window; keep `l3_position: 'bottom_left'` on centered modals so lower thirds never collide with modal headers, and keep intro narration crisp (6-8 seconds). "
+        "(e) ELEVATE THE DEMO WITH BUILT-IN ZERO-API MOTION GRAPHICS: add 1-2 purposeful `callouts` (`spotlight`, `box`, `arrow`, or `click` in original source pixel coords from the 100px cyan ruler at `start_u`—auto scroll-tracking keeps boxes locked when modals scroll!), 1 punchy `stat_cards` metric card (e.g. `{\"value\": \"24/7\", \"label\": \"AUTO SYNC\", \"accent\": \"emerald\", \"position\": \"top_right\"}`) on highlight chapters, and varied `motion_transition` (`zoom_fade`, `slide_left`, `slide_up`). Top Chapter Step Progress Bar + Live Voiceover Audio Waveform + Living Studio Backdrop render automatically!"
     )
     if str(handoff_mode or "").strip().lower() == "polish":
         fb_clause = f" USER POLISH NOTES: '{polish_feedback}'." if str(polish_feedback or "").strip() else ""
         return (
-            f"You are running POST-RENDER POLISH ROUND #{max(1, int(polish_round or 1))} for GlennBot Loom Studio Job '{job_id}'.{fb_clause} "
+            f"You are running POST-RENDER POLISH ROUND #{max(1, int(polish_round or 1))} for GlennBot Loom Studio Job '{job_id}'.{fb_clause}{script_clause} "
             "1) FIRST inspect `rendered_audit_sheet_urls` and `rendered_audit_frame_urls` (extracted directly from the finished 1080p edited video) alongside `previous_edit_plan`. "
             "2) List every visual/editorial flaw you spot in the rendered output: wrong clip/tab bleed (e.g. showing AI Studio or blank screens instead of the narrated feature), clipped sidebars/buttons from bad crop or over-zoom, visible extension popups (like 'Download audio from this page'), missed PII blurs, or narration/visual mismatch. "
             "3) Inspect the original raw video `contact_sheet_urls` and `keyframe_urls` (100px cyan pixel rulers) to find exact clean replacement timestamps (`src_start`/`src_end`), tighter blur boxes, balanced `crop_presets` / `zoom`, and crisp `callouts` / `stat_cards` motion graphics. "
@@ -736,10 +757,10 @@ def get_loom_agent_instructions(
             f"5) POST your refined `edit_plan` JSON ({{\"edit_plan\": {{...}}}}) to {submit_plan_url} so GlennBot's Pure JSON workflow re-renders the polished 1080p video."
         )
     return (
-        f"You are directing GlennBot Loom Studio Job '{job_id}'. "
-        "1) Inspect the extracted pixel-grid keyframe images (`contact_sheet_urls` + `keyframe_urls`, each with 100px cyan X/Y rulers in original source pixels and timestamp labels). "
+        f"You are directing GlennBot Loom Studio Job '{job_id}'.{script_clause} "
+        "1) Inspect `script_context` (if provided) together with the extracted pixel-grid keyframe images (`contact_sheet_urls` + `keyframe_urls`, each with 100px cyan X/Y rulers in original source pixels and timestamp labels). "
         "2) Detect ALL visible PII/sensitive regions (emails, phone numbers, API keys, passwords, private URLs) and floating extension popups, mapping exact BlurBox {x, y, w, h, start_src_t, end_src_t} coordinates in original source pixels. "
-        "3) Author a tight, punchy studio edit_plan.json with an intro chapter, 2-5 demo chapters with aligned narration beats, micro-clips (src_start -> src_end), balanced zooms, lower thirds, UI callouts (`spotlight`/`box`/`arrow`/`click`), animated `stat_cards`, and an outro chapter. "
+        "3) Author a tight, punchy studio edit_plan.json with an intro chapter, 2-5 demo chapters with concept-grounded narration beats, micro-clips (src_start -> src_end), balanced zooms, lower thirds, UI callouts (`spotlight`/`box`/`arrow`/`click`), animated `stat_cards`, and an outro chapter. "
         f"4) {quality_rules} "
         f"5) POST your edit_plan JSON payload ({{\"edit_plan\": {{...}}}}) directly to {submit_plan_url}. "
         "Zero .py files are needed—GlennBot's Pure JSON workflow and shared loom_engine.py will handle QA previews, 1080p rendering, post-render audit, and saving final outputs straight into the Admin Files Modal."

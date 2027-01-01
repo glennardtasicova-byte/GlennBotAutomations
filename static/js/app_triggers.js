@@ -1272,6 +1272,33 @@
    }
   }
 
+  const scriptSel = document.getElementById('triggers-loom-script-source');
+  if (scriptSel) {
+   const prevScript = scriptSel.value || 'auto';
+   const scriptSources = Array.isArray(data.script_sources) ? data.script_sources : [];
+   const defaultScript = scriptSources.find(s => s && s.is_default_script);
+   const autoLabel = defaultScript
+    ? `Auto — ${defaultScript.title} (${Number(defaultScript.row_count || 0) > 0 ? `${defaultScript.row_count} rows · ` : ''}Recommended)`
+    : 'Auto — Script.xlsx (Recommended · Matches Video Concept)';
+   const sOpts = [
+    `<option value="auto" class="bg-slate-900 text-white">${escHtml(autoLabel)}</option>`,
+   ];
+   scriptSources.forEach(s => {
+    const sid = String(s.source_id || '').trim();
+    if (!sid) return;
+    const where = s.source_type === 'spreadsheet_modal' ? 'Spreadsheets' : 'Files Vault';
+    const meta = Number(s.row_count || 0) > 0 ? `${s.row_count} rows · ${where}` : where;
+    sOpts.push(`<option value="${escHtml(sid)}" class="bg-slate-900 text-white">${escHtml(`${s.title} (${meta})`)}</option>`);
+   });
+   sOpts.push('<option value="none" class="bg-slate-900 text-slate-400">None (Visual Keyframes Only)</option>');
+   scriptSel.innerHTML = sOpts.join('');
+   if (prevScript === 'auto' || prevScript === 'none' || scriptSources.some(s => String(s.source_id) === prevScript)) {
+    scriptSel.value = prevScript;
+   } else {
+    scriptSel.value = 'auto';
+   }
+  }
+
   if (!wf.active) {
    showLoomFeedback('warning', 'The Loom Studio Pure JSON workflow is currently Paused in Automations Modal. Activate it in Automations before running.');
   } else {
@@ -1355,9 +1382,12 @@
    const vinfo = activeJob.video_info || {};
    const dims = vinfo.width && vinfo.height ? `${vinfo.width}x${vinfo.height} · ${Number(vinfo.duration_sec || 0).toFixed(1)}s · ` : '';
    const auditCnt = Array.isArray(activeJob.audit_frames) ? activeJob.audit_frames.length : 0;
+   const scriptBadge = activeJob.script_source_name
+    ? ` · ${activeJob.script_source_name} (${Number(activeJob.script_matched_count || 0)} matched)`
+    : '';
    kfCountEl.textContent = isPolishMode && auditCnt > 0
-    ? `${auditCnt} rendered audit frames · ${Number(activeJob.keyframe_count || 0)} raw keyframes`
-    : `${dims}${Number(activeJob.keyframe_count || 0)} pixel-grid frames`;
+    ? `${auditCnt} rendered audit frames · ${Number(activeJob.keyframe_count || 0)} raw keyframes${scriptBadge}`
+    : `${dims}${Number(activeJob.keyframe_count || 0)} pixel-grid frames${scriptBadge}`;
   }
 
   // Privacy Blur QA Preview Gallery + Retry 1080p Render support if a render failed after edit_plan was received
@@ -1491,6 +1521,7 @@
   const sel = document.getElementById('triggers-loom-video-select');
   const modeEl = document.getElementById('triggers-loom-mode');
   const voiceEl = document.getElementById('triggers-loom-voice');
+  const scriptEl = document.getElementById('triggers-loom-script-source');
   const guidanceEl = document.getElementById('triggers-loom-guidance');
   const savePlanEl = document.getElementById('triggers-loom-save-plan');
   const btn = document.getElementById('triggers-loom-prepare-btn');
@@ -1517,6 +1548,7 @@
      source_file_id: fileId,
      mode: modeEl ? modeEl.value : 'pause_qa',
      voice: voiceEl ? voiceEl.value : 'en-US-AndrewNeural',
+     script_source: scriptEl ? String(scriptEl.value || 'auto') : 'auto',
      guidance: guidanceEl ? String(guidanceEl.value || '').trim() : '',
      save_edit_plan_to_vault: savePlanEl ? Boolean(savePlanEl.checked) : true,
     }),

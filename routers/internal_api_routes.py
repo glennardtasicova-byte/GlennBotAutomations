@@ -1472,6 +1472,7 @@ override_secret: Optional[str] = None
    is_vapi_tool_evt = (event_type == "vapi.tool_call")
    is_vapi_live_audit_evt = (event_type == "vapi.live_audit_tool_call")
    is_spreadsheet_sync_evt = (event_type == "spreadsheet.sync")
+   is_loom_studio_evt = (event_type == "trigger.loom_studio")
    wf_j_raw = wf.get("workflow_json") if isinstance(wf.get("workflow_json"), dict) else {}
    wf_j_no_evts = {k: v for k, v in wf_j_raw.items() if k != "events"}
    wf_raw_low = (
@@ -1499,13 +1500,22 @@ override_secret: Optional[str] = None
    bool(wf_j_top_evts.get("spreadsheet.sync", False))
    or any(k in wf_raw_low for k in ("spreadsheet.sync", "excel-xlsm-twoway-sync", "excel_xlsm_twoway_sync", "push_sheet", "parse excel sync request", "/api/v1/spreadsheets/update-cells"))
    )
+   is_loom_studio_wf = (not is_voice_wf and not is_any_vapi_wf and not is_batch_email_wf and not is_payment_wf and not is_spreadsheet_sync_wf) and (
+   bool(wf_j_top_evts.get("trigger.loom_studio", False))
+   or any(k in wf_raw_low for k in ("trigger.loom_studio", "trigger-loom-studio", "/api/v1/loom-studio/"))
+   )
    has_batch_evt_flag = bool(wf_evts.get("email.batch", False) or wf_evts.get("portfolio.batch_email", False))
    has_payment_evt_flag = bool(wf_evts.get("payment.completed", False))
    has_voice_evt_flag = bool(wf_evts.get("voice.received", False))
    has_vapi_tool_evt_flag = bool(wf_evts.get("vapi.tool_call", False))
    has_vapi_live_audit_evt_flag = bool(wf_evts.get("vapi.live_audit_tool_call", False))
    has_spreadsheet_sync_evt_flag = bool(wf_evts.get("spreadsheet.sync", False))
-   # Guard against mis-tagged batch email, payment, voice, spreadsheet sync, or VAPI tool workflows firing on unrelated events
+   has_loom_studio_evt_flag = bool(wf_evts.get("trigger.loom_studio", False))
+   # Guard against mis-tagged batch email, payment, voice, spreadsheet sync, loom studio, or VAPI tool workflows firing on unrelated events
+   if is_loom_studio_wf and event_type not in ("trigger.loom_studio", "n8n.test"):
+    continue
+   if is_loom_studio_evt and not (is_loom_studio_wf or has_loom_studio_evt_flag):
+    continue
    if is_spreadsheet_sync_wf and event_type not in ("spreadsheet.sync", "n8n.test"):
     continue
    if is_spreadsheet_sync_evt and not (is_spreadsheet_sync_wf or has_spreadsheet_sync_evt_flag):
@@ -1538,6 +1548,7 @@ override_secret: Optional[str] = None
    has_vapi_tool_signature = is_vapi_tool_evt and (is_vapi_tool_wf or has_vapi_tool_evt_flag)
    has_vapi_live_audit_signature = is_vapi_live_audit_evt and (is_vapi_live_audit_wf or has_vapi_live_audit_evt_flag)
    has_spreadsheet_sync_signature = is_spreadsheet_sync_evt and (is_spreadsheet_sync_wf or has_spreadsheet_sync_evt_flag)
+   has_loom_studio_signature = is_loom_studio_evt and (is_loom_studio_wf or has_loom_studio_evt_flag)
    if (
    event_type == "n8n.test"
    or wf_evts.get(event_type, False)
@@ -1550,6 +1561,7 @@ override_secret: Optional[str] = None
    or has_vapi_tool_signature
    or has_vapi_live_audit_signature
    or has_spreadsheet_sync_signature
+   or has_loom_studio_signature
    ):
     if wf_url not in seen_urls:
      seen_urls.add(wf_url)

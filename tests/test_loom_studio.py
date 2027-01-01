@@ -101,7 +101,7 @@ class TestLoomStudio(unittest.TestCase):
         self.assertTrue(wf_path.is_file(), "Bundled Loom Studio Pure JSON workflow must exist at repo root")
         wf = json.loads(wf_path.read_text(encoding="utf-8"))
 
-        self.assertEqual(wf.get("meta", {}).get("glennbot_workflow_version"), "1.1.0")
+        self.assertEqual(wf.get("meta", {}).get("glennbot_workflow_version"), "1.1.1")
         nodes = wf.get("nodes") or []
         self.assertEqual(len(nodes), 14)
 
@@ -802,6 +802,191 @@ class TestLoomStudio(unittest.TestCase):
         self.assertTrue(all(w.get("estimated") for w in wb))
         self.assertAlmostEqual(wb[0]["start"], 0.0, places=3)
         self.assertLessEqual(wb[-1]["start"] + wb[-1]["dur"], 2.41)
+
+    def test_scroll_tracker_and_stat_card_collision_avoidance(self):
+        from services.loom_studio.motion_math import (
+            pick_non_overlapping_corner,
+            step_scroll_tracker,
+        )
+
+        # 1) Static UI with minor noise/typing stays locked with zero micro-jitter
+        nx, ny, lost, vis = step_scroll_tracker(
+            cur_x=400.0, cur_y=300.0,
+            best_x=401.5, best_y=301.2,
+            score_best=0.92, score_stay=0.91,
+            lost_frames=0, vis_mult=1.0,
+        )
+        self.assertEqual((nx, ny, lost, vis), (400.0, 300.0, 0, 1.0))
+
+        # 2) Genuine mouse-wheel scroll snaps rapidly toward scrolled UI position
+        nx2, ny2, lost2, vis2 = step_scroll_tracker(
+            cur_x=400.0, cur_y=300.0,
+            best_x=400.0, best_y=180.0,
+            score_best=0.94, score_stay=0.20,
+            lost_frames=0, vis_mult=1.0,
+        )
+        self.assertEqual(lost2, 0)
+        self.assertEqual(vis2, 1.0)
+        self.assertLess(ny2, 210.0)  # Snaps 85% toward y=180 immediately
+
+        # 3) Element scrolls off-screen -> fades out smoothly after patience window
+        cur_lost, cur_vis = 0, 1.0
+        for _ in range(10):
+            _, _, cur_lost, cur_vis = step_scroll_tracker(
+                cur_x=400.0, cur_y=180.0,
+                best_x=400.0, best_y=180.0,
+                score_best=0.22, score_stay=0.22,
+                lost_frames=cur_lost, vis_mult=cur_vis,
+            )
+        self.assertGreaterEqual(cur_lost, 10)
+        self.assertEqual(cur_vis, 0.0)
+
+        # 4) Stat card avoids right-side Inspector callout box automatically
+        right_inspector_rect = (1440.0, 120.0, 1840.0, 760.0)
+        picked = pick_non_overlapping_corner(
+            preferred="top_right",
+            box_x=64, box_y=48, box_w=1792, box_h=888,
+            card_w=240, card_h=86,
+            occupied_rects=[right_inspector_rect],
+        )
+        self.assertEqual(picked, "bottom_left")
+
+        # When top_right is clear, preferred corner is preserved
+        picked_clear = pick_non_overlapping_corner(
+            preferred="top_right",
+            box_x=64, box_y=48, box_w=1792, box_h=888,
+            card_w=240, card_h=86,
+            occupied_rects=[(100.0, 150.0, 500.0, 600.0)],
+        )
+        self.assertEqual(picked_clear, "top_right")
+
+        # 5) Edit plan validator preserves track_scroll default & optional end_x/end_y
+        plan = _make_valid_edit_plan()
+        plan["chapters"][1]["beats"][0]["clips"][0]["callouts"] = [
+            {"kind": "box", "x": 300, "y": 400, "w": 260, "h": 110},
+            {"kind": "spotlight", "x": 300, "y": 400, "w": 260, "h": 110, "track_scroll": False, "end_y": 240},
+        ]
+        norm, errs = validate_edit_plan_dict(plan, video_info={"width": 1280, "height": 720, "duration_sec": 30.0})
+        self.assertEqual(errs, [])
+        c0, c1 = norm["chapters"][1]["beats"][0]["clips"][0]["callouts"]
+        self.assertTrue(c0["track_scroll"])
+        self.assertIsNone(c0["end_y"])
+        self.assertFalse(c1["track_scroll"])
+        self.assertEqual(c1["end_y"], 240)
+
+    def test_script_xlsx_context_ranking_and_handoff_embedding(self):
+        import io
+        import zipfile
+        from services.loom_studio.script_context import (
+            build_script_context_from_sheets,
+            load_script_context_for_loom_job,
+            parse_xlsx_bytes_to_sheets,
+        )
+
+        # 1) Pure-stdlib ZIP/XML .xlsx parser handles real OOXML workbooks without openpyxl
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(
+                "xl/sharedStrings.xml",
+                '<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                "<si><t>Keywords</t></si><si><t>Reference Script</t></si>"
+                "<si><t>sys-03, batch email, compose.xlsx</t></si>"
+                "<si><t>SYS-03 automates CRM Contact Hub and personalized batch Gmail outreach via Compose.xlsx.</t></si>"
+                "<si><t>sys-05, vapi, voice receptionist</t></si>"
+                "<si><t>SYS-05 runs VAPI AI Voice Receptionist with live Google Meet booking.</t></si>"
+                "<si><t>who are you, glennbot</t></si>"
+                "<si><t>GlennBot Automations is built by Glennard Tasico.</t></si>"
+                "</sst>",
+            )
+            zf.writestr(
+                "xl/workbook.xml",
+                '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                '<sheets><sheet name="Script" sheetId="1" r:id="rId1"/></sheets></workbook>',
+            )
+            zf.writestr(
+                "xl/_rels/workbook.xml.rels",
+                '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+            )
+            zf.writestr(
+                "xl/worksheets/sheet1.xml",
+                '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+                '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+                '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" t="s"><v>3</v></c></row>'
+                '<row r="3"><c r="A3" t="s"><v>4</v></c><c r="B3" t="s"><v>5</v></c></row>'
+                '<row r="4"><c r="A4" t="s"><v>6</v></c><c r="B4" t="s"><v>7</v></c></row>'
+                "</sheetData></worksheet>",
+            )
+
+        sheets = parse_xlsx_bytes_to_sheets(buf.getvalue())
+        self.assertEqual(len(sheets), 1)
+        self.assertEqual(sheets[0]["name"], "Script")
+        self.assertEqual(len(sheets[0]["rows"]), 4)
+
+        # 2) Alias-aware ranking puts SYS-03 row #1 for 'SYS03_Raw.mp4' and includes brand overview
+        ctx = build_script_context_from_sheets(
+            source_name="Script.xlsx",
+            source_type="spreadsheet_modal",
+            source_id="wb:wb_script",
+            sheets=sheets,
+            source_filename="SYS03_Raw.mp4",
+            guidance="Highlight personalized email composer",
+        )
+        self.assertGreaterEqual(ctx["matched_count"], 1)
+        self.assertIn("SYS-03", ctx["matched_rows"][0]["content"])
+        self.assertIn("Compose.xlsx", ctx["formatted_context"])
+        self.assertTrue(any("GlennBot" in r["content"] for r in ctx["brand_overview_rows"]))
+
+        # 3) Explicit opt-out ('none') returns None
+        self.assertIsNone(load_script_context_for_loom_job(script_source="none", source_filename="SYS03.mp4"))
+
+        # 4) Handoff payload embeds script_context and injects Script.xlsx instructions
+        jid = "loom_test_script_handoff_01"
+        tok = "lt_script_ctx_tok_123"
+        fake_store = {
+            "workbooks": [
+                {
+                    "workbook_id": "wb_script_main",
+                    "title": "Script.xlsx",
+                    "owner_scope": "",
+                    "sheets": [
+                        {
+                            "name": "Sheet1",
+                            "cells": {
+                                "A1": "Keywords",
+                                "B1": "Reference Script",
+                                "A2": "sys-04, paypal, receipt, paid customer.xlsx",
+                                "B2": "SYS-04 processes PayPal checkout and logs paid customers live into Paid Customer.xlsx.",
+                            },
+                        }
+                    ],
+                }
+            ]
+        }
+        with jm._LOOM_JOBS_LOCK:
+            jm._LOOM_JOBS_LOADED = True
+            jm._LOOM_JOBS[jid] = {
+                "job_id": jid,
+                "source_filename": "SYS04_Demo.mp4",
+                "guidance": "Focus on PayPal receipt sync",
+                "script_source": "auto",
+                "handoff_token": tok,
+                "token_expires_epoch": time.time() + 600,
+                "token_revoked": False,
+                "video_info": {"width": 1280, "height": 720, "duration_sec": 60.0},
+            }
+        try:
+            with patch("routers.spreadsheet_routes._load_spreadsheets_store", return_value=fake_store):
+                payload, code = jm.get_loom_handoff_payload_sync(jid, tok, "https://app.glennardtasico.com")
+            self.assertEqual(code, 200)
+            self.assertIsNotNone(payload.get("script_context"))
+            self.assertEqual(payload["script_context"]["source_name"], "Script.xlsx")
+            self.assertIn("Paid Customer.xlsx", payload["script_context"]["formatted_context"])
+            self.assertIn("KNOWLEDGE BASE CONTEXT ATTACHED (Script.xlsx)", payload["agent_instructions"])
+        finally:
+            with jm._LOOM_JOBS_LOCK:
+                jm._LOOM_JOBS.pop(jid, None)
 
 
 if __name__ == "__main__":

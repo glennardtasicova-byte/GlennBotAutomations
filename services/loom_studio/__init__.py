@@ -28,6 +28,10 @@ from services.loom_studio.edit_plan_runner import (
     get_edit_plan_schema_guide,
     get_loom_agent_instructions,
 )
+from services.loom_studio.script_context import (
+    list_admin_script_sources,
+    load_script_context_for_loom_job,
+)
 
 __all__ = [
     "LOOM_STUDIO_TRIGGER_EVENT",
@@ -36,6 +40,8 @@ __all__ = [
     "LOOM_STUDIO_VOICE_OPTIONS",
     "check_loom_studio_runtime_deps",
     "list_admin_vault_video_files",
+    "list_admin_script_sources",
+    "load_script_context_for_loom_job",
     "list_loom_studio_jobs",
     "get_loom_studio_job",
     "get_loom_studio_job_public_summary",
